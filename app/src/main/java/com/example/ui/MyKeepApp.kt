@@ -199,6 +199,14 @@ fun MyKeepApp(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.noteToOpen.collect { id ->
+            navController.navigate(Routes.noteDetail(id, startInEditMode = false)) {
+                popUpTo(Routes.HOME)
+            }
+        }
+    }
+
     LaunchedEffect(openRequest) {
         val request = openRequest ?: return@LaunchedEffect
         navController.navigate(Routes.noteDetail(request.noteId, request.startInEditMode)) {

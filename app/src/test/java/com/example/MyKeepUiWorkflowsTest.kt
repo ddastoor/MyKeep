@@ -654,4 +654,24 @@ class MyKeepUiWorkflowsTest {
         waitForTag("share_live_emails")
         composeRule.onNodeWithText("Share list live").assertIsDisplayed()
     }
+
+    @Test
+    fun `a new note identical to an existing one is rejected with a warning`() {
+        val originalId = runBlocking { repository.createNote(title = "Aadhaar", body = "1234 5678 9012") }
+        launchApp()
+        waitForTag("note_card_$originalId")
+
+        composeRule.onNodeWithTag("create_note_fab").performClick()
+        waitForTag("note_title_input")
+        composeRule.onNodeWithTag("note_title_input").performTextInput("Aadhaar")
+        composeRule.onNodeWithTag("note_body_input").performTextInput("1234 5678 9012")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("note_back_button").performClick()
+
+        waitForText("Not saved: identical to")
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getAllNotesOnce().size } == 1
+        }
+        assertEquals(originalId, runBlocking { repository.getAllNotesOnce().single().note.id })
+    }
 }

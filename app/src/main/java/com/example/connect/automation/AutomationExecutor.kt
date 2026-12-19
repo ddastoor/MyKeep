@@ -35,6 +35,9 @@ class AutomationExecutor(private val repository: NotesRepository) {
             checklistItems = if (checklist) cmd.items.map { ChecklistSnapshotItem(it, false) } else emptyList(),
             tagIds = tagIds,
         )
+        repository.rejectIfExactDuplicate(id)?.let {
+            return AutomationOutcome(it.note.id, it.note.title, "Rejected: identical to an existing note")
+        }
         if (cmd.pinned) repository.updateNoteFlags(listOf(id), isPinned = true)
         return AutomationOutcome(id, cmd.title, "Created note")
     }

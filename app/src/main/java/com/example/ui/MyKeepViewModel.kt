@@ -175,6 +175,44 @@ class MyKeepViewModel(
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
+    private val _noteToOpen = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Notes the app should navigate to (e.g. the original when a duplicate was rejected). */
+    val noteToOpen: SharedFlow<String> = _noteToOpen.asSharedFlow()
+
+    fun requestOpenNote(noteId: String) {
+        _noteToOpen.tryEmit(noteId)
+    }
+
+    /**
+     * Rejects a newly created note whose content is identical (same SHA-256) to an existing note:
+     * the new copy is deleted and the user is warned, with a button to open the original.
+     * Returns the original's id when the note was rejected.
+     */
+    suspend fun rejectIfDuplicate(noteId: String): String? {
+        val existing = repository.rejectIfExactDuplicate(noteId) ?: return null
+        val name = existing.note.title.ifBlank { existing.note.body.lineSequence().firstOrNull().orEmpty().take(40) }
+            .ifBlank { "an existing note" }
+        emitMessage(
+            message = "Not saved: identical to \u201c$name\u201d",
+            actionLabel = "Open",
+            onAction = { requestOpenNote(existing.note.id) },
+        )
+        return existing.note.id
+    }
+
+    /** Saves a new note's edits, then rejects it if it duplicates an existing note. Survives leaving the screen. */
+    fun saveNewNoteAndCheckDuplicate(
+        note: NoteEntity,
+        checklistItems: List<ChecklistItemEntity>,
+        label: String,
+        onRejected: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            repository.saveNoteEdits(note = note, checklistItems = checklistItems, recordVersion = true, versionLabel = label)
+            if (rejectIfDuplicate(note.id) != null) onRejected()
+        }
+    }
+
     val templatesFlow: StateFlow<List<NoteTemplateEntity>> = repository.templatesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -575,6 +613,7 @@ class MyKeepViewModel(
             sharedImageUris = sharedImageUris,
             options = options,
         )
+        rejectIfDuplicate(noteId)?.let { return it }
         emitMessage("Saved shared content to MyKeep")
         return noteId
     }
@@ -657,8 +696,9 @@ class MyKeepViewModel(
                 onAction = {
                     viewModelScope.launch {
                         val id = quickCapture.captureClipboardText(clip.text, currentCaptureOptions())
-                        emitMessage("Saved copied text as a note")
-                        onSaved(id)
+                        val original = rejectIfDuplicate(id)
+                        if (original == null) emitMessage("Saved copied text as a note")
+                        onSaved(original ?: id)
                     }
                 },
             )
@@ -668,6 +708,7 @@ class MyKeepViewModel(
     /** Makes a note from a photo, with the photo attached and its text as the body. */
     suspend fun captureTextFromPhoto(uri: Uri): String {
         val (noteId, foundText) = quickCapture.captureTextFromPhoto(uri)
+        rejectIfDuplicate(noteId)?.let { return it }
         emitMessage(if (foundText) "Copied the text from your photo" else "No text found in that photo")
         return noteId
     }

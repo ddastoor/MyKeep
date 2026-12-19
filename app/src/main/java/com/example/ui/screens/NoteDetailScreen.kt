@@ -341,6 +341,11 @@ private fun NoteDetailContent(
         }
     }
 
+    // Notes opened straight into EDIT mode right after being created are "new": they're checked
+    // for exact duplicates (SHA-256 of their content) when first saved.
+    val openedAt = remember(noteId) { System.currentTimeMillis() }
+    fun isNewNote(createdAt: Long): Boolean = startInEditMode && createdAt >= openedAt - 60_000
+
     fun pushUndoState() {
         val snap = EditorSnapshot(titleDraft, bodyDraft, checklistDraft)
         if (undoStack.lastOrNull() != snap) {
@@ -350,7 +355,12 @@ private fun NoteDetailContent(
         }
     }
 
-    fun commitEdits(recordVersion: Boolean, label: String = "Edited in EDIT mode") {
+    fun commitEdits(
+        recordVersion: Boolean,
+        label: String = "Edited in EDIT mode",
+        checkDuplicate: Boolean = false,
+        onRejected: () -> Unit = {},
+    ) {
         val current = details ?: return
         val updatedEntity = current.note.copy(
             title = titleDraft,
@@ -358,6 +368,11 @@ private fun NoteDetailContent(
             noteType = noteTypeDraft,
         )
         val itemsSnapshot = checklistDraft
+        if (checkDuplicate && isNewNote(current.note.createdAt)) {
+            // A note just created here that turns out identical to an existing one is rejected.
+            viewModel.saveNewNoteAndCheckDuplicate(updatedEntity, itemsSnapshot, label, onRejected = onRejected)
+            return
+        }
         isSavingDraft = true
         scope.launch {
             try {
@@ -377,7 +392,7 @@ private fun NoteDetailContent(
         if (mode == target) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (mode == NoteInteractionMode.EDIT && target == NoteInteractionMode.READ) {
-            commitEdits(recordVersion = true, label = "Switched to READ mode")
+            commitEdits(recordVersion = true, label = "Switched to READ mode", checkDuplicate = true, onRejected = onNavigateBack)
             keyboard?.hide()
             viewModel.emitMessage("Saved — now in READ-ONLY mode")
         } else if (target == NoteInteractionMode.EDIT) {
@@ -390,7 +405,7 @@ private fun NoteDetailContent(
 
     fun handleBack() {
         if (mode == NoteInteractionMode.EDIT) {
-            commitEdits(recordVersion = true, label = "Saved on exit")
+            commitEdits(recordVersion = true, label = "Saved on exit", checkDuplicate = true)
         }
         onNavigateBack()
     }
