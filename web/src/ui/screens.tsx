@@ -1,10 +1,11 @@
 import { ClipperPanel, InstallPanel } from './timeSavers'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
 import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
 import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
 import { suggest as suggestMerges, type Suggestion } from '../domain/mergeSuggestions'
+import { DRIVE_READONLY_SCOPE, downloadDriveFile, findTakeoutFiles, formatSize, type DriveZip } from '../sync/driveTakeout'
 import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
 import { Icon } from './Icon'
 import { ConfirmDialog, Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
@@ -280,6 +281,22 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
 export function ImportScreen() {
   const [busy, setBusy] = useState('')
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [picking, setPicking] = useState(false)
+  const runImport = async (f: File) => {
+    setErr(''); setResult(null); setProgress(null); setBusy('Reading the file…')
+    try {
+      setResult(await importTakeoutFile(f, (msg, done, total) => { setBusy(msg); if (total) setProgress({ done: done ?? 0, total }) }))
+    } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
+    setBusy(''); setProgress(null)
+  }
+  const fromDrive = async (f: DriveZip) => {
+    setPicking(false)
+    setErr(''); setResult(null); setBusy(`Downloading ${f.name} from Google Drive…`); setProgress({ done: 0, total: f.size })
+    try {
+      const file = await downloadDriveFile(f, (done, total) => { setProgress({ done, total }); setBusy(`Downloading from Google Drive: ${formatSize(done)}${total ? ` of ${formatSize(total)}` : ''}`) })
+      await runImport(file)
+    } catch (x) { setErr(x instanceof Error ? x.message : String(x)); setBusy(''); setProgress(null) }
+  }
   const [result, setResult] = useState<ImportSummary | null>(null)
   const [err, setErr] = useState('')
   const takeout = useRef<HTMLInputElement>(null)
@@ -294,22 +311,26 @@ export function ImportScreen() {
           <h3>Google Keep Takeout</h3>
           <ol className="steps">
             <li>Open <a href="https://takeout.google.com/" target="_blank" rel="noopener noreferrer">takeout.google.com</a> and press <strong>Deselect all</strong>.</li>
-            <li>Tick only <strong>Keep</strong>, then press <strong>Next step</strong> and <strong>Create export</strong>.</li>
-            <li>When Google emails you, download the <strong>.zip</strong> file.</li>
-            <li>Press the button below and pick that .zip (a single Keep .json works too).</li>
+            <li>Tick only <strong>Keep</strong> and press <strong>Next step</strong>.</li>
+            <li>Under <strong>Destination</strong>, choose <strong>Add to Drive</strong>, then <strong>Create export</strong>.</li>
+            <li>When Google emails you that it's ready, press <strong>Import from Google Drive</strong> below and pick the Takeout file.</li>
           </ol>
-          <button type="button" className="btn primary" disabled={!!busy} data-testid="takeout-choose" onClick={() => takeout.current?.click()}><Icon name="upload" size={18} /><span>{busy ? 'Importing…' : 'Choose Takeout .zip'}</span></button>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn primary" disabled={!!busy} data-testid="takeout-drive" onClick={async () => {
+              // Ask for Drive access straight from the click, so the browser allows Google's popup.
+              setErr('')
+              try { await drive.authorize([DRIVE_READONLY_SCOPE]); setPicking(true) } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
+            }}><Icon name="cloud" size={18} /><span>Import from Google Drive</span></button>
+            <button type="button" className="btn" disabled={!!busy} data-testid="takeout-choose" onClick={() => takeout.current?.click()}><Icon name="upload" size={18} /><span>Choose a downloaded .zip</span></button>
+          </div>
           <p className="muted small">Labels become tags (<em>Work/Q4</em> nests), images and audio come along, and notes already imported are skipped. Your notes then sync to your phone through Google Drive.</p>
           <input ref={takeout} type="file" accept=".zip,.json,application/zip,application/json" hidden data-testid="takeout-input" onChange={async (e) => {
             const f = e.target.files?.[0]
             e.target.value = ''
             if (!f) return
-            setErr(''); setResult(null); setProgress(null); setBusy('Reading the file…')
-            try {
-              setResult(await importTakeoutFile(f, (msg, done, total) => { setBusy(msg); if (total) setProgress({ done: done ?? 0, total }) }))
-            } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
-            setBusy(''); setProgress(null)
+            await runImport(f)
           }} />
+          {picking && <DriveTakeoutPicker onPick={(f) => void fromDrive(f)} onClose={() => setPicking(false)} />}
           {busy && (
             <div className="import-progress" data-testid="import-progress" role="status">
               <progress max={progress?.total ?? undefined} value={progress?.done ?? undefined} />
@@ -347,6 +368,39 @@ export function ImportScreen() {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Lists the Takeout archives in Google Drive to pick one, like Android's Drive import sheet. */
+function DriveTakeoutPicker({ onPick, onClose }: { onPick: (f: DriveZip) => void; onClose: () => void }) {
+  const [files, setFiles] = useState<DriveZip[] | null>(null)
+  const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const load = async (q = search) => {
+    setError(''); setFiles(null)
+    try { setFiles(await findTakeoutFiles(q)) } catch (e) { setError(e instanceof Error ? e.message : String(e)); setFiles([]) }
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { void load('') }, [])
+  return (
+    <Dialog title="Import from Google Drive" onClose={onClose} wide testId="drive-takeout-picker" footer={<button type="button" className="btn text" onClick={onClose}>Cancel</button>}>
+      <p className="muted" style={{ marginTop: 0 }}>Takeout files in your Google Drive, newest first. Takeout puts them in a folder called Takeout.</p>
+      <form className="row" style={{ gap: 8, marginBottom: 8 }} onSubmit={(e) => { e.preventDefault(); void load() }}>
+        <input className="input" style={{ flex: 1, minWidth: 0 }} placeholder="Search by file name" aria-label="Search by file name" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <button type="submit" className="btn">Search</button>
+      </form>
+      {error && <p className="error-text" role="alert">{error}</p>}
+      {files === null && <p className="muted">Looking in your Google Drive…</p>}
+      {files?.length === 0 && !error && <p className="muted" data-testid="drive-takeout-empty">No .zip files found. If your export is still being made, wait for Google's email, then try again.</p>}
+      <div className="drive-files">
+        {files?.map((f) => (
+          <button key={f.id} type="button" className="drive-file" data-testid="drive-takeout-file" onClick={() => onPick(f)}>
+            <Icon name="upload" size={20} />
+            <span><strong>{f.name}</strong><span className="muted small">{formatSize(f.size)} · {new Date(f.modifiedTime).toLocaleString()}</span></span>
+          </button>
+        ))}
+      </div>
+    </Dialog>
   )
 }
 

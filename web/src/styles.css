@@ -509,3 +509,8 @@ kbd {
 .import-progress { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .import-progress progress { width: 100%; height: 8px; accent-color: var(--primary); }
 .empty .btn { margin-top: 12px; display: inline-flex; }
+
+.drive-files { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+.drive-file { display: flex; gap: 12px; align-items: center; text-align: left; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 12px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.drive-file:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.drive-file > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
