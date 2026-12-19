@@ -25,6 +25,7 @@ import com.example.domain.TakeoutImportEngine
 import com.example.integrations.LocationReminderManager
 import com.example.capture.ClipboardCatcher
 import com.example.capture.QuickCapture
+import com.example.gemini.GeminiReplyParser
 import com.example.data.local.NoteType
 import com.example.ui.OpenNoteRequest
 import com.example.integrations.NotificationChannels
@@ -196,6 +197,12 @@ class MainActivity : FragmentActivity() {
                 val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val imageUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
+                if (imageUri == null && GeminiReplyParser.looksLikeReply(text)) {
+                    // A reply from the Gemini bridge: review its changes instead of saving it as a note.
+                    intent.action = Intent.ACTION_MAIN
+                    viewModel.receiveGeminiReply(text.orEmpty())
+                    return
+                }
                 if (!text.isNullOrBlank() || imageUri != null) {
                     lifecycleScope.launch {
                         val id = viewModel.captureSharedContent(

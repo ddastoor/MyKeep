@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -156,6 +157,7 @@ fun HomeScreen(
     onBulkArchive: () -> Unit,
     onBulkDuplicate: () -> Unit,
     onBulkTrash: () -> Unit,
+    onBulkAskGemini: () -> Unit = {},
     onEmptyTrash: () -> Unit,
     onRestoreNote: (String) -> Unit,
     onDeletePermanently: (String) -> Unit,
@@ -189,6 +191,7 @@ fun HomeScreen(
                         onArchive = onBulkArchive,
                         onDuplicate = onBulkDuplicate,
                         onTrash = onBulkTrash,
+                        onAskGemini = onBulkAskGemini,
                     )
                 } else {
                     EditorialSearchBar(
@@ -781,6 +784,7 @@ private fun MultiSelectBar(
     onArchive: () -> Unit,
     onDuplicate: () -> Unit,
     onTrash: () -> Unit,
+    onAskGemini: () -> Unit = {},
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     Surface(
@@ -837,6 +841,15 @@ private fun MultiSelectBar(
                             onTag()
                         },
                         modifier = Modifier.testTag("bulk_tag_button"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ask Gemini") },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        onClick = {
+                            overflowOpen = false
+                            onAskGemini()
+                        },
+                        modifier = Modifier.testTag("bulk_gemini_button"),
                     )
                     DropdownMenuItem(
                         text = { Text("Duplicate") },
