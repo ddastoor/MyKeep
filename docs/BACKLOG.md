@@ -68,7 +68,7 @@ Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (
 
 ## Smart merge suggestions
 
-Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
+Requested by DD on 2026-12-19. Status: **built in 1.9.0**. Menu → "Duplicates & merges" → Suggested merges, or select notes on the home screen → ⋮ → "Merge into one note".
 
 - Scan all notes and suggest groups that belong together, based on shared keywords and entities
   (for example "Aadhaar", a PAN or account number, a person's name), tags and similar titles.
