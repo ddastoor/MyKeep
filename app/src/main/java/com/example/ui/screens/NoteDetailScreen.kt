@@ -136,6 +136,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import android.os.Build
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.DocumentScanner
+import com.example.integrations.LockScreenNotes
+import com.example.integrations.rememberDocumentScanner
 
 enum class NoteInteractionMode {
     READ,
@@ -194,6 +202,32 @@ fun NoteDetailScreen(
     var showReminderDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showShareLiveDialog by remember { mutableStateOf(false) }
+
+    val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
+    val transcribingIds by viewModel.transcribingAttachmentIds.collectAsStateWithLifecycle()
+    val isSharedLive = noteId in sharedLists
+    val requestDriveConsent = rememberSharedListConsentLauncher(viewModel)
+    val launchScanner = rememberDocumentScanner(
+        onPages = { pages ->
+            scope.launch {
+                val saved = viewModel.addScannedPages(noteId, pages)
+                viewModel.emitMessage(if (saved == 1) "Added 1 scanned page" else "Added $saved scanned pages")
+            }
+        },
+        onError = { viewModel.emitMessage(it) },
+    )
+
+    // A shared list pulls fresh changes when opened; remote edits wait while it's being edited.
+    LaunchedEffect(noteId, isSharedLive) {
+        if (isSharedLive) viewModel.syncSharedListsNow(noteId)
+    }
+    LaunchedEffect(mode, noteId) {
+        viewModel.setEditingNote(if (mode == NoteInteractionMode.EDIT) noteId else null)
+    }
+    DisposableEffect(noteId) {
+        onDispose { viewModel.setEditingNote(null) }
+    }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
@@ -291,6 +325,12 @@ fun NoteDetailScreen(
         } else {
             viewModel.emitMessage("Location permission denied; address still opens in Google Maps.")
         }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) viewModel.emitMessage("Without notifications, pinned notes can't show on the lock screen.")
     }
 
     val currentDetails = details
@@ -499,6 +539,35 @@ fun NoteDetailScreen(
                                 },
                                 modifier = Modifier.testTag("menu_version_history"),
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (currentDetails.note.pinnedToLockScreen) "Unpin from lock screen" else "Pin to lock screen")
+                                },
+                                leadingIcon = { Icon(Icons.Default.Smartphone, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val pin = !currentDetails.note.pinnedToLockScreen
+                                    if (pin && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !LockScreenNotes.canPostNotifications(context)
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    viewModel.setPinnedToLockScreen(currentDetails, pin)
+                                },
+                                modifier = Modifier.testTag("menu_lock_screen"),
+                            )
+                            if (currentDetails.note.noteType == NoteType.CHECKLIST || currentDetails.checklistItems.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isSharedLive) "Live sharing…" else "Share list live") },
+                                    leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false)
+                                        showShareLiveDialog = true
+                                    },
+                                    modifier = Modifier.testTag("menu_share_live"),
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Send via Gmail") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
@@ -741,6 +810,15 @@ fun NoteDetailScreen(
                             IconButton(
                                 onClick = {
                                     commitEdits(recordVersion = false)
+                                    launchScanner()
+                                },
+                                modifier = Modifier.testTag("dock_scan_button"),
+                            ) {
+                                Icon(Icons.Default.DocumentScanner, contentDescription = "Scan a document")
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitEdits(recordVersion = false)
                                     onOpenDrawingCanvas(noteId)
                                 },
                                 modifier = Modifier.testTag("dock_drawing_button"),
@@ -781,6 +859,9 @@ fun NoteDetailScreen(
                 AttachmentsSection(
                     attachments = currentDetails.attachments,
                     canDelete = mode == NoteInteractionMode.EDIT,
+                    transcribingIds = transcribingIds,
+                    canTranscribe = viewModel.canTranscribeRecordings(),
+                    onTranscribe = { att -> viewModel.transcribeVoiceAttachment(att) },
                     onDeleteAttachment = { attId ->
                         scope.launch { viewModel.repository.removeAttachment(attId) }
                     },
@@ -1071,6 +1152,19 @@ fun NoteDetailScreen(
                 }
             },
             onDismiss = { showTagDialog = false },
+        )
+    }
+
+    if (showShareLiveDialog) {
+        ShareLiveListDialog(
+            noteId = noteId,
+            viewModel = viewModel,
+            requestConsent = requestDriveConsent,
+            onDismiss = { showShareLiveDialog = false },
+            onCopyLink = { link ->
+                copyToClipboard(context, link)
+                viewModel.emitMessage("Link copied. People you invited can paste it in Shared lists.")
+            },
         )
     }
 
@@ -1462,6 +1556,9 @@ private fun CrossAppActionCard(
 private fun AttachmentsSection(
     attachments: List<AttachmentEntity>,
     canDelete: Boolean,
+    transcribingIds: Set<String>,
+    canTranscribe: Boolean,
+    onTranscribe: (AttachmentEntity) -> Unit,
     onDeleteAttachment: (String) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
@@ -1525,6 +1622,25 @@ private fun AttachmentsSection(
                                 Text(att.caption.ifBlank { "Voice Note" }, style = MaterialTheme.typography.titleSmall)
                                 if (att.durationMs > 0) {
                                     Text("${att.durationMs / 1000}s audio clip", style = MaterialTheme.typography.bodySmall)
+                                }
+                                when {
+                                    att.id in transcribingIds -> Text(
+                                        "Transcribing…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    att.transcript.isNotBlank() && att.transcript != att.caption -> Text(
+                                        "“${att.transcript}”",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("voice_transcript_preview"),
+                                    )
+                                    att.transcript.isBlank() && canTranscribe && att.localPath.isNotBlank() -> TextButton(
+                                        onClick = { onTranscribe(att) },
+                                        modifier = Modifier.testTag("voice_transcribe_button"),
+                                    ) { Text("Transcribe for search") }
                                 }
                             }
                             if (canDelete) {

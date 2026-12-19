@@ -11,6 +11,7 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.data.sharing.SharedChecklistSync
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -374,6 +375,14 @@ class NotesRepository(
     }
 
     suspend fun removeAttachment(attachmentId: String) = dao.deleteAttachment(attachmentId)
+
+    fun createSharedChecklistSync(): SharedChecklistSync = SharedChecklistSync(dao)
+
+    suspend fun setAttachmentTranscript(attachmentId: String, transcript: String) =
+        dao.setAttachmentTranscript(attachmentId, transcript)
+
+    // Lock screen
+    suspend fun setPinnedToLockScreen(noteId: String, pinned: Boolean) = dao.setPinnedToLockScreen(noteId, pinned)
 
     // Hierarchical Tags
     suspend fun createTag(name: String, parentId: String? = null, colorHex: Long = 0xFF3E6B5C): TagEntity {

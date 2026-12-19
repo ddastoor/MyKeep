@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -484,4 +485,53 @@ class MyKeepUiWorkflowsTest {
             openedUris,
         )
     }
+
+    @Test
+    fun `checklist can be pinned to the lock screen and offers live sharing, and search finds words said in voice notes`() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Family Groceries",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(ChecklistSnapshotItem("Milk", isChecked = false)),
+            )
+        }
+        val voiceNoteId = runBlocking {
+            val id = repository.createNote(title = "Memo from the car")
+            val att = com.example.data.local.AttachmentEntity(
+                noteId = id,
+                type = com.example.data.local.AttachmentType.VOICE,
+                localPath = File(tempDir, "memo.m4a").absolutePath,
+                durationMs = 4_000,
+            )
+            repository.addAttachment(att)
+            repository.setAttachmentTranscript(att.id, "pick up the dry cleaning before six")
+            id
+        }
+        launchApp()
+
+        // Search matches the recording's transcript, not just the title or body.
+        waitForTag("home_search_input")
+        composeRule.onNodeWithTag("home_search_input").performTextInput("dry cleaning")
+        waitForTag("note_card_$voiceNoteId")
+        composeRule.onAllNodesWithTag("note_card_$noteId").assertCountEquals(0)
+        composeRule.onNodeWithTag("home_search_input").performTextClearance()
+        waitForTag("note_card_$noteId")
+
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("note_overflow_button")
+
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForTag("menu_lock_screen")
+        composeRule.onNodeWithTag("menu_lock_screen").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)?.note?.pinnedToLockScreen == true }
+        }
+
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForText("Unpin from lock screen")
+        composeRule.onNodeWithTag("menu_share_live").performClick()
+        waitForTag("share_live_emails")
+        composeRule.onNodeWithText("Share list live").assertIsDisplayed()
+    }
+
 }

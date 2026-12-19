@@ -14,6 +14,9 @@
     <!-- Notifications for Time & Location Arrival Reminders -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Re-show notes pinned to the lock screen after a reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Voice Notes & Dictation -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
@@ -112,6 +115,19 @@
         <receiver
             android:name=".integrations.ReminderBroadcastReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".integrations.LockScreenNoteReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".integrations.LockScreenBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

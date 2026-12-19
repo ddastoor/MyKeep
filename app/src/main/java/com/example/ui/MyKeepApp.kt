@@ -83,6 +83,9 @@ import com.example.ui.screens.TemplatesScreen
 import com.example.ui.screens.VaultSecurityScreen
 import com.example.ui.screens.VaultUnlockGateDialog
 import com.example.ui.screens.VoiceNoteScreen
+import com.example.ui.screens.SharedListsScreen
+import com.example.integrations.rememberDocumentScanner
+import androidx.compose.material.icons.filled.Groups
 import com.example.ui.theme.MyKeepTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,6 +101,7 @@ object Routes {
     const val VAULT = "vault"
     const val DRAWING = "drawing/{noteId}"
     const val VOICE = "voice/{noteId}"
+    const val SHARED_LISTS = "shared_lists"
 
     fun noteDetail(noteId: String, startInEditMode: Boolean): String =
         "note/$noteId?edit=$startInEditMode"
@@ -119,6 +123,17 @@ fun MyKeepApp(
     val scope = rememberCoroutineScope()
 
     val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+    val launchHomeScanner = rememberDocumentScanner(
+        onPages = { pages ->
+            scope.launch {
+                val id = viewModel.createNoteFromScan(pages)
+                withContext(Dispatchers.Main.immediate) {
+                    navController.navigate(Routes.noteDetail(id, startInEditMode = false))
+                }
+            }
+        },
+        onError = { viewModel.emitMessage(it) },
+    )
     val templates by viewModel.templatesFlow.collectAsStateWithLifecycle()
     val syncLogs by viewModel.syncLogsFlow.collectAsStateWithLifecycle()
     val takeoutState by viewModel.takeoutState.collectAsStateWithLifecycle()
@@ -231,6 +246,7 @@ fun MyKeepApp(
                                         }
                                     }
                                 },
+                                onScanDocument = launchHomeScanner,
                                 onOpenDriveSync = { navController.navigate(Routes.SYNC) },
                                 onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
                                 onClearSelection = viewModel::clearSelection,
@@ -341,6 +357,14 @@ fun MyKeepApp(
                             )
                         }
 
+                        composable(Routes.SHARED_LISTS) {
+                            SharedListsScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
+                        }
+
                         composable(Routes.VAULT) {
                             VaultSecurityScreen(
                                 preferences = homeState.preferences,
@@ -446,6 +470,12 @@ fun MyKeepApp(
                             onClick = { navController.navigate(Routes.SYNC) },
                             icon = { Icon(Icons.Default.CloudSync, contentDescription = "Sync") },
                             label = { Text("Sync") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.SHARED_LISTS) },
+                            icon = { Icon(Icons.Default.Groups, contentDescription = "Shared lists") },
+                            label = { Text("Shared") },
                         )
                         NavigationRailItem(
                             selected = false,
@@ -669,6 +699,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.TAKEOUT) },
                 modifier = Modifier.testTag("drawer_takeout"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Shared lists") },
+                icon = { Icon(Icons.Default.Groups, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.SHARED_LISTS) },
+                modifier = Modifier.testTag("drawer_shared_lists"),
             )
             NavigationDrawerItem(
                 label = { Text("Google Drive & App Sync") },

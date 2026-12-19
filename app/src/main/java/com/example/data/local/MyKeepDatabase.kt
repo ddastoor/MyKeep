@@ -11,6 +11,8 @@ import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import android.content.Context
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -96,6 +98,9 @@ interface MyKeepDao {
     @Query("DELETE FROM attachments WHERE id = :attachmentId")
     suspend fun deleteAttachment(attachmentId: String)
 
+    @Query("UPDATE attachments SET transcript = :transcript WHERE id = :attachmentId")
+    suspend fun setAttachmentTranscript(attachmentId: String, transcript: String)
+
     // Version history
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVersion(version: NoteVersionEntity)
@@ -128,7 +133,53 @@ interface MyKeepDao {
 
     @Query("DELETE FROM cross_app_sync_logs")
     suspend fun clearSyncLogs()
+
+    // Lock screen notes
+    @Transaction
+    @Query("SELECT * FROM notes WHERE pinnedToLockScreen = 1 AND isTrashed = 0")
+    suspend fun getLockScreenNotes(): List<NoteWithDetails>
+
+    @Query("UPDATE notes SET pinnedToLockScreen = :pinned WHERE id = :noteId")
+    suspend fun setPinnedToLockScreen(noteId: String, pinned: Boolean)
+
+    // Live shared checklists
+    @Query("SELECT * FROM shared_checklists")
+    fun observeSharedChecklists(): Flow<List<SharedChecklistEntity>>
+
+    @Query("SELECT * FROM shared_checklists")
+    suspend fun getSharedChecklists(): List<SharedChecklistEntity>
+
+    @Query("SELECT * FROM shared_checklists WHERE noteId = :noteId")
+    suspend fun getSharedChecklist(noteId: String): SharedChecklistEntity?
+
+    @Query("SELECT * FROM shared_checklists WHERE driveFileId = :fileId LIMIT 1")
+    suspend fun findSharedChecklistByFileId(fileId: String): SharedChecklistEntity?
+
+    @Upsert
+    suspend fun upsertSharedChecklist(entity: SharedChecklistEntity)
+
+    @Query("DELETE FROM shared_checklists WHERE noteId = :noteId")
+    suspend fun deleteSharedChecklist(noteId: String)
 }
+
+/** v1 -> v2: lock screen pins, voice transcripts and live shared checklists. Keeps all notes. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN pinnedToLockScreen INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE attachments ADD COLUMN transcript TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shared_checklists` (" +
+                "`noteId` TEXT NOT NULL, `driveFileId` TEXT NOT NULL, `isOwner` INTEGER NOT NULL, " +
+                "`baseSnapshotJson` TEXT NOT NULL, `baseTitle` TEXT NOT NULL, `lastSyncedAt` INTEGER NOT NULL, " +
+                "`sharedWith` TEXT NOT NULL, PRIMARY KEY(`noteId`), " +
+                "FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+        )
+        // Voice notes recorded before v2 kept a short transcript excerpt in the caption.
+        db.execSQL("UPDATE attachments SET transcript = caption WHERE type = 'VOICE'")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
 
 @Database(
     entities = [
@@ -140,8 +191,9 @@ interface MyKeepDao {
         NoteVersionEntity::class,
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
+        SharedChecklistEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -157,7 +209,8 @@ abstract class MyKeepDatabase : RoomDatabase() {
                     context.applicationContext,
                     MyKeepDatabase::class.java,
                     "mykeep_editorial.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(*ALL_MIGRATIONS)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }
