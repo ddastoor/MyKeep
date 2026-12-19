@@ -229,6 +229,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private val railLabels = mapOf(
         "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import",
         "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
+        "drawer_gemini" to "Gemini",
     )
 
     /** Phones use the modal drawer; wide layouts (>= 840dp) use a navigation rail instead. */
@@ -336,6 +337,25 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         clickTag("quick_voice_button")
         waitForTag("voice_transcript_input")
         shot("41_voice")
+    }
+
+    @Test
+    fun geminiBridge() {
+        launch()
+        openDrawerItem("drawer_gemini")
+        waitForTag("gemini_list")
+        clickTag("gemini_task_CUSTOM")
+        shot("70_gemini_send")
+        viewModel.receiveGeminiReply(
+            "```mykeep\n{\"mykeep\":1,\"summary\":\"Tidied the launch plan and pulled out the to-dos\"," +
+                "\"update\":[{\"id\":\"${longNoteId.take(8)}\",\"title\":\"Q4 launch plan (tidied)\"," +
+                "\"body\":\"Supercalifragilisticexpialidocious-launch-checklist-item: finalize the press kit.\\nShip on 14 Nov.\"," +
+                "\"addTags\":[\"Work/Projects/Launch readiness review\"]}]," +
+                "\"create\":[{\"title\":\"To-dos from my notes\",\"items\":[\"Book the venue\",\"Send invites to the whole extended family\"],\"tags\":[\"Errands\"]}]," +
+                "\"archive\":[\"${checklistNoteId.take(8)}\"]}\n```"
+        )
+        waitForTag("gemini_review_list")
+        shot("71_gemini_review")
     }
 
     @Test

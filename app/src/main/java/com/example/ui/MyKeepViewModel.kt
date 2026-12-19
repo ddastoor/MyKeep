@@ -11,6 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.capture.CaptureOptions
 import com.example.capture.ClipCandidate
 import com.example.capture.ClipboardOfferPolicy
+import com.example.gemini.GeminiBridgeController
+import com.example.gemini.GeminiChange
+import com.example.gemini.GeminiReplyParser
 import com.example.capture.LinkPreviewParser
 import com.example.capture.MlKitImageTextRecognizer
 import com.example.capture.OkHttpLinkPreviewFetcher
@@ -726,9 +729,21 @@ class MyKeepViewModel(
      */
     fun checkClipboard(readClip: (lastSeenTimestamp: Long) -> ClipCandidate?, onSaved: (String) -> Unit) {
         viewModelScope.launch {
-            if (!preferencesRepository.preferencesFlow.first().clipboardCatcherEnabled) return@launch
+            val catcherOn = preferencesRepository.preferencesFlow.first().clipboardCatcherEnabled
+            // While a Gemini round trip waits for its reply, look for it even with the catcher off.
+            if (!catcherOn && !gemini.isAwaitingReply()) return@launch
             val (lastFingerprint, lastTimestamp) = preferencesRepository.lastClipboardSeen()
             val clip = runCatching { readClip(lastTimestamp) }.getOrNull() ?: return@launch
+            if (GeminiReplyParser.looksLikeReply(clip.text)) {
+                preferencesRepository.markClipboardSeen(clip.fingerprint, clip.timestamp)
+                emitMessage(
+                    message = "Gemini's reply is on the clipboard",
+                    actionLabel = "Review",
+                    onAction = { receiveGeminiReply(clip.text) },
+                )
+                return@launch
+            }
+            if (!catcherOn) return@launch
             val alreadySaved = withContext(Dispatchers.Default) {
                 repository.getAllNotesOnce().any { details ->
                     !details.note.isTrashed && (
@@ -1288,6 +1303,61 @@ class MyKeepViewModel(
     }
 
     fun closeSensitiveNote(noteId: String) = VaultSession.closeNote(noteId)
+
+    // Gemini bridge (see com.example.gemini)
+    val gemini = GeminiBridgeController(repository)
+
+    private val _geminiImportRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Emits when Gemini's reply should be reviewed, e.g. after it was shared to MyKeep. */
+    val geminiImportRequests: SharedFlow<Unit> = _geminiImportRequests.asSharedFlow()
+
+    /** Starts a Gemini round trip with the selected notes, or with every note when nothing is selected. */
+    fun startGeminiBridge(useSelection: Boolean) {
+        val ids = _selectedNoteIds.value
+        gemini.start(if (useSelection && ids.isNotEmpty()) ids else null)
+        if (useSelection) clearSelection()
+    }
+
+    /** Opens the bridge from the menu: keeps a round trip that waits for its reply, else starts one with every note. */
+    fun openGeminiFromMenu() {
+        if (!gemini.isAwaitingReply() && gemini.state.value.plan == null) gemini.start(null)
+    }
+
+    /** Opens a sensitive note with its password for the Gemini bridge, which closes it again when done. */
+    suspend fun unlockSensitiveForGemini(noteId: String, password: String): Boolean {
+        val wasOpen = VaultSession.isNoteOpen(noteId)
+        val ok = openSensitiveNote(noteId, password)
+        if (ok && !wasOpen) gemini.markOpened(noteId)
+        return ok
+    }
+
+    /** Reads a reply shared or copied from Gemini and asks the app to show its review screen. */
+    fun receiveGeminiReply(text: String) {
+        viewModelScope.launch {
+            gemini.importReply(text)
+            _geminiImportRequests.tryEmit(Unit)
+        }
+    }
+
+    /** Applies the chosen changes, with an Undo on the snackbar. */
+    suspend fun applyGeminiChanges(changes: List<GeminiChange>) {
+        val undo = gemini.apply(changes)
+        val n = undo.count
+        if (n == 0) {
+            emitMessage("Nothing was changed")
+            return
+        }
+        emitMessage(
+            message = "Applied $n Gemini change${if (n == 1) "" else "s"}",
+            actionLabel = "Undo",
+            onAction = {
+                viewModelScope.launch {
+                    gemini.undo(undo)
+                    emitMessage("Gemini changes undone")
+                }
+            },
+        )
+    }
 
     /** Makes a note sensitive: it gets its own [password] and is encrypted with its own key. */
     fun setNotePassword(noteId: String, password: String) {

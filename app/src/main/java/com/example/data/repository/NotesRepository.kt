@@ -463,23 +463,33 @@ class NotesRepository(
         if (noteIds.isNotEmpty()) dao.setArchivedKeepingEditDate(noteIds, archived = false)
     }
 
-    suspend fun restoreVersion(noteId: String, version: NoteVersionEntity) {
+    /** Saves the note's current title, text and checklist in its history, labelled [label]. */
+    suspend fun recordSnapshot(noteId: String, label: String) {
         val current = dao.getNoteByIdOnce(noteId) ?: return
+        recordSnapshot(current, label)
+    }
+
+    private suspend fun recordSnapshot(current: NoteWithDetails, label: String) {
         val lastSavedAt = current.versions.maxOfOrNull { it.savedAt } ?: 0L
-        val backupTs = maxOf(System.currentTimeMillis(), lastSavedAt + 1L)
-        // Snapshot current state before restoring so the user never loses work
+        val ts = maxOf(System.currentTimeMillis(), lastSavedAt + 1L)
         dao.insertVersion(
             NoteVersionEntity(
-                noteId = noteId,
+                noteId = current.note.id,
                 titleSnapshot = current.note.title,
                 bodySnapshot = current.note.body,
                 checklistJsonSnapshot = encodeChecklist(
                     current.sortedChecklist.map { ChecklistSnapshotItem(it.text, it.isChecked, it.indentLevel) }
                 ),
-                changeLabel = "Backup before restore",
-                savedAt = backupTs,
+                changeLabel = label,
+                savedAt = ts,
             )
         )
+    }
+
+    suspend fun restoreVersion(noteId: String, version: NoteVersionEntity) {
+        val current = dao.getNoteByIdOnce(noteId) ?: return
+        // Snapshot current state before restoring so the user never loses work
+        recordSnapshot(current, "Backup before restore")
         val restoredItems = decodeChecklist(version.checklistJsonSnapshot).mapIndexed { index, item ->
             ChecklistItemEntity(
                 noteId = noteId,

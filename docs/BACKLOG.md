@@ -93,7 +93,7 @@ Requested by DD on 2026-12-19. Status: backlog.
 
 ## Gemini bridge (round trip through the Gemini app)
 
-Requested by DD on 2026-12-19. Status: backlog.
+Requested by DD on 2026-12-19. Status: **built in 1.7.0**. How to use it: docs/gemini-bridge.md.
 
 1. Select some or all notes, tap **Ask Gemini**, pick a task: Summarize, Merge and de-duplicate,
    Pull out to-dos as a checklist, Organize and tag, Rewrite or translate, or a custom instruction.

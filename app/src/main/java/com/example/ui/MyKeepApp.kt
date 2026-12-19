@@ -94,6 +94,7 @@ import com.example.ui.screens.DrawingCanvasScreen
 import com.example.ui.screens.DriveAndCrossAppSyncScreen
 import com.example.ui.screens.HierarchicalTagsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.gemini.GeminiBridgeScreen
 import com.example.ui.screens.NoteDetailScreen
 import com.example.ui.screens.TakeoutImportScreen
 import com.example.ui.screens.TemplatesScreen
@@ -124,6 +125,7 @@ object Routes {
     const val VOICE = "voice/{noteId}"
     const val TIMELINE = "timeline"
     const val SHARED_LISTS = "shared_lists"
+    const val GEMINI = "gemini"
 
     fun noteDetail(noteId: String, startInEditMode: Boolean): String =
         "note/$noteId?edit=$startInEditMode"
@@ -259,6 +261,15 @@ fun MyKeepApp(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.geminiImportRequests.collect {
+            navController.currentBackStackEntryFlow.first()
+            if (navController.currentDestination?.route != Routes.GEMINI) {
+                navController.navigate(Routes.GEMINI) { launchSingleTop = true }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             val result = snackbarHostState.showSnackbar(
                 message = event.message,
@@ -354,6 +365,10 @@ fun MyKeepApp(
                                 onBulkArchive = viewModel::bulkArchiveSelected,
                                 onBulkDuplicate = viewModel::bulkDuplicateSelected,
                                 onBulkTrash = viewModel::bulkTrashSelected,
+                                onBulkAskGemini = {
+                                    viewModel.startGeminiBridge(useSelection = true)
+                                    navigateMain(Routes.GEMINI)
+                                },
                                 onEmptyTrash = viewModel::emptyTrash,
                                 onRestoreNote = viewModel::restoreFromTrash,
                                 onDeletePermanently = viewModel::deletePermanently,
@@ -506,6 +521,13 @@ fun MyKeepApp(
                             )
                         }
 
+                        composable(Routes.GEMINI) {
+                            GeminiBridgeScreen(
+                                viewModel = viewModel,
+                                hasVaultPin = homeState.preferences.hasVaultPin,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
                         composable(Routes.SHARED_LISTS) {
                             SharedListsScreen(
                                 viewModel = viewModel,
@@ -664,6 +686,15 @@ fun MyKeepApp(
                             )
                             NavigationRailItem(
                                 selected = false,
+                                onClick = {
+                                    viewModel.openGeminiFromMenu()
+                                    navController.navigate(Routes.GEMINI)
+                                },
+                                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Ask Gemini") },
+                                label = { Text("Gemini") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
                                 onClick = { navController.navigate(Routes.VAULT) },
                                 icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
                                 label = { Text("Vault") },
@@ -692,6 +723,7 @@ fun MyKeepApp(
                             },
                             onNavigate = { route ->
                                 scope.launch { drawerState.close() }
+                                if (route == Routes.GEMINI) viewModel.openGeminiFromMenu()
                                 navController.navigate(route)
                             },
                             onOpenAutoArchive = {
@@ -926,6 +958,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.MEETING_NOTES) },
                 modifier = Modifier.testTag("drawer_meeting_notes"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Ask Gemini") },
+                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.GEMINI) },
+                modifier = Modifier.testTag("drawer_gemini"),
             )
             NavigationDrawerItem(
                 label = { Text("Duplicate Finder") },
