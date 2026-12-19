@@ -8,6 +8,8 @@ import {
 } from './model'
 import * as vault from './vault'
 import * as whenDone from './domain/whenDone'
+import { combine } from './domain/mergeSuggestions'
+import { noteContentHash } from './domain/contentHash'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
 
@@ -591,6 +593,62 @@ export async function mergeInto(primaryId: string, otherIds: string[]) {
       await setFlags(before.othersTrashed, { isTrashed: false })
     },
   })
+}
+
+/**
+ * Smart merge: one new note from [ids] (oldest first, nothing dropped), with copies of their
+ * attachments. The originals go to Trash unless [keepOriginals]. Locked and sensitive notes are
+ * never merged, since a plain merged note would lose their protection.
+ */
+export async function mergeIntoNewNote(ids: string[], title: string, keepOriginals: boolean): Promise<Note | null> {
+  const notes = [...new Set(ids)].map(noteById).filter((n): n is Note => !!n && !n.isTrashed).sort((a, b) => a.createdAt - b.createdAt)
+  if (notes.length < 2 || notes.some((n) => isPrivate(n))) return null
+  const c = combine(notes, title)
+  const attachments: Attachment[] = []
+  for (const a of notes.flatMap((n) => n.attachments).sort((x, y) => x.createdAt - y.createdAt)) {
+    const copy = { ...a, id: uuid() }
+    const blob = await db.getBlob(a.id)
+    if (blob) await db.putBlob(copy.id, blob)
+    attachments.push(copy)
+  }
+  const merged = await createNote({
+    title: title.trim(), body: c.body, noteType: c.noteType, colorKey: notes[0].colorKey, tagIds: c.tagIds,
+    checklist: c.checklist.map((x, i) => newChecklistItem(x.text, { isChecked: x.isChecked, indentLevel: x.indentLevel, sortOrder: i })),
+    attachments,
+  }, `Merged ${notes.length} notes`)
+  const trashed = keepOriginals ? [] : notes.map((n) => n.id)
+  if (trashed.length) await setFlags(trashed, { isTrashed: true })
+  toast(`Merged ${notes.length} notes into “${merged.title || 'Untitled'}”`, {
+    label: 'Undo',
+    run: async () => {
+      await deleteForever([merged.id])
+      if (trashed.length) await setFlags(trashed, { isTrashed: false })
+    },
+  })
+  return merged
+}
+
+/**
+ * Rejects a newly created note whose content is identical (same SHA-256) to an existing note that
+ * isn't in Trash: the new copy is removed and the original is returned.
+ */
+export async function rejectIfExactDuplicate(newId: string): Promise<Note | null> {
+  const fresh = state.stored.find((n) => n.id === newId)
+  if (!fresh) return null
+  const hash = await noteContentHash(display(fresh), db.getBlob)
+  if (!hash) return null
+  const others = state.stored.filter((n) => n.id !== newId && !n.isTrashed && isOpen(n)).sort((a, b) => a.createdAt - b.createdAt)
+  for (const o of others) {
+    if ((await noteContentHash(display(o), db.getBlob)) === hash) {
+      // Never synced, so no deletion needs announcing.
+      await db.deleteNote(newId, fresh.attachments.map((a) => a.id))
+      const opened = { ...state.opened }
+      delete opened[newId]
+      set({ stored: state.stored.filter((n) => n.id !== newId), opened })
+      return display(o)
+    }
+  }
+  return null
 }
 
 // ---------------- Tags ----------------

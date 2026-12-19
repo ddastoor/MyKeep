@@ -145,6 +145,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   }
 
   const isEmpty = (n: Note) => !n.title.trim() && !n.body.trim() && n.checklist.every((c) => !c.text.trim()) && n.attachments.length === 0
+  /** A note just created here that turns out identical to an existing one is not kept. */
+  const rejectedAsDuplicate = useCallback(async (): Promise<boolean> => {
+    if (!freshNotes.has(id)) return false
+    freshNotes.delete(id)
+    const existing = await store.rejectIfExactDuplicate(id)
+    if (!existing) return false
+    const name = existing.title.trim() || existing.body.split('\n')[0].slice(0, 40).trim() || 'an existing note'
+    store.toast(`Not saved: identical to “${name}”`, { label: 'Open', run: () => openNote(existing.id) })
+    return true
+  }, [id])
+
   const close = useCallback(async () => {
     const d = draftRef.current
     if (freshNotes.has(id) && isEmpty(d)) {
@@ -152,16 +163,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       await store.deleteForever([id])
       store.toast('Empty note discarded')
     } else {
-      freshNotes.delete(id)
       if (dirty.current) await save({ recordVersion: true, label: 'Edited in EDIT mode' })
       else if (mode === 'edit') await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+      await rejectedAsDuplicate()
     }
     if (d.sensitiveKey) store.closeSensitiveNote(id)
     onClose()
-  }, [id, mode, onClose, save])
+  }, [id, mode, onClose, save, rejectedAsDuplicate])
 
   const toRead = async () => {
     await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+    if (!isEmpty(draftRef.current) && await rejectedAsDuplicate()) { onClose(); return }
     setMode('read')
   }
 

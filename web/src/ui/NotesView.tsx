@@ -6,6 +6,7 @@ import { NoteCard } from './NoteCard'
 import { Icon } from './Icon'
 import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, TagPicker } from './pickers'
+import { MergeNotesDialog } from './screens'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
 
@@ -36,7 +37,7 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
   const [filter, setFilter] = useState<Filter>('all')
   const [color, setColor] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [dialog, setDialog] = useState<'color' | 'tags' | 'empty' | null>(null)
+  const [dialog, setDialog] = useState<'color' | 'tags' | 'empty' | 'merge' | null>(null)
   const menu = useMenu()
   const tagScope = useMemo(() => (tagId ? store.descendantIds(tagId, s.tags) : null), [tagId, s.tags])
 
@@ -94,7 +95,7 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
               <button type="button" className="icon-btn" aria-label="More bulk actions" onClick={(e) => menu.open(e.currentTarget, [
                 { label: 'Select all', icon: 'checkbox', onClick: () => setSelected(new Set(visible.map((n) => n.id))) },
                 { label: 'Make a copy', icon: 'copy', onClick: async () => { for (const id of ids) await store.duplicateNote(id); clear() } },
-                ...(ids.length > 1 ? [{ label: 'Merge into one note', icon: 'merge', onClick: async () => { const [p, ...rest] = ids; await store.mergeInto(p, rest); clear() } }] : []),
+                ...(ids.length > 1 ? [{ label: 'Merge into one note', icon: 'merge', testId: 'bulk-merge', onClick: () => setDialog('merge') }] : []),
               ])}><Icon name="more" /></button>
             </>
           )}
@@ -142,6 +143,8 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
           <ColorPicker value={null} dark={dark} onPick={(k) => { store.setFlags(ids, { colorKey: k }); setDialog(null); clear() }} />
         </Dialog>
       )}
+      {dialog === 'merge' && <MergeNotesDialog noteIds={ids} defaultTitle={visible.find((n) => ids.includes(n.id) && n.title.trim())?.title ?? 'Merged note'}
+        onClose={() => setDialog(null)} onMerged={(id) => { clear(); openNote(id) }} />}
       {dialog === 'tags' && (
         <Dialog title="Tags" onClose={() => { setDialog(null); clear() }}>
           <TagPicker noteIds={ids} />

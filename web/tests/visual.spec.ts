@@ -134,4 +134,11 @@ test('visual tour @visual', async ({ page }, info) => {
     await expect(page.locator('main')).toBeVisible()
     await shot(page, info, name)
   }
+  await page.goto('./#/duplicates')
+  await page.getByTestId('merge-suggestions-tab').click()
+  await shot(page, info, '52_merge_suggestions')
+  if ((await page.getByTestId('merge-suggestion-button').count()) > 0) {
+    await page.getByTestId('merge-suggestion-button').first().click()
+    await shot(page, info, '53_merge_dialog')
+  }
 })

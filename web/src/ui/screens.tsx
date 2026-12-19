@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
-import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type NoteTemplate, type Tag } from '../model'
+import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
 import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
+import { suggest as suggestMerges, type Suggestion } from '../domain/mergeSuggestions'
 import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
 import { Icon } from './Icon'
 import { ConfirmDialog, Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
@@ -182,32 +183,79 @@ export function TimelineScreen({ dark }: { dark: boolean }) {
 }
 
 // ---------------- Duplicates ----------------
+/** Asks for the merged note's title and whether to keep the originals, like Android's merge dialog. */
+export function MergeNotesDialog({ noteIds, defaultTitle, onClose, onMerged }: { noteIds: string[]; defaultTitle: string; onClose: () => void; onMerged?: (id: string) => void }) {
+  const [title, setTitle] = useState(defaultTitle)
+  const [keep, setKeep] = useState(false)
+  return (
+    <Dialog title={`Merge ${noteIds.length} notes`} onClose={onClose} testId="merge-dialog" footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" data-testid="merge-confirm" disabled={!title.trim()} onClick={async () => {
+        const merged = await store.mergeIntoNewNote(noteIds, title, keep)
+        onClose()
+        if (merged) onMerged?.(merged.id)
+        else store.toast("Locked and password-protected notes can't be merged")
+      }}>Merge</button>
+    </>}>
+      <p className="muted" style={{ marginTop: 0 }}>Makes one new note with everything in them, oldest first. Nothing is dropped.</p>
+      <label className="field"><span>Title of the merged note</span><input className="input" value={title} autoFocus data-testid="merge-title" onChange={(e) => setTitle(e.target.value)} /></label>
+      <div className="chips">
+        <button type="button" className={`chip${!keep ? ' selected' : ''}`} aria-pressed={!keep} data-testid="merge-trash-originals" onClick={() => setKeep(false)}>Move the originals to Trash</button>
+        <button type="button" className={`chip${keep ? ' selected' : ''}`} aria-pressed={keep} data-testid="merge-keep-originals" onClick={() => setKeep(true)}>Keep the originals</button>
+      </div>
+    </Dialog>
+  )
+}
+
 export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
+  const [tab, setTab] = useState<'duplicates' | 'suggestions'>('duplicates')
   const [threshold, setThreshold] = useState(0.8)
+  const [merging, setMerging] = useState<Suggestion | null>(null)
   const groups = useMemo(() => findDuplicates(notes, threshold), [notes, threshold])
+  const suggestions = useMemo(() => suggestMerges(notes, s.tags), [notes, s.tags])
   const settings = s.settings
   const stale = useMemo(() => staleNotes(notes, settings.autoArchiveMonths), [notes, settings.autoArchiveMonths])
+  const card = (n: Note, selected = false) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={selected} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />
   return (
     <div>
-      <h1 className="page-title">Duplicate finder</h1>
-      <p className="page-sub">Notes that say (nearly) the same thing. Merging keeps everything: lines and items only in the copies are added to the note you keep, and the copies go to Trash.</p>
-      <label className="field" style={{ maxWidth: 420 }}><span>How similar: {Math.round(threshold * 100)}%</span>
-        <input type="range" min={0.5} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
-      </label>
-      {groups.length === 0 && <div className="panel"><p className="muted">No duplicates found.</p></div>}
-      {groups.map((g) => (
-        <div key={g.primary.id} className="panel">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>{g.duplicates.length + 1} notes, {Math.round(g.similarity * 100)}% alike</strong>
-            <button type="button" className="btn primary" onClick={() => store.mergeInto(g.primary.id, g.duplicates.map((d) => d.id))}><Icon name="merge" size={18} /><span>Merge</span></button>
+      <h1 className="page-title">Duplicates &amp; merges</h1>
+      <div className="chips" role="tablist" style={{ marginBottom: 12 }}>
+        <button type="button" role="tab" aria-selected={tab === 'duplicates'} className={`chip${tab === 'duplicates' ? ' selected' : ''}`} data-testid="duplicates-tab" onClick={() => setTab('duplicates')}>Duplicates</button>
+        <button type="button" role="tab" aria-selected={tab === 'suggestions'} className={`chip${tab === 'suggestions' ? ' selected' : ''}`} data-testid="merge-suggestions-tab" onClick={() => setTab('suggestions')}>Suggested merges{suggestions.length ? ` (${suggestions.length})` : ''}</button>
+      </div>
+      {tab === 'duplicates' ? (<>
+        <p className="page-sub">Notes that say (nearly) the same thing. Merging keeps everything: lines and items only in the copies are added to the note you keep, and the copies go to Trash.</p>
+        <label className="field" style={{ maxWidth: 420 }}><span>How similar: {Math.round(threshold * 100)}%</span>
+          <input type="range" min={0.5} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+        </label>
+        {groups.length === 0 && <div className="panel"><p className="muted">No duplicates found.</p></div>}
+        {groups.map((g) => (
+          <div key={g.primary.id} className="panel">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong>{g.duplicates.length + 1} notes, {Math.round(g.similarity * 100)}% alike</strong>
+              <button type="button" className="btn primary" onClick={() => store.mergeInto(g.primary.id, g.duplicates.map((d) => d.id))}><Icon name="merge" size={18} /><span>Merge into kept note</span></button>
+            </div>
+            <div className="grid" style={{ marginTop: 12 }}>
+              {[g.primary, ...g.duplicates].map((n) => card(n, n.id === g.primary.id))}
+            </div>
           </div>
-          <div className="grid" style={{ marginTop: 12 }}>
-            {[g.primary, ...g.duplicates].map((n) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={n.id === g.primary.id} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />)}
+        ))}
+      </>) : (<>
+        <p className="page-sub">Notes that belong together: they share a number (Aadhaar, PAN, an account), an email address, a word in their titles, or a small tag. Merging makes one new note with everything in them.</p>
+        {suggestions.length === 0 && <div className="panel"><p className="muted">No suggestions right now.</p></div>}
+        {suggestions.map((sg) => (
+          <div key={sg.notes.map((n) => n.id).join()} className="panel" data-testid="merge-suggestion">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div style={{ minWidth: 0 }}><strong>{sg.label}</strong><div className="muted small">{sg.reason} · {sg.notes.length} notes</div></div>
+              <button type="button" className="btn primary" data-testid="merge-suggestion-button" onClick={() => setMerging(sg)}><Icon name="merge" size={18} /><span>Merge…</span></button>
+            </div>
+            <div className="grid" style={{ marginTop: 12 }}>{sg.notes.map((n) => card(n))}</div>
           </div>
-        </div>
-      ))}
+        ))}
+        {merging && <MergeNotesDialog noteIds={merging.notes.map((n) => n.id)} defaultTitle={merging.defaultTitle} onClose={() => setMerging(null)} onMerged={(id) => openNote(id)} />}
+      </>)}
       <h2 className="page-title" style={{ fontSize: 22, marginTop: 24 }}>Auto-archive</h2>
       <div className="panel">
         <label className="field" style={{ maxWidth: 420 }}><span>Archive notes nobody opened or edited for</span>

@@ -24,8 +24,8 @@ phone uses the camera, the web uses the computer's webcam.
 | Read-only READ mode (no ticking or editing until EDIT) | built (1.12.0) |
 | Take a photo: phone camera / computer webcam | built (1.12.0) |
 | When done: keep, archive or self-destruct, Mark done, countdown with Keep | built |
-| Smart merge suggestions and "merge into a new note" | in progress |
-| Exact-duplicate guard (SHA-256 of note content) | to do |
+| Smart merge suggestions and "merge into a new note" | built |
+| Exact-duplicate guard (SHA-256 of note content) | built |
 | Ask Gemini (copy the prompt, paste the reply back) | to do |
 | Meeting notes from Calendar | to do (needs Calendar access for the web client) |
 | Live shared lists | to do (needs Drive file sharing from the browser) |

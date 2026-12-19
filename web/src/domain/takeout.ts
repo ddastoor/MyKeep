@@ -98,7 +98,7 @@ export async function importTakeoutFile(file: File, onProgress?: (msg: string) =
       atts.push({ id, type: isAudio ? 'VOICE' : 'IMAGE', caption: fname, mimeType: mime, durationMs: 0, createdAt: updatedMs, transcript: '' })
       attachments++
     }
-    await store.saveNote({
+    const saved = await store.saveNote({
       ...newNote({
         title: (p.title ?? '').trim(), body: p.textContent ?? '', noteType: isList ? 'CHECKLIST' : 'TEXT',
         colorKey: noteColor(p.color).key, isPinned: !!p.isPinned, isArchived: !!p.isArchived, isTrashed: !!p.isTrashed,
@@ -108,6 +108,8 @@ export async function importTakeoutFile(file: File, onProgress?: (msg: string) =
         tagIds: [...new Set(tagIds)], attachments: atts,
       }),
     }, { recordVersion: true, label: 'Imported from Google Takeout', touch: false })
+    // Identical content to a note you already have (SHA-256 match): drop the copy, like Android.
+    if (!saved.isTrashed && await store.rejectIfExactDuplicate(saved.id)) { skipped++; continue }
     imported++
   }
   return { importedNotes: imported, skippedDuplicates: skipped, tagsCreated: store.getState().tags.length - tagsBefore, attachmentsExtracted: attachments, errors }
