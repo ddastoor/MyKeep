@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.ReadingMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import com.example.ui.theme.MonoText
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -37,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -107,6 +112,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -143,6 +154,8 @@ import com.example.data.local.TagEntity
 import com.example.integrations.CrossAppSyncModule
 import com.example.ui.MyKeepViewModel
 import com.example.ui.components.MarkdownEntityReader
+import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.ViewerImage
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NoteColorTint
 import kotlinx.coroutines.launch
@@ -217,6 +230,8 @@ fun NoteDetailScreen(
     var focusMode by remember(noteId) { mutableStateOf(false) }
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
+    // Index into the note's image attachments shown full screen, or null when closed.
+    var fullScreenImageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
@@ -377,6 +392,12 @@ fun NoteDetailScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
             ) {
+                // Narrow windows or large font scales can't fit the labelled READ/EDIT pill plus every
+                // action. In compact mode the pill drops its labels and secondary actions move into the
+                // overflow menu, so nothing gets squeezed off screen.
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val compactTopBar = maxWidth < 230.dp + 150.dp * fontScale
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -423,8 +444,10 @@ fun NoteDetailScreen(
                                         modifier = Modifier.size(15.dp),
                                         tint = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(
+                                    if (!compactTopBar) Text(
                                         text = "READ",
+                                        maxLines = 1,
+                                        softWrap = false,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -451,8 +474,10 @@ fun NoteDetailScreen(
                                         modifier = Modifier.size(15.dp),
                                         tint = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(
+                                    if (!compactTopBar) Text(
                                         text = "EDIT",
+                                        maxLines = 1,
+                                        softWrap = false,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -494,7 +519,7 @@ fun NoteDetailScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
                         }
-                    } else {
+                    } else if (!compactTopBar) {
                         IconButton(
                             onClick = {
                                 copyToClipboard(context, CrossAppSyncModule.formatNotePlainText(currentDetails))
@@ -506,7 +531,7 @@ fun NoteDetailScreen(
                         }
                     }
 
-                    IconButton(
+                    if (!compactTopBar) IconButton(
                         onClick = {
                             scope.launch {
                                 viewModel.repository.updateNoteFlags(
@@ -543,6 +568,30 @@ fun NoteDetailScreen(
                                     },
                                     modifier = Modifier.testTag("menu_focus_mode"),
                                 )
+                            }
+                            if (compactTopBar) {
+                                DropdownMenuItem(
+                                    text = { Text(if (currentDetails.note.isPinned) "Unpin" else "Pin") },
+                                    leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        scope.launch {
+                                            viewModel.repository.updateNoteFlags(listOf(noteId), isPinned = !currentDetails.note.isPinned)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("menu_pin_note"),
+                                )
+                                if (mode == NoteInteractionMode.READ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Copy note text") },
+                                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            copyToClipboard(context, CrossAppSyncModule.formatNotePlainText(currentDetails))
+                                            viewModel.emitMessage("Copied full note to clipboard")
+                                        },
+                                    )
+                                }
                             }
                             DropdownMenuItem(
                                 text = { Text("Version History (${currentDetails.versions.size})") },
@@ -654,6 +703,7 @@ fun NoteDetailScreen(
                         }
                     }
                 }
+                }
 
                 // Subtle Vim Status Strip
                 Surface(
@@ -662,26 +712,29 @@ fun NoteDetailScreen(
                         .fillMaxWidth()
                         .testTag("vim_status_banner"),
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = if (mode == NoteInteractionMode.READ) {
-                                "NORMAL • READ-ONLY MODE (tap EDIT to modify)"
+                                "NORMAL · read-only, tap EDIT to change"
                             } else {
-                                "INSERT • EDIT MODE (changes save on READ or Back)"
+                                "INSERT · saves on READ or Back"
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MonoText.status,
                             color = modePillTextColor,
+                            modifier = Modifier.padding(end = 12.dp),
                         )
                         if (mode == NoteInteractionMode.READ && noteTypeDraft == NoteType.CHECKLIST) {
                             Text(
-                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks Locked" else "Checks Tappable",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks locked" else "Checks tappable",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MonoText.status,
                                 color = modePillTextColor,
                                 modifier = Modifier
                                     .clickable {
@@ -844,6 +897,9 @@ fun NoteDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
+                // Comfortable reading measure (~70 characters) on tablets and landscape.
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = ReadingMaxWidth)
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -856,29 +912,36 @@ fun NoteDetailScreen(
                         scope.launch { viewModel.repository.removeAttachment(attId) }
                     },
                     onOpenLink = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                    onOpenImage = { att ->
+                        val idx = currentDetails.attachments.viewableImages().indexOfFirst { it.id == att.id }
+                        if (idx >= 0) fullScreenImageIndex = idx
+                    },
                 )
             }
 
             // Title (Strictly Text in READ mode, OutlinedTextField in EDIT mode)
             if (mode == NoteInteractionMode.READ) {
                 if (titleDraft.isNotBlank()) {
-                    Text(
-                        text = titleDraft,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("note_title_readonly"),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = titleDraft,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("note_title_readonly"),
+                        )
+                    }
                 }
             } else {
                 OutlinedTextField(
                     value = titleDraft,
                     onValueChange = {
                         pushUndoState()
-                        titleDraft = it
+                        titleDraft = it.replace("\n", " ")
                     },
-                    label = { Text("Title") },
-                    textStyle = MaterialTheme.typography.titleLarge,
-                    singleLine = true,
+                    placeholder = { Text("Title", style = MaterialTheme.typography.headlineMedium) },
+                    textStyle = MaterialTheme.typography.headlineMedium,
+                    colors = borderlessFieldColors(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("note_title_input"),
@@ -1043,21 +1106,24 @@ fun NoteDetailScreen(
                 )
             } else {
                 if (mode == NoteInteractionMode.READ) {
-                    MarkdownEntityReader(
-                        bodyText = bodyDraft,
-                        onCopySnippet = { snippet ->
-                            copyToClipboard(context, snippet)
-                            viewModel.emitMessage("Snippet copied to clipboard")
-                        },
-                        onDialPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildDialIntent(phone)) },
-                        onSmsPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildSmsIntent(phone)) },
-                        onSendEmail = { email -> onLaunchExternalIntent(CrossAppSyncModule.buildEmailToIntent(email)) },
-                        onOpenUrl = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
-                        onOpenCoordinates = { lat, lng ->
-                            onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
-                        },
-                        onOpenNoteLink = ::openLinkTarget,
-                    )
+                    // Long-press any part of the body to select and copy it.
+                    SelectionContainer {
+                        MarkdownEntityReader(
+                            bodyText = bodyDraft,
+                            onCopySnippet = { snippet ->
+                                copyToClipboard(context, snippet)
+                                viewModel.emitMessage("Snippet copied to clipboard")
+                            },
+                            onDialPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildDialIntent(phone)) },
+                            onSmsPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildSmsIntent(phone)) },
+                            onSendEmail = { email -> onLaunchExternalIntent(CrossAppSyncModule.buildEmailToIntent(email)) },
+                            onOpenUrl = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                            onOpenCoordinates = { lat, lng ->
+                                onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
+                            },
+                            onOpenNoteLink = ::openLinkTarget,
+                        )
+                    }
                 } else {
                     LinkingBodyField(
                         value = bodyDraft,
@@ -1067,9 +1133,11 @@ fun NoteDetailScreen(
                         },
                         allNotes = allNotes,
                         currentNoteId = noteId,
-                        label = { Text("Note content (Markdown, [[ to link a note))") },
+                        placeholder = { Text("Note  ·  Markdown supported  ·  [[ to link a note") },
                         minLines = 8,
                         textStyle = MaterialTheme.typography.bodyLarge,
+                        colors = borderlessFieldColors(),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1328,6 +1396,18 @@ fun NoteDetailScreen(
         )
     }
 
+    // Full-screen image viewer (tap an image to open; long-press inside to save, copy or share)
+    fullScreenImageIndex?.let { startIndex ->
+        val images = currentDetails.attachments.viewableImages()
+        if (images.isNotEmpty()) {
+            FullScreenImageViewer(
+                images = images.map { ViewerImage(File(it.localPath), it.mimeType, it.caption) },
+                initialIndex = startIndex,
+                onDismiss = { fullScreenImageIndex = null },
+            )
+        }
+    }
+
     if (focusMode) {
         FocusModeEditor(
             title = titleDraft,
@@ -1355,6 +1435,10 @@ private fun versionComparableText(body: String, items: List<Pair<String, Boolean
         append(items.joinToString("\n") { (text, checked) -> (if (checked) "[x] " else "[ ] ") + text })
     }
 }
+
+/** Image and drawing attachments whose files exist on disk, in display order. */
+private fun List<AttachmentEntity>.viewableImages(): List<AttachmentEntity> =
+    filter { (it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING) && File(it.localPath).exists() }
 
 @Composable
 private fun ChecklistSection(
@@ -1401,7 +1485,9 @@ private fun ChecklistSection(
                         text = "$done of $total completed",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.testTag("checklist_progress_label"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("checklist_progress_label"),
                     )
                     Text(
                         text = if (total == 0) "0%" else "${(done * 100) / total}%",
@@ -1497,14 +1583,15 @@ private fun ChecklistSection(
                     modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
                 )
                 if (mode == NoteInteractionMode.READ) {
-                    Text(
-                        text = item.text,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
-                        ),
-                        color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
+                            ),
+                            color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 } else {
                     OutlinedTextField(
                         value = item.text,
@@ -1743,6 +1830,7 @@ private fun AttachmentsSection(
     canDelete: Boolean,
     onDeleteAttachment: (String) -> Unit,
     onOpenLink: (String) -> Unit,
+    onOpenImage: (AttachmentEntity) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
@@ -1761,7 +1849,9 @@ private fun AttachmentsSection(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp),
+                                    .height(190.dp)
+                                    .clickable(onClickLabel = "View full screen") { onOpenImage(att) }
+                                    .testTag("attachment_image_${att.id}"),
                             )
                         } else {
                             Box(
@@ -2104,3 +2194,13 @@ private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("MyKeep", text))
 }
+
+/** Keep-style editor fields: no outline or underline, just text on the note surface. */
+@Composable
+private fun borderlessFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Color.Transparent,
+    unfocusedBorderColor = Color.Transparent,
+    disabledBorderColor = Color.Transparent,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+)

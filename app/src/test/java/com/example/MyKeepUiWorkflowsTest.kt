@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,11 +18,15 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
 import com.example.data.local.MyKeepDatabase
 import com.example.data.local.NoteType
 import com.example.data.preferences.UserPreferencesRepository
@@ -483,6 +488,57 @@ class MyKeepUiWorkflowsTest {
             listOf("https://github.com/ddastoor/MyKeep/releases/download/$tag/MyKeep-$tag.apk"),
             openedUris,
         )
+    }
+
+    @Test
+    fun `read mode image opens full screen on tap and long-press offers save, copy and share`() {
+        val imageFile = File(context.filesDir, "attachments/image_test.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(64) { it.toByte() })
+        }
+        val noteId = runBlocking {
+            val id = repository.createNote(title = "Trip Photos", body = "Gate code 4821")
+            repository.addAttachment(
+                AttachmentEntity(
+                    id = "att_photo",
+                    noteId = id,
+                    type = AttachmentType.IMAGE,
+                    localPath = imageFile.absolutePath,
+                    mimeType = "image/jpeg",
+                )
+            )
+            id
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("attachment_image_att_photo")
+
+        // Opens in READ mode; a single tap on the image opens the full-screen viewer.
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Trip Photos")
+        composeRule.onNodeWithTag("attachment_image_att_photo").performClick()
+        waitForTag("fullscreen_image_viewer")
+
+        // Long-press shows the action sheet; Copy puts the image on the clipboard.
+        composeRule.onNodeWithTag("fullscreen_image_viewer").performTouchInput { longClick() }
+        waitForTag("fullscreen_image_actions")
+        composeRule.onNodeWithTag("image_action_save").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_action_share").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_action_copy").performClick()
+        composeRule.waitForIdle()
+
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = clipboard.primaryClip
+        assertTrue(clip != null && clip.itemCount == 1)
+        assertEquals("image/jpeg", clip!!.description.getMimeType(0))
+        assertTrue(clip.getItemAt(0).uri.toString().contains(".fileprovider"))
+
+        // Close returns to the note.
+        composeRule.onNodeWithTag("fullscreen_image_close").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithTag("fullscreen_image_viewer").fetchSemanticsNodes().isEmpty()
+        }
+        imageFile.delete()
     }
 
     @Test

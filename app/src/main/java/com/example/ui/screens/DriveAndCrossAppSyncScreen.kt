@@ -1,5 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.screens
 
+import com.example.ui.components.isTextCramped
+import androidx.compose.foundation.layout.FlowRow
+import com.example.ui.components.FormMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import android.Manifest
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -165,6 +172,8 @@ fun DriveAndCrossAppSyncScreen(
                 .padding(innerPadding)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = FormMaxWidth)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -233,7 +242,7 @@ fun DriveAndCrossAppSyncScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "In Google Cloud Console (project api-project-723366028327), enable the Google Drive API and create an Android OAuth 2.0 Client ID using the exact values below:",
+                                    text = "In Google Cloud Console (project mykeep-518207), enable the Google Drive API, set up the OAuth consent screen (add your account as a test user), then check that an Android OAuth 2.0 Client ID exists with the exact values below.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -281,7 +290,7 @@ fun DriveAndCrossAppSyncScreen(
                                     onClick = {
                                         val intent = Intent(
                                             Intent.ACTION_VIEW,
-                                            Uri.parse("https://console.cloud.google.com/apis/credentials?project=api-project-723366028327")
+                                            Uri.parse("https://console.cloud.google.com/apis/credentials?project=mykeep-518207")
                                         )
                                         runCatching { context.startActivity(intent) }
                                     },
@@ -338,7 +347,13 @@ fun DriveAndCrossAppSyncScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    // Side by side normally; stacked when large text would squeeze the labels.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        maxItemsInEachRow = if (isTextCramped(420)) 1 else 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         OutlinedButton(
                             onClick = { exportBackupLauncher.launch("mykeep_vault_backup.json") },
                             modifier = Modifier

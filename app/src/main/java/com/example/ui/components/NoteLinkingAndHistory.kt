@@ -29,6 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +86,9 @@ fun LinkingBodyField(
     textStyle: TextStyle,
     modifier: Modifier = Modifier,
     label: @Composable (() -> Unit)? = null,
+    placeholder: @Composable (() -> Unit)? = null,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     minLines: Int = 8,
     fieldTestTag: String = "note_body_input",
 ) {
@@ -110,6 +116,9 @@ fun LinkingBodyField(
                 if (textChanged) onValueChange(newValue.text)
             },
             label = label,
+            placeholder = placeholder,
+            colors = colors,
+            keyboardOptions = keyboardOptions,
             minLines = minLines,
             textStyle = textStyle,
             modifier = Modifier
