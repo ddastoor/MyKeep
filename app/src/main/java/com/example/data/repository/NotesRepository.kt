@@ -61,6 +61,12 @@ data class MergeUndo(
     val trashedNoteIds: List<String>,
 )
 
+/** What [NotesRepository.mergeIntoNewNote] did, so it can be undone. */
+data class SmartMergeUndo(
+    val mergedNoteId: String,
+    val trashedNoteIds: List<String>,
+)
+
 class NotesRepository(
     /** The database without vault sealing; for targeted updates that never rewrite note content. */
     val rawDao: MyKeepDao,
@@ -685,6 +691,45 @@ class NotesRepository(
             trashedNoteIds = others.map { it.note.id },
         )
     }
+
+    /**
+     * Smart merge: makes one new note titled [title] from [noteIds], with their text, checklist
+     * items, attachments and tags in date order (oldest first). The originals are moved to Trash
+     * unless [keepOriginals]. Undo with [undoSmartMerge].
+     */
+    suspend fun mergeIntoNewNote(noteIds: List<String>, title: String, keepOriginals: Boolean): SmartMergeUndo? {
+        val notes = noteIds.distinct().mapNotNull { dao.getNoteByIdOnce(it) }
+            .filter { !it.note.isTrashed }
+            .sortedBy { it.note.createdAt }
+        // Locked and password-protected notes would lose their protection in a plain merged note.
+        if (notes.size < 2 || notes.any { it.note.isPrivate }) return null
+        val combined = com.example.domain.MergeSuggestions.combine(notes, title)
+        val newId = createNote(
+            title = title.trim(),
+            body = combined.body,
+            noteType = combined.noteType,
+            colorKey = notes.first().note.colorKey,
+            checklistItems = combined.checklist.map { (text, checked, indent) -> ChecklistSnapshotItem(text, checked, indent) },
+            tagIds = combined.tagIds.toList(),
+        )
+        notes.forEach { d ->
+            d.attachments.sortedBy { it.createdAt }.forEach { att ->
+                dao.upsertAttachment(att.copy(id = UUID.randomUUID().toString(), noteId = newId))
+            }
+        }
+        val trashed = if (keepOriginals) emptyList() else notes.map { it.note.id }
+        if (trashed.isNotEmpty()) updateNoteFlags(trashed, isTrashed = true)
+        return SmartMergeUndo(mergedNoteId = newId, trashedNoteIds = trashed)
+    }
+
+    /** Deletes the merged note (the originals still hold every attachment file) and restores the originals. */
+    suspend fun undoSmartMerge(undo: SmartMergeUndo) {
+        dao.deleteNotePermanently(undo.mergedNoteId)
+        if (undo.trashedNoteIds.isNotEmpty()) updateNoteFlags(undo.trashedNoteIds, isTrashed = false)
+    }
+
+    suspend fun suggestMerges(): List<com.example.domain.MergeSuggestions.Suggestion> =
+        com.example.domain.MergeSuggestions.suggest(dao.getAllNotesWithDetailsOnce())
 
     suspend fun undoMerge(undo: MergeUndo) {
         dao.upsertNote(undo.primaryNote.copy(updatedAt = System.currentTimeMillis(), isDirty = true))

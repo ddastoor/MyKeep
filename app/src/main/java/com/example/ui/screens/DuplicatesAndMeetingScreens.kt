@@ -46,6 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.NoteWithDetails
 import com.example.domain.DuplicateFinder
+import com.example.domain.MergeSuggestions
+import com.example.ui.components.MergeNotesDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import com.example.integrations.MeetingEvent
 import com.example.ui.MyKeepViewModel
 import kotlinx.coroutines.launch
@@ -92,12 +97,22 @@ fun DuplicateFinderScreen(
         groups = viewModel.findDuplicateNotes()
     }
 
+    var tab by remember { mutableIntStateOf(0) }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            SimpleTopBar("Duplicate Finder", onBack, "duplicates_back_button") {
+            SimpleTopBar("Duplicates & merges", onBack, "duplicates_back_button") {
                 IconButton(onClick = { refreshKey++ }, modifier = Modifier.testTag("duplicates_refresh_button")) {
                     Icon(Icons.Default.Refresh, contentDescription = "Scan again")
                 }
+            }
+            TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Duplicates") }, modifier = Modifier.testTag("duplicates_tab"))
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Suggested merges") }, modifier = Modifier.testTag("merge_suggestions_tab"))
+            }
+            if (tab == 1) {
+                MergeSuggestionsList(viewModel = viewModel, refreshKey = refreshKey, onOpenNote = onOpenNote)
+                return@Column
             }
             val current = groups
             when {
@@ -112,7 +127,7 @@ fun DuplicateFinderScreen(
                     )
                 }
                 else -> LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxSize()
@@ -147,6 +162,109 @@ fun DuplicateFinderScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Groups of notes that belong together (a shared ID number, title word or tag). The user unticks
+ * notes that don't fit, names the merged note, and keeps or trashes the originals.
+ */
+@Composable
+private fun MergeSuggestionsList(viewModel: MyKeepViewModel, refreshKey: Int, onOpenNote: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var suggestions by remember { mutableStateOf<List<MergeSuggestions.Suggestion>?>(null) }
+    var localRefresh by remember { mutableIntStateOf(0) }
+    // Suggestion index -> ids the user unticked.
+    val excluded = remember { mutableStateMapOf<Int, Set<String>>() }
+    var merging by remember { mutableStateOf<Pair<MergeSuggestions.Suggestion, List<String>>?>(null) }
+
+    LaunchedEffect(refreshKey, localRefresh) {
+        suggestions = null
+        excluded.clear()
+        suggestions = viewModel.suggestMerges()
+    }
+
+    // A Box, so the merge dialog overlays the list instead of being laid out below it.
+    Box(modifier = Modifier.fillMaxSize()) {
+    val current = suggestions
+    when {
+        current == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        current.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(
+                "No notes look like they belong together. You can also select notes on the home screen and pick Merge.",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.testTag("merge_suggestions_empty_label"),
+            )
+        }
+        else -> LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("merge_suggestions_list"),
+        ) {
+            item {
+                Text(
+                    "Notes that share an ID number, a word in the title, or a tag. Untick any that don't belong, then merge them into one new note.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            current.forEachIndexed { index, suggestion ->
+                item(key = "s$index-" + suggestion.noteIds.sorted().joinToString()) {
+                    val off = excluded[index].orEmpty()
+                    val chosen = suggestion.notes.map { it.note.id }.filter { it !in off }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().testTag("merge_suggestion_$index"),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(suggestion.label, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                suggestion.reason,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            suggestion.notes.forEach { details ->
+                                val id = details.note.id
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Checkbox(
+                                        checked = id !in off,
+                                        onCheckedChange = { on -> excluded[index] = if (on) off - id else off + id },
+                                        modifier = Modifier.testTag("merge_pick_${index}_$id"),
+                                    )
+                                    NotePreview(details, extra = null, onOpen = { onOpenNote(id) }, modifier = Modifier.weight(1f))
+                                }
+                            }
+                            Button(
+                                onClick = { merging = suggestion to chosen },
+                                enabled = chosen.size >= 2,
+                                modifier = Modifier.align(Alignment.End).testTag("merge_suggestion_button_$index"),
+                            ) { Text(if (chosen.size >= 2) "Merge ${chosen.size} notes…" else "Pick 2 or more") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    merging?.let { (suggestion, ids) ->
+        MergeNotesDialog(
+            noteCount = ids.size,
+            defaultTitle = suggestion.defaultTitle,
+            onMerge = { title, keepOriginals ->
+                merging = null
+                scope.launch {
+                    val newId = viewModel.mergeIntoNewNote(ids, title, keepOriginals)
+                    if (newId != null) {
+                        localRefresh++
+                        onOpenNote(newId)
+                    }
+                }
+            },
+            onDismiss = { merging = null },
+        )
+    }
     }
 }
 
@@ -193,13 +311,20 @@ private fun DuplicateGroupCard(
 
 @Composable
 private fun DuplicateRow(details: NoteWithDetails, selected: Boolean, onSelect: () -> Unit, onOpen: () -> Unit) {
-    val preview = details.note.body.ifBlank { details.sortedChecklist.joinToString(", ") { it.text } }
-    val edited = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(details.note.updatedAt))
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         RadioButton(selected = selected, onClick = onSelect, modifier = Modifier.testTag("duplicate_keep_${details.note.id}"))
+        NotePreview(details, extra = if (selected) "Keep" else null, onOpen = onOpen, modifier = Modifier.weight(1f))
+    }
+}
+
+/** Title, two lines of content and the edit date of a note; tapping opens it. */
+@Composable
+private fun NotePreview(details: NoteWithDetails, extra: String?, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val preview = details.note.body.ifBlank { details.sortedChecklist.joinToString(", ") { it.text } }
+    val edited = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(details.note.updatedAt))
+    run {
         Column(
-            modifier = Modifier
-                .weight(1f)
+            modifier = modifier
                 .clickable(onClick = onOpen)
                 .padding(vertical = 4.dp),
         ) {
@@ -217,7 +342,7 @@ private fun DuplicateRow(details: NoteWithDetails, selected: Boolean, onSelect: 
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                (if (selected) "Keep · " else "") + "edited $edited",
+                (if (extra != null) "$extra · " else "") + "edited $edited",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

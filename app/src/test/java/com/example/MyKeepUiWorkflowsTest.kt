@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.longClick
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
@@ -625,6 +626,65 @@ class MyKeepUiWorkflowsTest {
             runBlocking { repository.getNoteOnce(noteId)!!.note.destructAt } == null
         }
         assertFalse(runBlocking { repository.getNoteOnce(noteId)!!.note.isTrashed })
+    }
+
+    @Test
+    fun `suggested merges combine notes sharing an Aadhaar number into a new named note`() {
+        val (cardId, addressId) = runBlocking {
+            val a = repository.createNote(title = "Aadhaar card", body = "1234 5678 9012")
+            Thread.sleep(5)
+            val b = repository.createNote(title = "Address update", body = "For 1234-5678-9012: new flat")
+            a to b
+        }
+        launchApp()
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_duplicates")
+        composeRule.onNodeWithTag("drawer_duplicates").performClick()
+        waitForTag("merge_suggestions_tab")
+        composeRule.onNodeWithTag("merge_suggestions_tab").performClick()
+        waitForTag("merge_suggestion_0")
+        composeRule.onNodeWithTag("merge_suggestion_button_0").performClick()
+        waitForTag("merge_title_input")
+        composeRule.onNodeWithTag("merge_title_input").performTextClearance()
+        composeRule.onNodeWithTag("merge_title_input").performTextInput("Aadhaar")
+        composeRule.onNodeWithTag("merge_confirm_button").performClick()
+
+        composeRule.waitUntil(5_000L) {
+            runBlocking { repository.getNoteOnce(cardId)!!.note.isTrashed && repository.getNoteOnce(addressId)!!.note.isTrashed }
+        }
+        val merged = runBlocking { repository.getAllNotesOnce() }.single { !it.note.isTrashed && it.note.title == "Aadhaar" }
+        assertTrue(merged.note.body.startsWith("**Aadhaar card**\n1234 5678 9012"))
+        assertTrue(merged.note.body.contains("new flat"))
+    }
+
+    @Test
+    fun `selected notes can be merged into one note from the selection bar`() {
+        val (a, b) = runBlocking {
+            val x = repository.createNote(title = "Gym plan", body = "Mon: legs")
+            Thread.sleep(5)
+            val y = repository.createNote(title = "Diet", body = "More protein")
+            x to y
+        }
+        launchApp()
+        waitForTag("note_card_$a")
+        composeRule.onNodeWithTag("note_card_$a").performTouchInput { longClick() }
+        waitForTag("multi_select_bar")
+        composeRule.onNodeWithTag("note_card_$b").performClick()
+        composeRule.onNodeWithContentDescription("More bulk actions").performClick()
+        waitForTag("bulk_merge_button")
+        composeRule.onNodeWithTag("bulk_merge_button").performClick()
+        waitForTag("merge_title_input")
+        composeRule.onNodeWithTag("merge_title_input").assertTextContains("Gym plan")
+        composeRule.onNodeWithTag("merge_keep_originals").performClick()
+        composeRule.onNodeWithTag("merge_confirm_button").performClick()
+
+        composeRule.waitUntil(5_000L) {
+            runBlocking { repository.getAllNotesOnce() }.size == 3
+        }
+        val merged = runBlocking { repository.getAllNotesOnce() }.single { it.note.id != a && it.note.id != b }
+        assertEquals("Gym plan", merged.note.title)
+        assertEquals("Mon: legs\n\n**Diet**\nMore protein", merged.note.body)
+        assertFalse(runBlocking { repository.getNoteOnce(a)!!.note.isTrashed })
     }
 
     @Test

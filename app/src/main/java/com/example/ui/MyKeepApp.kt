@@ -365,6 +365,7 @@ fun MyKeepApp(
                                 onBulkArchive = viewModel::bulkArchiveSelected,
                                 onBulkDuplicate = viewModel::bulkDuplicateSelected,
                                 onBulkTrash = viewModel::bulkTrashSelected,
+                                onBulkMerge = viewModel::mergeSelected,
                                 onBulkAskGemini = {
                                     viewModel.startGeminiBridge(useSelection = true)
                                     navigateMain(Routes.GEMINI)
@@ -967,7 +968,7 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_gemini"),
             )
             NavigationDrawerItem(
-                label = { Text("Duplicate Finder") },
+                label = { Text("Duplicates & merges") },
                 icon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.DUPLICATES) },

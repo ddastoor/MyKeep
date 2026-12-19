@@ -13,6 +13,8 @@ import com.example.ui.components.bleedHorizontally
 import com.example.ui.components.isTextCramped
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.automirrored.filled.MergeType
+import com.example.ui.components.MergeNotesDialog
 import com.example.domain.Recurrence
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -159,6 +161,7 @@ fun HomeScreen(
     onBulkDuplicate: () -> Unit,
     onBulkTrash: () -> Unit,
     onBulkAskGemini: () -> Unit = {},
+    onBulkMerge: (title: String, keepOriginals: Boolean) -> Unit = { _, _ -> },
     onEmptyTrash: () -> Unit,
     onRestoreNote: (String) -> Unit,
     onDeletePermanently: (String) -> Unit,
@@ -166,6 +169,7 @@ fun HomeScreen(
 ) {
     val isDark = LocalIsDarkTheme.current
     var showBulkColorDialog by remember { mutableStateOf(false) }
+    var showBulkMergeDialog by remember { mutableStateOf(false) }
     var showBulkTagDialog by remember { mutableStateOf(false) }
     var showColorFilterStrip by remember { mutableStateOf(false) }
     val inSelectionMode = uiState.selectedNoteIds.isNotEmpty()
@@ -193,6 +197,7 @@ fun HomeScreen(
                         onDuplicate = onBulkDuplicate,
                         onTrash = onBulkTrash,
                         onAskGemini = onBulkAskGemini,
+                        onMerge = { showBulkMergeDialog = true },
                     )
                 } else {
                     EditorialSearchBar(
@@ -600,6 +605,21 @@ fun HomeScreen(
         }
     }
 
+    if (showBulkMergeDialog) {
+        val selected = (uiState.pinnedNotes + uiState.otherNotes)
+            .filter { it.note.id in uiState.selectedNoteIds }
+            .sortedBy { it.note.createdAt }
+        MergeNotesDialog(
+            noteCount = uiState.selectedNoteIds.size,
+            defaultTitle = selected.firstOrNull { it.note.title.isNotBlank() }?.note?.title ?: "Merged note",
+            onMerge = { title, keepOriginals ->
+                showBulkMergeDialog = false
+                onBulkMerge(title, keepOriginals)
+            },
+            onDismiss = { showBulkMergeDialog = false },
+        )
+    }
+
     if (showBulkColorDialog) {
         MyKeepModalDialog(
             onDismissRequest = { showBulkColorDialog = false },
@@ -786,6 +806,7 @@ private fun MultiSelectBar(
     onDuplicate: () -> Unit,
     onTrash: () -> Unit,
     onAskGemini: () -> Unit = {},
+    onMerge: () -> Unit = {},
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     Surface(
@@ -852,6 +873,17 @@ private fun MultiSelectBar(
                         },
                         modifier = Modifier.testTag("bulk_gemini_button"),
                     )
+                    if (count >= 2) {
+                        DropdownMenuItem(
+                            text = { Text("Merge into one note") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null) },
+                            onClick = {
+                                overflowOpen = false
+                                onMerge()
+                            },
+                            modifier = Modifier.testTag("bulk_merge_button"),
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Duplicate") },
                         leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },

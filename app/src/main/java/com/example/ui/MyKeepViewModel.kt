@@ -418,6 +418,35 @@ class MyKeepViewModel(
         return true
     }
 
+    suspend fun suggestMerges(): List<com.example.domain.MergeSuggestions.Suggestion> =
+        withContext(Dispatchers.Default) { repository.suggestMerges() }
+
+    /** Smart merge: one new note from [noteIds]; returns its id, or null if fewer than two notes remain. */
+    suspend fun mergeIntoNewNote(noteIds: List<String>, title: String, keepOriginals: Boolean): String? {
+        val undo = repository.mergeIntoNewNote(noteIds, title, keepOriginals) ?: return null
+        val count = noteIds.distinct().size
+        emitMessage(
+            message = if (keepOriginals) "Merged $count notes into a new note" else "Merged $count notes; the originals are in Trash",
+            actionLabel = "Undo",
+        ) { viewModelScope.launch { repository.undoSmartMerge(undo) } }
+        return undo.mergedNoteId
+    }
+
+    /** Merges the notes selected on the home screen (see the selection bar's menu). */
+    fun mergeSelected(title: String, keepOriginals: Boolean) {
+        val ids = _selectedNoteIds.value.toList()
+        if (ids.size < 2) return
+        viewModelScope.launch {
+            if (ids.any { repository.getNoteOnce(it)?.note?.isPrivate == true }) {
+                emitMessage("Locked and password-protected notes can't be merged")
+                return@launch
+            }
+            val newId = mergeIntoNewNote(ids, title, keepOriginals) ?: return@launch
+            _selectedNoteIds.value = emptySet()
+            requestOpenNote(newId)
+        }
+    }
+
     fun hasCalendarReadPermission(): Boolean = MeetingNotesFromCalendar.hasReadPermission(appContext)
 
     suspend fun findMeetingsForNotes(): List<MeetingEvent> =
