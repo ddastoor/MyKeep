@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.printToLog
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
@@ -320,5 +322,14 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         clickTag("quick_voice_button")
         waitForTag("voice_transcript_input")
         shot("41_voice")
+    }
+
+    @Test
+    fun multiSelectBar() {
+        launch()
+        composeRule.onNodeWithText("Pinned: Travel checklist", useUnmergedTree = true)
+            .performTouchInput { longClick() }
+        waitForTag("multi_select_bar")
+        shot("12_multi_select")
     }
 }

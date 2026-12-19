@@ -28,3 +28,83 @@ A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from
 - Browser storage (IndexedDB/OPFS) for notes and media; Google Drive sync keeps web and phone in step.
 - Needs a Web OAuth client in Cloud project mykeep-518207 with origin https://ddastoor.github.io.
 - Pages deploy via a GitHub Actions workflow on pushes to main; show the same version number as the APK.
+
+## Google app integrations
+
+Requested by DD on 2026-12-19. Status: backlog, approved to build.
+
+1. **Google Tasks sync.** Checklist items with a due date appear in Google Tasks (and so in the
+   Calendar and Gmail side panels); ticking them off on either side syncs both ways.
+2. **"Hey Google" voice commands.** Assistant/Gemini app actions: "add milk to my Groceries list in
+   MyKeep", "open my Packing note", without opening the app.
+3. **Notes tied to Calendar events.** Attach a note to a meeting; it pops up as a notification
+   5 minutes before the event starts and is linked from the event.
+4. **Contacts linking.** Mention a person in a note (`@Shehnaz`) and see every note about them in
+   one place, with one-tap call or WhatsApp.
+5. **Send to Google Docs.** Turn a long note into a formatted Google Doc for editing or sharing,
+   with a link back to the note.
+6. **Gmail capture with a link back.** Sharing an email to MyKeep keeps a link that reopens that
+   exact email thread.
+
+## Exact-duplicate guard (SHA-256)
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+When a new note is saved, compute a SHA-256 of its normalized content (title, body or checklist
+items, and attachment file hashes). If an existing note (not in Trash) has the same hash, warn the
+user and reject the new note, with a button to open the existing one. Applies to every way a note
+is created: typing, share-to, clipboard catcher, Takeout import, automation and Wear OS. The
+existing Duplicate Finder keeps handling near-duplicates.
+
+## Sensitive notes with their own password
+
+Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (in progress).
+
+- Any note can be marked **Sensitive** and later turned back into an ordinary note. Off by default.
+- A sensitive note shows a separate lock icon. Its content opens only after entering that note's
+  own PIN or password; each sensitive note can have a different one.
+- Unlocking one note does not unlock others, and the note re-locks when you leave it.
+- Removing the sensitive status asks for the note's password first.
+
+## Smart merge suggestions
+
+Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
+
+- Scan all notes and suggest groups that belong together, based on shared keywords and entities
+  (for example "Aadhaar", a PAN or account number, a person's name), tags and similar titles.
+- The user picks which notes in a suggested group to merge (or adds/removes notes).
+- Ask for the merged note's title, pre-filled with a sensible default (the shared keyword or the
+  oldest note's title).
+- Merged note combines bodies, checklist items, attachments and tags in date order.
+- The user chooses to keep or delete (move to Trash) the original notes; undo is available.
+
+## Reminders with "when done" and self-destruct
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+- Every note can have a reminder (time, repeating, or place) plus a **When done** choice:
+  Keep, Archive, or **Self-destruct**.
+- "Done" comes from: tapping **Done** on the reminder notification, ticking the last checklist
+  item, or a set expiry date ("self-destruct on 31 Dec").
+- Self-destruct is safe by default: a countdown badge on the card, a "self-destructs in 24 h,
+  Keep?" notification, then the note goes to Trash (restorable for 7 days), never straight to
+  permanent delete.
+- Pinned, locked and sensitive notes ask before self-destructing.
+
+## Gemini bridge (round trip through the Gemini app)
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+1. Select some or all notes, tap **Ask Gemini**, pick a task: Summarize, Merge and de-duplicate,
+   Pull out to-dos as a checklist, Organize and tag, Rewrite or translate, or a custom instruction.
+2. MyKeep builds one message: a tested prompt plus the notes in a compact Markdown format with a
+   stable id per note, and shares it to the Gemini app (Android share sheet; falls back to copy).
+   Large selections are split into numbered parts.
+3. The prompt makes Gemini answer with a single fenced `mykeep` block: updated notes by id, new
+   notes, suggested tags, and notes it suggests archiving.
+4. Share Gemini's reply back to MyKeep (or just copy it; the clipboard catcher spots the block).
+   MyKeep shows a preview: new notes, before/after for edited notes, proposed archives. Approve all
+   or one by one.
+5. Applied changes are saved with version history, so each note can be undone.
+
+Locked and sensitive notes are never included. Images aren't sent, only their captions and OCR text.
