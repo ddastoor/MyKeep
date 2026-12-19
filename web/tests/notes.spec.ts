@@ -230,7 +230,10 @@ test('Google Keep Takeout import with labels and an image', async ({ page }) => 
     'Takeout/Keep/b.json': strToU8(JSON.stringify({ title: 'List', listContent: [{ text: 'eggs', isChecked: false }], createdTimestampUsec: 1700000001000000 })),
     'Takeout/Keep/img1.png': new Uint8Array(pngBuffer()),
   })
-  await page.goto('./#/import')
+  // A new user finds the import from the empty notes screen.
+  await page.getByTestId('empty-import-keep').click()
+  await expect(page.getByRole('heading', { name: 'Import from Google Keep' })).toBeVisible()
+  await expect(page.getByTestId('takeout-panel')).toContainText('Tick only Keep')
   await page.getByTestId('takeout-input').setInputFiles({ name: 'takeout.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
   await expect(page.getByTestId('import-result')).toContainText('Imported 2 notes')
   await page.getByTestId('takeout-input').setInputFiles({ name: 'takeout.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })

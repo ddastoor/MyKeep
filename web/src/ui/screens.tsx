@@ -279,41 +279,55 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
 // ---------------- Import / export ----------------
 export function ImportScreen() {
   const [busy, setBusy] = useState('')
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [result, setResult] = useState<ImportSummary | null>(null)
   const [err, setErr] = useState('')
   const takeout = useRef<HTMLInputElement>(null)
   const backup = useRef<HTMLInputElement>(null)
   return (
     <div>
-      <h1 className="page-title">Import and export</h1>
+      <h1 className="page-title">Import from Google Keep</h1>
+      <p className="page-sub">Bring all your Google Keep notes into MyKeep with Google Takeout. It takes a few minutes, and nothing in Google Keep changes.</p>
       <div className="panels">
-        <div className="panel">
+        <div className="panel" data-testid="takeout-panel">
           <img src={`${import.meta.env.BASE_URL}takeout-banner.jpg`} alt="" style={{ width: '100%', borderRadius: 14, marginBottom: 10 }} />
           <h3>Google Keep Takeout</h3>
-          <p className="muted">Pick the Takeout <strong>.zip</strong> (or a single Keep <strong>.json</strong>). Labels become tags (<em>Work/Q4</em> nests), images and audio come along, and notes already imported are skipped.</p>
-          <ol className="steps small">
-            <li>Go to <a href="https://takeout.google.com/" target="_blank" rel="noopener noreferrer">takeout.google.com</a>, choose only <strong>Keep</strong>, and export.</li>
-            <li>Download the .zip and pick it here.</li>
+          <ol className="steps">
+            <li>Open <a href="https://takeout.google.com/" target="_blank" rel="noopener noreferrer">takeout.google.com</a> and press <strong>Deselect all</strong>.</li>
+            <li>Tick only <strong>Keep</strong>, then press <strong>Next step</strong> and <strong>Create export</strong>.</li>
+            <li>When Google emails you, download the <strong>.zip</strong> file.</li>
+            <li>Press the button below and pick that .zip (a single Keep .json works too).</li>
           </ol>
-          <button type="button" className="btn primary" disabled={!!busy} onClick={() => takeout.current?.click()}><Icon name="upload" size={18} /><span>{busy || 'Choose Takeout file'}</span></button>
+          <button type="button" className="btn primary" disabled={!!busy} data-testid="takeout-choose" onClick={() => takeout.current?.click()}><Icon name="upload" size={18} /><span>{busy ? 'Importing…' : 'Choose Takeout .zip'}</span></button>
+          <p className="muted small">Labels become tags (<em>Work/Q4</em> nests), images and audio come along, and notes already imported are skipped. Your notes then sync to your phone through Google Drive.</p>
           <input ref={takeout} type="file" accept=".zip,.json,application/zip,application/json" hidden data-testid="takeout-input" onChange={async (e) => {
             const f = e.target.files?.[0]
             e.target.value = ''
             if (!f) return
-            setErr(''); setResult(null); setBusy('Importing…')
-            try { setResult(await importTakeoutFile(f, setBusy)) } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
-            setBusy('')
+            setErr(''); setResult(null); setProgress(null); setBusy('Reading the file…')
+            try {
+              setResult(await importTakeoutFile(f, (msg, done, total) => { setBusy(msg); if (total) setProgress({ done: done ?? 0, total }) }))
+            } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
+            setBusy(''); setProgress(null)
           }} />
+          {busy && (
+            <div className="import-progress" data-testid="import-progress" role="status">
+              <progress max={progress?.total ?? undefined} value={progress?.done ?? undefined} />
+              <span className="small muted">{busy}</span>
+            </div>
+          )}
           {result && (
             <div className="smart-date" style={{ display: 'block' }} data-testid="import-result">
               Imported <strong>{result.importedNotes}</strong> notes, skipped {result.skippedDuplicates} already imported, created {result.tagsCreated} tags and {result.attachmentsExtracted} attachments.
               {result.errors.map((e2, i) => <div key={i} className="error-text">{e2}</div>)}
+              <div style={{ marginTop: 8 }}><a href="#/notes" className="btn text">See your notes</a></div>
             </div>
           )}
           {err && <p className="error-text">{err}</p>}
         </div>
         <div className="panel">
-          <h3>Backup</h3>
+          <h3>MyKeep backup and export</h3>
+          <h3 style={{ fontSize: 16 }}>Backup</h3>
           <p className="muted">A JSON backup has every note and tag in the same format as Google Drive sync. Locked and sensitive notes stay encrypted.</p>
           <div className="row">
             <button type="button" className="btn" onClick={exportJsonBundle}><Icon name="download" size={18} /><span>Download backup</span></button>

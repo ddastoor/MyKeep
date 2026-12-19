@@ -23,7 +23,7 @@ const NAV = [
   { id: 'tags', label: 'Tags', icon: 'tags' },
   { id: 'archive', label: 'Archive', icon: 'archive' },
   { id: 'trash', label: 'Trash', icon: 'delete' },
-  { id: 'import', label: 'Import', icon: 'upload' },
+  { id: 'import', label: 'Import Keep', icon: 'upload' },
   { id: 'sync', label: 'Sync', icon: 'sync' },
   { id: 'templates', label: 'Templates', icon: 'sparkle' },
   { id: 'vault', label: 'Vault', icon: 'lock' },
