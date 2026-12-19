@@ -57,6 +57,8 @@ import java.util.zip.ZipOutputStream
 
 private class FakeGoogleDriveApi : GoogleDriveApi {
     var failWithCode: Int? = null
+    /** Fails only downloads of the notes file, like a flaky connection mid-sync. */
+    var failNotesDownloadWithCode: Int? = null
     var storedFileId: String? = null
     var storedContent: String? = null
     var createCalls = 0
@@ -102,6 +104,7 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
             val bytes = media[fileId.removePrefix("media:")] ?: return Response.error(404, "gone".toResponseBody())
             return Response.success(bytes.toResponseBody("application/octet-stream".toMediaType()))
         }
+        failNotesDownloadWithCode?.let { return Response.error(it, "err".toResponseBody()) }
         val text = storedContent ?: "{}"
         return Response.success(text.toResponseBody("application/json".toMediaType()))
     }
@@ -252,6 +255,66 @@ class MyKeepDomainAndSyncTest {
         val secondSummary = engine.importZipStream(ByteArrayInputStream(zipBytes))
         assertEquals(0, secondSummary.importedNotes)
         assertEquals(3, secondSummary.skippedDuplicates)
+    }
+
+    @Test
+    fun `notes come back from Drive after the app is reinstalled`() = runTest {
+        val fakeApi = FakeGoogleDriveApi()
+        val first = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
+        repository.createNote(title = "Imported from Keep", body = "Takeout note")
+        repository.createNote(title = "Second", body = "Also imported")
+        assertTrue(first.syncWithGoogleDrive("token") is DriveSyncStatus.Synced)
+
+        // Reinstall: an empty database and fresh settings, same Google account.
+        val freshDb = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val freshRepo = NotesRepository(freshDb.dao())
+            val freshPrefs = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                    produceFile = { File(tempDir, "fresh.preferences_pb") },
+                )
+            )
+            val afterReinstall = GoogleDriveSyncManager(freshRepo, freshPrefs, fakeApi)
+            assertTrue(afterReinstall.syncWithGoogleDrive("token") is DriveSyncStatus.Synced)
+            val titles = freshRepo.getAllNotesOnce().map { it.note.title }.toSet()
+            assertEquals(setOf("Imported from Keep", "Second"), titles)
+            assertTrue(fakeApi.storedContent!!.contains("Imported from Keep"))
+        } finally {
+            freshDb.close()
+        }
+    }
+
+    @Test
+    fun `a sync that can't read Drive's notes never overwrites them`() = runTest {
+        val fakeApi = FakeGoogleDriveApi()
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
+        repository.createNote(title = "Saved in Drive", body = "keep me")
+        assertTrue(syncManager.syncWithGoogleDrive("token") is DriveSyncStatus.Synced)
+        val saved = fakeApi.storedContent
+
+        // A fresh install with an empty database whose download fails must not upload "nothing".
+        val emptyDb = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val emptyDevice = GoogleDriveSyncManager(NotesRepository(emptyDb.dao()), prefsRepo, fakeApi)
+            fakeApi.failNotesDownloadWithCode = 503
+            assertTrue(emptyDevice.syncWithGoogleDrive("token") is DriveSyncStatus.Error)
+            assertEquals(saved, fakeApi.storedContent)
+            assertEquals(0, fakeApi.updateCalls)
+
+            // Unreadable contents are left alone too.
+            fakeApi.failNotesDownloadWithCode = null
+            fakeApi.storedContent = "{not json"
+            assertTrue(emptyDevice.syncWithGoogleDrive("token") is DriveSyncStatus.Error)
+            assertEquals("{not json", fakeApi.storedContent)
+            assertEquals(0, fakeApi.updateCalls)
+        } finally {
+            emptyDb.close()
+        }
     }
 
     @Test
