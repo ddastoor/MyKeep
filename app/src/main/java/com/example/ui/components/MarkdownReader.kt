@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Call
@@ -226,25 +227,27 @@ fun MarkdownEntityReader(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = block.language.ifBlank { "SNIPPET" }.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    IconButton(
-                                        onClick = { onCopySnippet(block.code) },
-                                        modifier = Modifier.testTag("copy_snippet_$idx"),
+                                DisableSelection {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ContentCopy,
-                                            contentDescription = "Copy snippet",
-                                            modifier = Modifier.size(18.dp),
+                                        Text(
+                                            text = block.language.ifBlank { "SNIPPET" }.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
+                                        IconButton(
+                                            onClick = { onCopySnippet(block.code) },
+                                            modifier = Modifier.testTag("copy_snippet_$idx"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy snippet",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -284,26 +287,29 @@ fun MarkdownEntityReader(
             }
         }
 
-        if (entities.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "QUICK ACTIONS DETECTED",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                entities.forEach { entity ->
-                    EntityActionChips(
-                        entity = entity,
-                        onDialPhone = onDialPhone,
-                        onSmsPhone = onSmsPhone,
-                        onSendEmail = onSendEmail,
-                        onOpenUrl = onOpenUrl,
-                        onOpenCoordinates = onOpenCoordinates,
-                    )
+        // Quick-action chips are buttons, not note text: keep them out of text selection.
+        DisableSelection {
+            if (entities.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "QUICK ACTIONS DETECTED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    entities.forEach { entity ->
+                        EntityActionChips(
+                            entity = entity,
+                            onDialPhone = onDialPhone,
+                            onSmsPhone = onSmsPhone,
+                            onSendEmail = onSendEmail,
+                            onOpenUrl = onOpenUrl,
+                            onOpenCoordinates = onOpenCoordinates,
+                        )
+                    }
                 }
             }
         }
