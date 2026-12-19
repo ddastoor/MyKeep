@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AddCircleOutline
@@ -678,7 +679,7 @@ fun HomeScreen(
                         }
                         if (uiState.pinnedNotes.isNotEmpty()) {
                             item(key = "header_pinned") {
-                                SectionLabel("PINNED")
+                                SectionLabel(if (uiState.filter.selectedTagId != null) "PINNED IN THIS TAG" else "PINNED")
                             }
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
@@ -687,6 +688,8 @@ fun HomeScreen(
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
                                     inTrash = uiState.filter.section == NavSection.TRASH,
+                                    hidePreview = uiState.preferences.hidePreviews,
+                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                     onClick = {
                                         if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                     },
@@ -708,6 +711,8 @@ fun HomeScreen(
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
                                 inTrash = uiState.filter.section == NavSection.TRASH,
+                                    hidePreview = uiState.preferences.hidePreviews,
+                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                 onClick = {
                                     if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                 },
@@ -732,7 +737,7 @@ fun HomeScreen(
                         }
                         if (uiState.pinnedNotes.isNotEmpty()) {
                             item(span = StaggeredGridItemSpan.FullLine, key = "grid_pinned") {
-                                SectionLabel("PINNED")
+                                SectionLabel(if (uiState.filter.selectedTagId != null) "PINNED IN THIS TAG" else "PINNED")
                             }
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
@@ -741,6 +746,8 @@ fun HomeScreen(
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
                                     inTrash = uiState.filter.section == NavSection.TRASH,
+                                    hidePreview = uiState.preferences.hidePreviews,
+                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                     onClick = {
                                         if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                     },
@@ -762,6 +769,8 @@ fun HomeScreen(
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
                                 inTrash = uiState.filter.section == NavSection.TRASH,
+                                    hidePreview = uiState.preferences.hidePreviews,
+                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                 onClick = {
                                     if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                 },
@@ -1165,6 +1174,8 @@ private fun EditorialNoteCard(
     onLongClick: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
+    hidePreview: Boolean = false,
+    syncState: com.example.domain.NoteSyncState? = null,
 ) {
     val isDark = LocalIsDarkTheme.current
     // Note colors by rule: notes left in the default color take the first matching rule's color.
@@ -1191,12 +1202,12 @@ private fun EditorialNoteCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             // Optional image/drawing hero thumbnail
-            val hasCover = !isMasked && com.example.domain.Insights.parseCover(details.note.coverKey, details.attachments.map { it.id }) != null
+            val hasCover = !isMasked && !hidePreview && com.example.domain.Insights.parseCover(details.note.coverKey, details.attachments.map { it.id }) != null
             if (hasCover) {
                 com.example.ui.components.NoteCover(details, height = 72, modifier = Modifier.clip(RoundedCornerShape(10.dp)))
                 Spacer(modifier = Modifier.height(10.dp))
             }
-            if (!isMasked && !hasCover) {
+            if (!isMasked && !hidePreview && !hasCover) {
                 val visualAtt = details.attachments.firstOrNull {
                     it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING
                 }
@@ -1220,9 +1231,9 @@ private fun EditorialNoteCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (details.note.title.isNotBlank()) {
+                if (details.note.title.isNotBlank() || hidePreview) {
                     Text(
-                        text = details.note.title,
+                        text = details.note.title.ifBlank { "Untitled" },
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
@@ -1247,6 +1258,19 @@ private fun EditorialNoteCard(
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.primary,
                     )
+                }
+                if (details.note.conflictJson != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = "Two versions: open to compare",
+                        modifier = Modifier.size(16.dp).testTag("conflict_badge"),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (syncState != null && syncState != com.example.domain.NoteSyncState.OFF) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SyncStateIcon(syncState)
                 }
                 if (details.note.isPinned) {
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1277,7 +1301,7 @@ private fun EditorialNoteCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
+            } else if (!hidePreview) {
                 if (details.note.noteType == NoteType.CHECKLIST && details.sortedChecklist.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     val (done, total) = details.checklistProgress

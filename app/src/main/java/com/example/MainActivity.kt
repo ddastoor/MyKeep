@@ -38,6 +38,7 @@ import com.example.ui.OpenNoteRequest
 import com.example.integrations.NotificationChannels
 import com.example.ui.MyKeepApp
 import com.example.ui.MyKeepViewModel
+import com.example.ui.openOrCreateAgendaNote
 import com.example.google.GoogleAppsHooks
 import com.example.google.gmail.GmailCapture
 import com.example.ui.screens.SignInScreen
@@ -54,12 +55,15 @@ class MainActivity : FragmentActivity() {
     private var deepLinkNoteId by mutableStateOf<String?>(null)
     private var openRequest by mutableStateOf<OpenNoteRequest?>(null)
     private var photoTextRequests by mutableIntStateOf(0)
+    private var briefingRequests by mutableIntStateOf(0)
+    private val autoLock = com.example.integrations.AutoLock()
     private val clipboardCatcher by lazy { ClipboardCatcher(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotificationChannels.ensureCreated(this)
+        com.example.domain.DeviceName.init(applicationContext)
 
         val db = MyKeepDatabase.getInstance(applicationContext)
         val repository = NotesRepository(db.dao())
@@ -92,6 +96,7 @@ class MainActivity : FragmentActivity() {
         startConnectedApps(repository)
         // Notes with an "Expires:" date get a reminder 30 days before.
         viewModel.startExpiryWatcher(applicationContext)
+        startAutoLock(prefs)
 
         // Signed in before: quietly refresh the Google session and sync.
         if (savedInstanceState == null) viewModel.restoreGoogleSession()
@@ -124,6 +129,7 @@ class MainActivity : FragmentActivity() {
                                     initialOpenNoteId = deepLinkNoteId,
                                     openRequest = openRequest,
                                     photoTextRequests = photoTextRequests,
+                                    briefingRequests = briefingRequests,
                                 )
                             }
                         }
@@ -144,8 +150,35 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        autoLock.touch()
+    }
+
+    /** Locks the vault and open password notes after the chosen idle time; also schedules weekly backups. */
+    private fun startAutoLock(prefs: UserPreferencesRepository) {
+        lifecycleScope.launch {
+            prefs.preferencesFlow.collect { p ->
+                autoLock.minutes = p.autoLockMinutes
+                com.example.google.drive.DriveExtras.scheduleWeeklyBackup(applicationContext, p.backupWeekly)
+            }
+        }
+        lifecycleScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(15_000)
+                checkAutoLock()
+            }
+        }
+    }
+
+    private fun checkAutoLock() {
+        if (autoLock.check()) viewModel.emitMessage("Locked after ${autoLock.minutes} min idle")
+    }
+
     override fun onResume() {
         super.onResume()
+        checkAutoLock()
+        autoLock.touch()
         viewModel.runDueRecurringResets()
         GoogleAppsHooks.onAppResumed(this)
     }
@@ -226,6 +259,26 @@ class MainActivity : FragmentActivity() {
                         deepLinkNoteId = id
                         viewModel.emitMessage("Saved the selected text to MyKeep")
                     }
+                }
+                return
+            }
+            com.example.ui.TodayActions.ACTION_OPEN_FEATURE -> {
+                // Google Assistant passes the feature that was asked for (a shortcut id or its words).
+                intent.action = com.example.ui.TodayActions.actionForFeature(intent.getStringExtra("feature"))
+                if (intent.action != Intent.ACTION_MAIN) handleIncomingIntent(intent)
+                return
+            }
+            com.example.ui.TodayActions.ACTION_MORNING_BRIEFING -> {
+                intent.action = Intent.ACTION_MAIN
+                briefingRequests += 1
+                return
+            }
+            com.example.ui.TodayActions.ACTION_TODAYS_AGENDA -> {
+                intent.action = Intent.ACTION_MAIN
+                lifecycleScope.launch {
+                    val id = viewModel.openOrCreateAgendaNote(this@MainActivity)
+                    if (id != null) openRequest = OpenNoteRequest(id, startInEditMode = false)
+                    else viewModel.emitMessage("Allow calendar access in Notes tools › Today to make the agenda")
                 }
                 return
             }

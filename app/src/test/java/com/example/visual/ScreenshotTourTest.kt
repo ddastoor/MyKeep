@@ -20,6 +20,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import androidx.compose.ui.test.onFirst
 import com.example.data.local.MyKeepDatabase
 import com.example.data.local.NoteType
 import com.example.data.preferences.UserPreferencesRepository
@@ -229,7 +230,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private val railLabels = mapOf(
         "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import Keep",
         "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
-        "drawer_gemini" to "Gemini", "drawer_organise" to "Organise",
+        "drawer_gemini" to "Gemini", "drawer_organise" to "Organise", "drawer_tools" to "Tools",
     )
 
     /** Phones use the modal drawer; wide layouts (>= 840dp) use a navigation rail instead. */
@@ -318,6 +319,51 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
             val tag = "organise_tab_" + com.example.power.OrganiseTab.entries[i + 1].name.lowercase()
             clickTag(tag)
             shot("6${i + 1}_organise_$tab")
+        }
+    }
+
+    @Test
+    fun editingPrivacyAndReliability() {
+        runBlocking {
+            val note = repository.getNoteOnce(longNoteId)!!.note
+            repository.saveNoteEdits(
+                note.copy(body = "## Costs\n\n| Item | Price |\n| --- | --- |\n| Paint | 40 |\n| Brushes | 12 |\n\n```kotlin\nval total = 52\n```\n\n" + note.body),
+                emptyList(), recordVersion = false,
+            )
+            repository.setSyncConflict(
+                longNoteId,
+                com.example.domain.SyncConflict.toJson(
+                    com.example.domain.SyncConflict.Snapshot(note.title, "## Costs\n\nPaint 45, brushes 12 (laptop edit)", "TEXT", emptyList(), 1_700_000_000_000, "Pixel Tablet"),
+                ),
+                System.currentTimeMillis(),
+            )
+        }
+        launch()
+        openNote(longNoteId, "very long note")
+        shot("70_note_table_conflict_banner")
+        clickTag("conflict_compare")
+        shot("71_conflict_side_by_side")
+        clickTag("conflict_merge")
+        clickTag("note_overflow_button")
+        clickTag("menu_editing_tools")
+        shot("72_editing_tools")
+        clickTag("tools_find")
+        composeRule.onNodeWithTag("find_input").performTextInput("paint")
+        shot("73_find_replace_bar")
+        clickTag("find_close")
+        clickTag("mode_toggle_edit")
+        // Let the "Merged both versions" snackbar go; it sits over the format bar.
+        composeRule.mainClock.advanceTimeBy(6_000)
+        clickTag("format_table")
+        shot("74_table_editor")
+        clickTag("table_cancel")
+        clickTag("note_back_button")
+        waitForTag("quick_take_note_bar")
+        openDrawerItem("drawer_tools")
+        waitForTag("tools_back")
+        listOf("recent", "replace", "activity", "today", "settings").forEachIndexed { i, tab ->
+            clickTag("tools_tab_$tab")
+            shot("7${i + 5}_tools_$tab")
         }
     }
 

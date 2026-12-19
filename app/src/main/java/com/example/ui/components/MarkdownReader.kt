@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +67,7 @@ private sealed class MarkdownBlock {
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock()
     data class Bullet(val text: String) : MarkdownBlock()
     data class Paragraph(val text: String) : MarkdownBlock()
+    data class Table(val rows: List<List<String>>) : MarkdownBlock()
 }
 
 private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
@@ -84,6 +88,17 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                     i++
                 }
                 blocks.add(MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+            }
+            com.example.domain.EditingTools.isTableRow(line) && i + 1 < lines.size &&
+                com.example.domain.EditingTools.isTableDivider(lines[i + 1]) -> {
+                val rows = mutableListOf(com.example.domain.EditingTools.splitRow(line))
+                i += 2
+                while (i < lines.size && com.example.domain.EditingTools.isTableRow(lines[i])) {
+                    rows.add(com.example.domain.EditingTools.splitRow(lines[i]))
+                    i++
+                }
+                blocks.add(MarkdownBlock.Table(rows))
+                continue
             }
             trimmed.startsWith("### ") -> blocks.add(MarkdownBlock.Heading(3, trimmed.removePrefix("### ").trim()))
             trimmed.startsWith("## ") -> blocks.add(MarkdownBlock.Heading(2, trimmed.removePrefix("## ").trim()))
@@ -335,6 +350,7 @@ private fun MarkdownEntityReaderContent(
                             )
                         }
                     }
+                    is MarkdownBlock.Table -> MarkdownTable(block.rows)
                     is MarkdownBlock.Paragraph -> {
                         Text(
                             text = renderInlineMarkdown(block.text),
@@ -426,6 +442,43 @@ private fun EntityActionChips(
                     leadingIcon = { Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("entity_coords_chip"),
                 )
+            }
+        }
+    }
+}
+
+/** A Markdown table: header row in bold, scrolls sideways when wide. */
+@Composable
+private fun MarkdownTable(rows: List<List<String>>) {
+    val cols = rows.maxOfOrNull { it.size } ?: 0
+    androidx.compose.foundation.layout.Box(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+            .testTag("markdown_table"),
+    ) {
+        Column(
+            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+        ) {
+            rows.forEachIndexed { r, row ->
+                Row(
+                    Modifier.background(
+                        if (r == 0) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent,
+                    ),
+                ) {
+                    (0 until cols).forEach { c ->
+                        Text(
+                            text = renderInlineMarkdown(row.getOrElse(c) { "" }),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (r == 0) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .widthIn(min = 72.dp, max = 220.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                if (r < rows.lastIndex) androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }

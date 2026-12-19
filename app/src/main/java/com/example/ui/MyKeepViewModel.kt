@@ -542,7 +542,11 @@ class MyKeepViewModel(
         } else {
             filtered
         }
-        val (pinned, others) = if (filter.section == NavSection.NOTES) {
+        val tagId = filter.selectedTagId
+        val (pinned, others) = if (filter.section == NavSection.NOTES && tagId != null) {
+            // Inside a tag, its own pins come first (a note can be pinned in one tag and not another).
+            ordered.partition { tagId in it.note.pinnedTagIds }
+        } else if (filter.section == NavSection.NOTES) {
             ordered.partition { it.note.isPinned }
         } else {
             emptyList<NoteWithDetails>() to ordered

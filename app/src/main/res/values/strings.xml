@@ -32,6 +32,21 @@
     <string name="shortcut_new_checklist_long">New checklist</string>
     <string name="shortcut_daily_note_short">Today</string>
     <string name="shortcut_daily_note_long">Today\'s daily note</string>
+    <string name="shortcut_briefing_short">Good morning</string>
+    <string name="shortcut_briefing_long">Good morning briefing</string>
+    <string name="shortcut_agenda_short">Agenda</string>
+    <string name="shortcut_agenda_long">Today\'s agenda</string>
+    <string-array name="briefing_synonyms">
+        <item>good morning</item>
+        <item>good morning briefing</item>
+        <item>morning briefing</item>
+        <item>my day</item>
+    </string-array>
+    <string-array name="agenda_synonyms">
+        <item>agenda</item>
+        <item>today\'s agenda</item>
+        <item>agenda note</item>
+    </string-array>
     <string name="process_text_label">Save to MyKeep</string>
     <string name="shortcut_text_from_photo_short">Text from photo</string>
     <string name="shortcut_text_from_photo_long">Text from a photo</string>
