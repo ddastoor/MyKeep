@@ -716,15 +716,7 @@ fun NoteDetailScreen(
                                 },
                                 onClick = {
                                     showOverflowMenu = false
-                                    scope.launch {
-                                        viewModel.repository.updateNoteFlags(
-                                            listOf(noteId),
-                                            isLocked = !currentDetails.note.isLocked,
-                                        )
-                                        viewModel.emitMessage(
-                                            if (currentDetails.note.isLocked) "Removed vault lock from note" else "Note locked in Private Vault"
-                                        )
-                                    }
+                                    viewModel.setNoteLocked(noteId, locked = !currentDetails.note.isLocked)
                                 },
                                 modifier = Modifier.testTag("menu_toggle_lock"),
                             )

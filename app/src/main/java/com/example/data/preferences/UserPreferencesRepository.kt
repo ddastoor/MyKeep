@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
+import com.example.data.vault.DeviceKeyWrapper
+import com.example.data.vault.VaultCrypto
 import java.security.SecureRandom
+import javax.crypto.SecretKey
 
 private val Context.myKeepDataStore: DataStore<Preferences> by preferencesDataStore(name = "mykeep_prefs")
 
@@ -39,6 +42,12 @@ data class UserPreferences(
     val grabImageTextOnShare: Boolean = true,
 )
 
+/** The vault key wrapped with a PIN-derived key, plus that derivation's salt. Safe to sync. */
+data class VaultKeyMaterial(val salt: String, val wrappedKey: String)
+
+/** The PIN doesn't open the vault key this device already holds (set up on another device). */
+class VaultKeyMismatchException : Exception("This vault was set up with a different PIN")
+
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.applicationContext.myKeepDataStore)
 
@@ -50,6 +59,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val PIN_FAILED_ATTEMPTS = intPreferencesKey("vault_pin_failed_attempts")
         val PIN_LOCKED_UNTIL = longPreferencesKey("vault_pin_locked_until")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val VAULT_KEY_SALT = stringPreferencesKey("vault_key_salt")
+        val VAULT_WRAPPED_KEY = stringPreferencesKey("vault_wrapped_key")
+        val VAULT_BIOMETRIC_KEY = stringPreferencesKey("vault_biometric_key")
         val DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
         val DRIVE_LAST_SYNCED = longPreferencesKey("drive_last_synced_at")
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
@@ -143,7 +155,10 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     }
 
     suspend fun setBiometricEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+        dataStore.edit {
+            it[Keys.BIOMETRIC_ENABLED] = enabled
+            if (!enabled) it.remove(Keys.VAULT_BIOMETRIC_KEY)
+        }
     }
 
     suspend fun updateDriveAccount(email: String?, lastSyncedAt: Long? = null) {
@@ -159,7 +174,100 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    suspend fun setVaultPin(pin: String) {
+    /**
+     * Sets the vault PIN and returns the vault key it opens. When this device already holds a vault
+     * key (synced from another device through Drive), [pin] must be the PIN that key was set up with,
+     * otherwise [VaultKeyMismatchException] is thrown and nothing changes.
+     */
+    suspend fun setVaultPin(pin: String): SecretKey {
+        val existing = dataStore.data.first()
+        val existingSalt = existing[Keys.VAULT_KEY_SALT]
+        val existingWrapped = existing[Keys.VAULT_WRAPPED_KEY]
+        val vaultKey: SecretKey
+        val keySalt: String
+        val wrapped: String
+        if (existingSalt != null && existingWrapped != null) {
+            vaultKey = withContext(Dispatchers.Default) {
+                VaultCrypto.unwrapKey(existingWrapped, VaultCrypto.deriveWrappingKey(pin, existingSalt))
+            } ?: throw VaultKeyMismatchException()
+            keySalt = existingSalt
+            wrapped = existingWrapped
+        } else {
+            vaultKey = VaultCrypto.newVaultKey()
+            keySalt = VaultCrypto.newSalt()
+            wrapped = withContext(Dispatchers.Default) {
+                VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, keySalt))
+            }
+        }
+        storePinHash(pin)
+        dataStore.edit {
+            it[Keys.VAULT_KEY_SALT] = keySalt
+            it[Keys.VAULT_WRAPPED_KEY] = wrapped
+        }
+        return vaultKey
+    }
+
+    /**
+     * The vault key, opened with [pin] (call after [verifyVaultPin] succeeds). Creates the key the
+     * first time, for vaults set up before notes were encrypted. Null when the stored key was made
+     * with a different PIN, i.e. on another device.
+     */
+    suspend fun openVaultKey(pin: String): SecretKey? {
+        val prefs = dataStore.data.first()
+        val salt = prefs[Keys.VAULT_KEY_SALT]
+        val wrapped = prefs[Keys.VAULT_WRAPPED_KEY]
+        if (salt != null && wrapped != null) {
+            return withContext(Dispatchers.Default) {
+                VaultCrypto.unwrapKey(wrapped, VaultCrypto.deriveWrappingKey(pin, salt))
+            }
+        }
+        val vaultKey = VaultCrypto.newVaultKey()
+        val newSalt = VaultCrypto.newSalt()
+        val newWrapped = withContext(Dispatchers.Default) {
+            VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, newSalt))
+        }
+        dataStore.edit {
+            it[Keys.VAULT_KEY_SALT] = newSalt
+            it[Keys.VAULT_WRAPPED_KEY] = newWrapped
+        }
+        return vaultKey
+    }
+
+    /** The PIN-wrapped vault key, as synced through Drive. Null when this device has none yet. */
+    suspend fun vaultKeyMaterial(): VaultKeyMaterial? {
+        val prefs = dataStore.data.first()
+        val salt = prefs[Keys.VAULT_KEY_SALT] ?: return null
+        val wrapped = prefs[Keys.VAULT_WRAPPED_KEY] ?: return null
+        return VaultKeyMaterial(salt, wrapped)
+    }
+
+    /** Takes over the vault key from another device, unless this device already has one. */
+    suspend fun adoptVaultKeyMaterial(material: VaultKeyMaterial): Boolean {
+        var adopted = false
+        dataStore.edit {
+            if (it[Keys.VAULT_WRAPPED_KEY] == null) {
+                it[Keys.VAULT_KEY_SALT] = material.salt
+                it[Keys.VAULT_WRAPPED_KEY] = material.wrappedKey
+                adopted = true
+            }
+        }
+        return adopted
+    }
+
+    /** Keeps a device-bound copy of the vault key for fingerprint unlock. False when the keystore can't. */
+    suspend fun storeBiometricVaultKey(vaultKey: SecretKey): Boolean {
+        val wrapped = DeviceKeyWrapper.wrap(vaultKey) ?: return false
+        dataStore.edit { it[Keys.VAULT_BIOMETRIC_KEY] = wrapped }
+        return true
+    }
+
+    /** The vault key for fingerprint unlock, or null if it hasn't been stored on this device. */
+    suspend fun biometricVaultKey(): SecretKey? {
+        val wrapped = dataStore.data.first()[Keys.VAULT_BIOMETRIC_KEY] ?: return null
+        return DeviceKeyWrapper.unwrap(wrapped)
+    }
+
+    private suspend fun storePinHash(pin: String) {
         val saltBytes = ByteArray(16).apply { SecureRandom().nextBytes(this) }
         val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
         val hash = withContext(Dispatchers.Default) { PinHasher.hash(pin, saltHex) }
@@ -217,6 +325,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             it.remove(Keys.PIN_HASH)
             it.remove(Keys.PIN_FAILED_ATTEMPTS)
             it.remove(Keys.PIN_LOCKED_UNTIL)
+            it.remove(Keys.VAULT_KEY_SALT)
+            it.remove(Keys.VAULT_WRAPPED_KEY)
+            it.remove(Keys.VAULT_BIOMETRIC_KEY)
             it[Keys.BIOMETRIC_ENABLED] = false
         }
     }

@@ -22,7 +22,14 @@ import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import com.example.data.vault.VaultCrypto
+import com.example.data.vault.VaultSealingDao
+import com.example.data.vault.VaultSession
+import com.example.data.vault.canOpenAll
+import com.example.data.vault.hasPlainLockedText
+import com.example.data.vault.hasSealedText
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
 @JsonClass(generateAdapter = true)
@@ -51,8 +58,12 @@ data class MergeUndo(
 )
 
 class NotesRepository(
-    private val dao: MyKeepDao,
+    private val rawDao: MyKeepDao,
+    private val vaultSession: StateFlow<VaultSession.State> = VaultSession.state,
 ) {
+    /** Locked notes are stored encrypted; this view opens them while the vault is unlocked. */
+    private val dao: MyKeepDao = VaultSealingDao(rawDao, vaultSession)
+
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
         .build()
@@ -70,6 +81,63 @@ class NotesRepository(
     suspend fun getNoteOnce(noteId: String): NoteWithDetails? = dao.getNoteByIdOnce(noteId)
 
     suspend fun getAllNotesOnce(): List<NoteWithDetails> = dao.getAllNotesWithDetailsOnce()
+
+    /** Notes exactly as stored, locked ones still encrypted. Only for copies that leave the device (Drive). */
+    suspend fun getAllNotesStoredOnce(): List<NoteWithDetails> = rawDao.getAllNotesWithDetailsOnce()
+
+    // Vault encryption
+    /**
+     * Encrypts the text of locked notes that is still stored in the clear (notes locked while the
+     * vault was closed, and everything locked before encryption existed), and decrypts notes that
+     * were unlocked elsewhere. Needs the vault key; returns how many notes changed.
+     */
+    suspend fun sealLockedNotes(): Int {
+        val key = vaultSession.value.key ?: return 0
+        var changed = 0
+        rawDao.getAllNotesWithDetailsOnce().forEach { stored ->
+            val needsSealing = stored.hasPlainLockedText()
+            val needsOpening = !stored.note.isLocked && stored.hasSealedText() && stored.canOpenAll(key)
+            if (needsSealing || needsOpening) {
+                rewriteNoteContent(stored.note.id, rewriteNote = true)
+                changed++
+            }
+        }
+        return changed
+    }
+
+    /** True when some note is encrypted with a key this device doesn't have open right now. */
+    suspend fun hasUnreadableNotes(): Boolean {
+        val key = vaultSession.value.key
+        return rawDao.getAllNotesWithDetailsOnce().any { it.hasSealedText() && !it.canOpenAll(key) }
+    }
+
+    /**
+     * Stores every encrypted note in the clear again (they stay locked), for when the vault PIN is
+     * removed. Does nothing and returns false unless the open vault key can read every one of them.
+     */
+    suspend fun unsealAllNotes(): Boolean {
+        val key = vaultSession.value.key
+        val sealed = rawDao.getAllNotesWithDetailsOnce().filter { it.hasSealedText() }
+        if (sealed.isEmpty()) return true
+        if (key == null || sealed.any { !it.canOpenAll(key) }) return false
+        sealed.forEach { stored ->
+            val open = VaultSealingDao.openDetails(stored, key)
+            rawDao.upsertNote(open.note)
+            rawDao.replaceChecklistItems(open.note.id, open.sortedChecklist)
+            open.versions.forEach { rawDao.insertVersion(it) }
+            open.attachments.forEach { rawDao.upsertAttachment(it) }
+        }
+        return true
+    }
+
+    /** Writes a note's text back through the vault layer, so it is sealed or opened to match its lock. */
+    private suspend fun rewriteNoteContent(noteId: String, rewriteNote: Boolean) {
+        val details = dao.getNoteByIdOnce(noteId) ?: return
+        if (rewriteNote) dao.upsertNote(details.note)
+        dao.replaceChecklistItems(noteId, details.sortedChecklist)
+        details.versions.forEach { dao.insertVersion(it) }
+        details.attachments.forEach { dao.upsertAttachment(it) }
+    }
 
     suspend fun getAllTagsOnce(): List<TagEntity> = dao.getAllTagsOnce()
 
@@ -256,6 +324,7 @@ class NotesRepository(
 
         val oldTitle = existing?.note?.title.orEmpty()
         if (oldTitle.isNotBlank() && updated.title.isNotBlank() &&
+            !VaultCrypto.isSealed(oldTitle) && !VaultCrypto.isSealed(updated.title) &&
             NoteLinks.normalize(oldTitle) != NoteLinks.normalize(updated.title)
         ) {
             updateLinksAfterRename(note.id, oldTitle, updated.title)
@@ -558,8 +627,9 @@ class NotesRepository(
         isTrashed: Boolean? = null,
         colorKey: String? = null,
         isLocked: Boolean? = null,
-    ) {
+    ): Boolean {
         val now = System.currentTimeMillis()
+        var allApplied = true
         noteIds.forEach { id ->
             val current = dao.getNoteByIdOnce(id)?.note ?: return@forEach
             dao.upsertNote(
@@ -573,10 +643,19 @@ class NotesRepository(
                     isDirty = true,
                 )
             )
+            if (isLocked != null && isLocked != current.isLocked) {
+                // Seal (or open) the checklist, history and attachment text to match the new lock.
+                rewriteNoteContent(id, rewriteNote = false)
+                if (rawDao.getNoteByIdOnce(id)?.note?.isLocked != isLocked) allApplied = false
+            }
         }
+        return allApplied
     }
 
     suspend fun duplicateNote(noteId: String): String? {
+        val stored = rawDao.getNoteByIdOnce(noteId) ?: return null
+        // Without the key a copy would come out blank.
+        if (!stored.canOpenAll(vaultSession.value.key)) return null
         val original = dao.getNoteByIdOnce(noteId) ?: return null
         val newId = createNote(
             title = if (original.note.title.isBlank()) "Copy" else "${original.note.title} (Copy)",

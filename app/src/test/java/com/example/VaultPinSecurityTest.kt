@@ -18,10 +18,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class VaultPinSecurityTest {
 
     private lateinit var dir: File
