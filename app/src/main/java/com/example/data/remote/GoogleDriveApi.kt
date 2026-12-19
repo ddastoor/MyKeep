@@ -5,6 +5,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -25,6 +26,7 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 @JsonClass(generateAdapter = true)
 data class DriveFileListResponse(
     val files: List<DriveFileItem> = emptyList(),
+    val nextPageToken: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -42,6 +44,17 @@ interface GoogleDriveApi {
         @Query("spaces") spaces: String = "appDataFolder",
         @Query("q") query: String = "name = 'mykeep_vault.json' and trashed = false",
         @Query("fields") fields: String = "files(id,name,modifiedTime,size)",
+    ): Response<DriveFileListResponse>
+
+    /** One page of a file search; pass the previous page's nextPageToken to get the next. */
+    @GET("drive/v3/files")
+    suspend fun listFilesPage(
+        @Header("Authorization") bearerToken: String,
+        @Query("q") query: String,
+        @Query("pageToken") pageToken: String? = null,
+        @Query("spaces") spaces: String = "appDataFolder",
+        @Query("fields") fields: String = "nextPageToken,files(id,name,modifiedTime,size)",
+        @Query("pageSize") pageSize: Int = 1000,
     ): Response<DriveFileListResponse>
 
     @GET("drive/v3/files/{fileId}")
@@ -83,6 +96,11 @@ interface GoogleDriveApi {
                 .addConverterFactory(MoshiConverterFactory.create(moshi))
                 .build()
                 .create(GoogleDriveApi::class.java)
+        }
+
+        fun filePart(partName: String, file: java.io.File, mimeType: String): MultipartBody.Part {
+            val type = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
+            return MultipartBody.Part.createFormData(partName, null, file.asRequestBody(type))
         }
 
         fun jsonPart(partName: String, json: String): MultipartBody.Part {

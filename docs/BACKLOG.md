@@ -8,6 +8,9 @@ Ideas that are agreed but not started yet.
 Requested by DD on 2026-12-19. Status: **built** (web/, deployed by .github/workflows/web.yml).
 Built as a React/TypeScript app rather than Compose Multiplatform, so it ships without
 restructuring the Android modules other work is changing. See web/README.md.
+Android 1.10.0 syncs images, drawings and voice notes (as `mykeep_media_<id>` files in the Drive
+appDataFolder), permanent deletions, synced tag ids and the recurrence, source and when-done fields,
+so notes made on either side arrive whole on the other.
 
 ### Goal
 A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from the same repo

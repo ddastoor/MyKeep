@@ -213,3 +213,22 @@ export function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement | null>, va
     el.style.height = el.scrollHeight + 'px'
   }, [ref, value])
 }
+
+/** An in-app yes/no question, used instead of the browser's confirm(). */
+export function ConfirmDialog({ title, message, confirmLabel, danger, onConfirm, onClose }: {
+  title: string
+  message: ReactNode
+  confirmLabel: string
+  danger?: boolean
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  return (
+    <Dialog title={title} onClose={onClose} testId="confirm-dialog" footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className={`btn ${danger ? 'danger' : 'primary'}`} data-testid="confirm-ok" onClick={() => { onConfirm(); onClose() }}>{confirmLabel}</button>
+    </>}>
+      <p>{message}</p>
+    </Dialog>
+  )
+}

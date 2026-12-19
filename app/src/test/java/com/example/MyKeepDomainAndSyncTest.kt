@@ -61,6 +61,8 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
     var storedContent: String? = null
     var createCalls = 0
     var updateCalls = 0
+    /** Media files in the appDataFolder, by file name. */
+    val media = linkedMapOf<String, ByteArray>()
 
     override suspend fun listFiles(
         bearerToken: String,
@@ -73,12 +75,33 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
         return Response.success(DriveFileListResponse(files))
     }
 
+    override suspend fun listFilesPage(
+        bearerToken: String,
+        query: String,
+        pageToken: String?,
+        spaces: String,
+        fields: String,
+        pageSize: Int,
+    ): Response<DriveFileListResponse> {
+        failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
+        // Two files per page, to exercise paging.
+        val all = media.keys.filter { query.contains("mykeep_media_") && it.startsWith("mykeep_media_") }
+        val from = pageToken?.toInt() ?: 0
+        val page = all.drop(from).take(2).map { DriveFileItem(id = "media:$it", name = it) }
+        val next = if (from + 2 < all.size) (from + 2).toString() else null
+        return Response.success(DriveFileListResponse(page, next))
+    }
+
     override suspend fun downloadFile(
         bearerToken: String,
         fileId: String,
         alt: String,
     ): Response<ResponseBody> {
         failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
+        if (fileId.startsWith("media:")) {
+            val bytes = media[fileId.removePrefix("media:")] ?: return Response.error(404, "gone".toResponseBody())
+            return Response.success(bytes.toResponseBody("application/octet-stream".toMediaType()))
+        }
         val text = storedContent ?: "{}"
         return Response.success(text.toResponseBody("application/json".toMediaType()))
     }
@@ -90,9 +113,15 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
         media: MultipartBody.Part,
     ): Response<DriveFileItem> {
         failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
-        createCalls++
+        val meta = Buffer().also { metadata.body.writeTo(it) }.readUtf8()
         val buf = Buffer()
         media.body.writeTo(buf)
+        val mediaName = Regex("\"name\":\"(mykeep_media_[^\"]+)\"").find(meta)?.groupValues?.get(1)
+        if (mediaName != null) {
+            this.media[mediaName] = buf.readByteArray()
+            return Response.success(DriveFileItem(id = "media:$mediaName", name = mediaName))
+        }
+        createCalls++
         storedContent = buf.readUtf8()
         storedFileId = "drive_file_${createCalls}"
         return Response.success(DriveFileItem(id = storedFileId!!, name = "mykeep_vault.json"))
@@ -275,6 +304,92 @@ class MyKeepDomainAndSyncTest {
         val expiredResult = syncManager.syncWithGoogleDrive("token_abc")
         assertTrue(expiredResult is DriveSyncStatus.Error)
         assertTrue((expiredResult as DriveSyncStatus.Error).message.contains("expired", ignoreCase = true))
+    }
+
+    @Test
+    fun `Drive sync carries images, voice notes, deletions and tag ids between devices`() = runTest {
+        val fakeApi = FakeGoogleDriveApi()
+        val attachmentsDir = File(tempDir, "attachments").apply { mkdirs() }
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi, attachmentsDir)
+
+        // This device: a note with a photo, and a note that the other device deleted for good.
+        val photoNote = repository.createNote(title = "Receipt", body = "Lunch")
+        val photo = File(attachmentsDir, "img_1.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        repository.addAttachment(
+            com.example.data.local.AttachmentEntity(
+                id = "att_photo", noteId = photoNote, type = AttachmentType.IMAGE,
+                localPath = photo.path, mimeType = "image/png", createdAt = 5,
+            )
+        )
+        val goneNote = repository.createNote(title = "Old list", body = "delete me")
+        assertTrue(syncManager.syncWithGoogleDrive("token") is DriveSyncStatus.Synced)
+        assertTrue(fakeApi.media["mykeep_media_att_photo"]!!.contentEquals(byteArrayOf(1, 2, 3, 4)))
+        val uploaded = fakeApi.storedContent!!
+        assertTrue(uploaded.contains("\"schemaVersion\":2"))
+        assertTrue(uploaded.contains("\"att_photo\""))
+
+        // The other device (the web app) adds a voice note under a tag, and deletes "Old list".
+        val later = System.currentTimeMillis() + 60_000
+        fakeApi.media["mykeep_media_att_voice"] = byteArrayOf(9, 8, 7)
+        fakeApi.media["mykeep_media_unused_1"] = byteArrayOf(0)
+        fakeApi.media["mykeep_media_unused_2"] = byteArrayOf(0)
+        fakeApi.storedContent = """
+            {
+              "schemaVersion": 2,
+              "tags": [{"id": "t_web", "name": "Errands", "colorHex": 4282280796, "createdAt": 100}],
+              "notes": [{
+                "id": "web_note", "title": "Call the plumber", "body": "", "noteType": "TEXT",
+                "colorKey": "DEFAULT", "isPinned": false, "isArchived": false, "isTrashed": false,
+                "isLocked": false, "createdAt": 1000, "updatedAt": $later, "tagIds": ["t_web"],
+                "checklist": [], "recurrenceRule": "WEEKLY:1",
+                "attachments": [{"id": "att_voice", "type": "VOICE", "mimeType": "audio/mp4",
+                  "durationMs": 3000, "createdAt": 2000, "transcript": "call him"}]
+              }],
+              "deletedNotes": [{"id": "$goneNote", "deletedAt": $later}]
+            }
+        """.trimIndent()
+
+        val result = syncManager.syncWithGoogleDrive("token")
+        assertTrue(result is DriveSyncStatus.Synced)
+        assertEquals(null, repository.getNoteOnce(goneNote))
+        val webNote = repository.getNoteOnce("web_note")!!
+        assertEquals(listOf("t_web"), webNote.tags.map { it.id })
+        assertEquals("WEEKLY:1", webNote.note.recurrenceRule)
+        assertEquals(later, webNote.note.updatedAt)
+        val voice = webNote.attachments.single()
+        assertEquals("call him", voice.transcript)
+        assertTrue(File(voice.localPath).readBytes().contentEquals(byteArrayOf(9, 8, 7)))
+        assertTrue(voice.localPath.endsWith(".m4a"))
+        // The deletion is passed on, so a third device deletes the note too.
+        assertTrue(fakeApi.storedContent!!.contains(goneNote))
+        assertEquals(setOf(goneNote), prefsRepo.syncTombstones().keys)
+
+        // A note deleted here is announced the same way.
+        prefsRepo.addSyncTombstones(listOf(photoNote))
+        repository.deleteNotePermanently(photoNote)
+        syncManager.syncWithGoogleDrive("token")
+        assertTrue(fakeApi.storedContent!!.contains("\"id\":\"$photoNote\",\"deletedAt\""))
+        assertEquals(null, repository.getNoteOnce(photoNote))
+    }
+
+    @Test
+    fun `an older bundle without the new fields keeps local recurrence and attachments`() = runTest {
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, FakeGoogleDriveApi())
+        val id = repository.createNote(title = "Weekly", body = "")
+        repository.addAttachment(
+            com.example.data.local.AttachmentEntity(id = "keep_me", noteId = id, type = AttachmentType.IMAGE, localPath = "/x.png")
+        )
+        db.dao().upsertNote(repository.getNoteOnce(id)!!.note.copy(recurrenceRule = "DAILY:1"))
+        val newer = System.currentTimeMillis() + 60_000
+        syncManager.mergeRemoteBundleJson(
+            """{"schemaVersion":1,"tags":[],"notes":[{"id":"$id","title":"Weekly (edited)","body":"",
+            "noteType":"TEXT","colorKey":"DEFAULT","isPinned":false,"isArchived":false,"isTrashed":false,
+            "isLocked":false,"createdAt":1,"updatedAt":$newer}]}"""
+        )
+        val note = repository.getNoteOnce(id)!!
+        assertEquals("Weekly (edited)", note.note.title)
+        assertEquals("DAILY:1", note.note.recurrenceRule)
+        assertEquals(listOf("keep_me"), note.attachments.map { it.id })
     }
 
     @Test

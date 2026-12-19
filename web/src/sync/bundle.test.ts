@@ -22,6 +22,18 @@ describe('Drive bundle merge', () => {
     expect(m.newTags.map((t) => t.name)).toEqual(['Work'])
   })
 
+  it('in a schema 2 bundle a missing field means empty, and when-done fields pass through', () => {
+    const local = newNote({ id: 'n1', updatedAt: 5, recurrenceRule: 'DAILY:1', sourceUrl: 'https://x' })
+    const v2: DriveSyncBundle = JSON.parse(`{"schemaVersion":2,"tags":[],"notes":[{"id":"n1","title":"t","body":"","noteType":"TEXT","colorKey":"DEFAULT",
+      "isPinned":false,"isArchived":false,"isTrashed":false,"isLocked":false,"createdAt":1,"updatedAt":10,"attachments":[],"whenDone":"ARCHIVE","expiresAt":99}]}`)
+    const n = mergeBundle({ notes: [local], tags: [], tombstones: [] }, v2, 100).upserted[0]
+    expect(n.recurrenceRule).toBeNull()
+    expect(n.sourceUrl).toBeNull()
+    expect(n.whenDone).toBe('ARCHIVE')
+    expect(noteToDto(n)).toMatchObject({ whenDone: 'ARCHIVE', expiresAt: 99, doneAt: null })
+    expect(buildBundle([n], [], null, []).schemaVersion).toBe(2)
+  })
+
   it('keeps the newer local note (last write wins)', () => {
     const local = newNote({ id: 'n1', title: 'mine', updatedAt: 20 })
     const remote = buildBundle([newNote({ id: 'n1', title: 'theirs', updatedAt: 10 })], [], null, [])

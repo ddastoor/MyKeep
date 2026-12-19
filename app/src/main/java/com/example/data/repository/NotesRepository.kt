@@ -933,6 +933,57 @@ class NotesRepository(
 
     suspend fun findByFingerprint(fingerprint: String): NoteEntity? = dao.findNoteByFingerprint(fingerprint)
 
+    // --- Google Drive sync: writes data exactly as it arrived (already encrypted where locked) ---
+
+    /** Inserts or updates a tag from another device, keeping its id. */
+    suspend fun upsertSyncedTag(tag: TagEntity) = rawDao.upsertTag(tag)
+
+    /**
+     * Stores a note from another device as is: no new updatedAt, no version, no sealing. Its tags
+     * become [tagIds]; its attachments become [attachments] unless that is null (the other device
+     * didn't say), and the files of attachments it dropped are deleted.
+     */
+    suspend fun applySyncedNote(
+        note: NoteEntity,
+        checklistItems: List<ChecklistItemEntity>,
+        tagIds: Collection<String>,
+        attachments: List<AttachmentEntity>?,
+    ) {
+        val existing = rawDao.getNoteByIdOnce(note.id)
+        rawDao.upsertNote(note)
+        rawDao.replaceChecklistItems(note.id, checklistItems.map { it.copy(noteId = note.id) })
+        val wanted = tagIds.toSet()
+        existing?.tags.orEmpty().filter { it.id !in wanted }.forEach { rawDao.detachTagFromNote(note.id, it.id) }
+        val had = existing?.tags.orEmpty().map { it.id }.toSet()
+        wanted.filter { it !in had }.forEach { rawDao.attachTagToNote(NoteTagCrossRef(note.id, it)) }
+        if (attachments != null) {
+            val keep = attachments.map { it.id }.toSet()
+            existing?.attachments.orEmpty().filter { it.id !in keep }.forEach { old ->
+                rawDao.deleteAttachment(old.id)
+                deleteAttachmentFile(old)
+            }
+            attachments.forEach { rawDao.upsertAttachment(it.copy(noteId = note.id)) }
+        }
+    }
+
+    /** Deletes notes that were deleted for good on another device, with their media files. */
+    suspend fun deleteSyncedNotes(noteIds: Collection<String>) {
+        noteIds.forEach { id ->
+            val files = rawDao.getNoteByIdOnce(id)?.attachments.orEmpty()
+            rawDao.deleteNotePermanently(id)
+            files.forEach { deleteAttachmentFile(it) }
+        }
+    }
+
+    /** Points an attachment at its file once that file has been downloaded. */
+    suspend fun setSyncedAttachmentPath(attachment: AttachmentEntity, localPath: String) =
+        rawDao.upsertAttachment(attachment.copy(localPath = localPath))
+
+    private fun deleteAttachmentFile(attachment: AttachmentEntity) {
+        if (attachment.type == com.example.data.local.AttachmentType.LINK_PREVIEW) return
+        runCatching { java.io.File(attachment.localPath).takeIf { it.isFile }?.delete() }
+    }
+
     suspend fun markNotesClean(noteIds: List<String>) {
         if (noteIds.isNotEmpty()) dao.markNotesClean(noteIds)
     }

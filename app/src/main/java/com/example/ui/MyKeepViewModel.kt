@@ -849,13 +849,16 @@ class MyKeepViewModel(
             locationManager.removeArrivalGeofence(noteId)
             locationManager.cancelTimeReminder(noteId)
             repository.deleteNotePermanently(noteId)
+            preferencesRepository.addSyncTombstones(listOf(noteId))
             emitMessage("Note permanently deleted")
         }
     }
 
     fun emptyTrash() {
         viewModelScope.launch {
+            val trashed = repository.getAllNotesOnce().filter { it.note.isTrashed }.map { it.note.id }
             repository.emptyTrash()
+            preferencesRepository.addSyncTombstones(trashed)
             emitMessage("Trash emptied")
         }
     }

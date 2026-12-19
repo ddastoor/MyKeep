@@ -72,6 +72,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val VAULT_BIOMETRIC_KEY = stringPreferencesKey("vault_biometric_key")
         val DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
         val DRIVE_LAST_SYNCED = longPreferencesKey("drive_last_synced_at")
+        val DRIVE_DELETED_NOTES = stringPreferencesKey("drive_deleted_notes")
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
         val AUTO_SYNC_TASKS = booleanPreferencesKey("auto_sync_tasks")
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
@@ -248,6 +249,36 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     }
 
     /** The PIN-wrapped vault key, as synced through Drive. Null when this device has none yet. */
+    /**
+     * Notes deleted for good on this device (note id to deletion time), shared through Drive sync
+     * so other devices delete them too instead of uploading them again.
+     */
+    suspend fun syncTombstones(): Map<String, Long> =
+        decodeTombstones(dataStore.data.first()[Keys.DRIVE_DELETED_NOTES])
+
+    suspend fun addSyncTombstones(noteIds: Collection<String>, deletedAt: Long = System.currentTimeMillis()) {
+        if (noteIds.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = decodeTombstones(prefs[Keys.DRIVE_DELETED_NOTES]).toMutableMap()
+            noteIds.forEach { current[it] = maxOf(current[it] ?: 0L, deletedAt) }
+            prefs[Keys.DRIVE_DELETED_NOTES] = encodeTombstones(current)
+        }
+    }
+
+    suspend fun setSyncTombstones(tombstones: Map<String, Long>) {
+        dataStore.edit { prefs -> prefs[Keys.DRIVE_DELETED_NOTES] = encodeTombstones(tombstones) }
+    }
+
+    private fun encodeTombstones(map: Map<String, Long>): String =
+        map.entries.joinToString(";") { "${it.key}:${it.value}" }
+
+    private fun decodeTombstones(raw: String?): Map<String, Long> =
+        raw.orEmpty().split(";").mapNotNull { entry ->
+            val id = entry.substringBeforeLast(":", "")
+            val at = entry.substringAfterLast(":", "").toLongOrNull()
+            if (id.isBlank() || at == null) null else id to at
+        }.toMap()
+
     suspend fun vaultKeyMaterial(): VaultKeyMaterial? {
         val prefs = dataStore.data.first()
         val salt = prefs[Keys.VAULT_KEY_SALT] ?: return null

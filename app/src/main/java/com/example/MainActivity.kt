@@ -57,7 +57,11 @@ class MainActivity : FragmentActivity() {
         val db = MyKeepDatabase.getInstance(applicationContext)
         val repository = NotesRepository(db.dao())
         val prefs = UserPreferencesRepository(applicationContext)
-        val driveSyncManager = GoogleDriveSyncManager(repository, prefs)
+        val driveSyncManager = GoogleDriveSyncManager(
+            repository = repository,
+            preferencesRepository = prefs,
+            attachmentsDir = File(applicationContext.filesDir, "attachments"),
+        )
         val takeoutEngine = TakeoutImportEngine(
             repository = repository,
             attachmentsDir = File(applicationContext.filesDir, "attachments"),

@@ -7,6 +7,8 @@ import type { VaultKeyMaterial } from '../vault'
 
 export const BUNDLE_FILE = 'mykeep_vault.json'
 export const MEDIA_PREFIX = 'mykeep_media_'
+/** 2 adds attachments, deletions and the recurrence, source and when-done fields. */
+export const SCHEMA_VERSION = 2
 export const TOMBSTONE_TTL_MS = 180 * 86_400_000
 
 export interface DriveTagDto { id: string; name: string; parentId?: string | null; colorHex?: number; createdAt?: number }
@@ -50,6 +52,10 @@ export interface DriveNoteDto {
   lastResetAt?: number | null
   sourceUrl?: string | null
   sourceLabel?: string | null
+  whenDone?: string | null
+  expiresAt?: number | null
+  doneAt?: number | null
+  destructAt?: number | null
 }
 export interface DriveSyncBundle {
   schemaVersion?: number
@@ -96,12 +102,19 @@ export function noteToDto(n: Note): DriveNoteDto {
     attachments: n.attachments.map(attachmentToDto),
     recurrenceRule: n.recurrenceRule, nextResetAt: n.nextResetAt, lastResetAt: n.lastResetAt,
     sourceUrl: n.sourceUrl, sourceLabel: n.sourceLabel,
+    whenDone: n.whenDone, expiresAt: n.expiresAt, doneAt: n.doneAt, destructAt: n.destructAt,
   }
 }
 
-/** A note from a remote DTO. Fields the DTO doesn't carry are taken from [base] (the local copy). */
-export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?: Note): Note {
+/**
+ * A note from a remote DTO. In a schema 2 bundle a missing field means empty (Android leaves out
+ * nulls); in an older one it means "unknown", so it is taken from [base] (the local copy).
+ */
+export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?: Note, schemaVersion = SCHEMA_VERSION): Note {
   const b = base ?? newNote({ id: d.id })
+  const v2 = schemaVersion >= 2
+  const pick = <T,>(remote: T | null | undefined, local: T | null): T | null =>
+    remote !== undefined ? remote ?? null : v2 ? null : local
   return {
     ...b,
     id: d.id,
@@ -126,18 +139,22 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
     sensitiveKey: d.sensitiveKey ?? null,
     tagIds: [...new Set((d.tagIds ?? []).map((t) => tagMap.get(t) ?? t))],
     checklist: (d.checklist ?? []).map((c) => ({ id: c.id, text: c.text ?? '', isChecked: !!c.isChecked, sortOrder: c.sortOrder ?? 0, indentLevel: c.indentLevel ?? 0 })),
-    attachments: d.attachments != null ? d.attachments.map(attachmentFromDto) : b.attachments,
-    recurrenceRule: d.recurrenceRule !== undefined ? d.recurrenceRule ?? null : b.recurrenceRule,
-    nextResetAt: d.nextResetAt !== undefined ? d.nextResetAt ?? null : b.nextResetAt,
-    lastResetAt: d.lastResetAt !== undefined ? d.lastResetAt ?? null : b.lastResetAt,
-    sourceUrl: d.sourceUrl !== undefined ? d.sourceUrl ?? null : b.sourceUrl,
-    sourceLabel: d.sourceLabel !== undefined ? d.sourceLabel ?? null : b.sourceLabel,
+    attachments: d.attachments != null ? d.attachments.map(attachmentFromDto) : v2 ? [] : b.attachments,
+    recurrenceRule: pick(d.recurrenceRule, b.recurrenceRule),
+    nextResetAt: pick(d.nextResetAt, b.nextResetAt),
+    lastResetAt: pick(d.lastResetAt, b.lastResetAt),
+    sourceUrl: pick(d.sourceUrl, b.sourceUrl),
+    sourceLabel: pick(d.sourceLabel, b.sourceLabel),
+    whenDone: pick(d.whenDone, b.whenDone),
+    expiresAt: pick(d.expiresAt, b.expiresAt),
+    doneAt: pick(d.doneAt, b.doneAt),
+    destructAt: pick(d.destructAt, b.destructAt),
   }
 }
 
 export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[]): DriveSyncBundle {
   return {
-    schemaVersion: 1,
+    schemaVersion: SCHEMA_VERSION,
     exportedAt: Date.now(),
     tags: tags.map((t) => ({ id: t.id, name: t.name, ...(t.parentId ? { parentId: t.parentId } : {}), colorHex: t.colorHex, createdAt: t.createdAt })),
     notes: notes.map(noteToDto),
@@ -212,7 +229,7 @@ export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Da
     const t = tombs.get(dto.id)
     if (t != null && t >= dto.updatedAt) continue
     const mine = localById.get(dto.id)
-    if (!mine || dto.updatedAt > mine.updatedAt) upserted.push(noteFromDto(dto, tagMap, mine))
+    if (!mine || dto.updatedAt > mine.updatedAt) upserted.push(noteFromDto(dto, tagMap, mine, remote.schemaVersion ?? 1))
   }
   // A note edited after it was deleted elsewhere comes back: drop its tombstone.
   for (const n of [...local.notes, ...upserted]) {

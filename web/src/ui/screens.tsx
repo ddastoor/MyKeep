@@ -5,7 +5,7 @@ import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type Note
 import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
 import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
 import { Icon } from './Icon'
-import { Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
+import { ConfirmDialog, Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
 import { NoteCard } from './NoteCard'
 import { TagColorPicker, flattenTags } from './pickers'
 import { freshNotes } from './NoteEditor'
@@ -15,7 +15,8 @@ export function TagsScreen() {
   const tags = store.useStore((s) => s.tags)
   const stored = store.useStore((s) => s.stored)
   const flat = useMemo(() => flattenTags(tags), [tags])
-  const [editing, setEditing] = useState<Tag | 'new' | null>(null)
+  const [editing, setEditing] = useState<Tag | 'new' | { parentId: string } | null>(null)
+  const [deleting, setDeleting] = useState<Tag | null>(null)
   const menu = useMenu()
   const counts = useMemo(() => {
     const m = new Map<string, number>()
@@ -39,22 +40,32 @@ export function TagsScreen() {
             <button type="button" className="icon-btn sm" aria-label={`Actions for ${tag.name}`} onClick={(e) => menu.open(e.currentTarget, [
               { label: 'Show notes', icon: 'bulb', onClick: () => go(`tag/${tag.id}`) },
               { label: 'Edit', icon: 'edit', onClick: () => setEditing(tag) },
-              { label: 'Add sub-tag', icon: 'add', onClick: async () => { const name = prompt('Sub-tag name'); if (name?.trim()) await store.createTag(name, tag.id, tag.colorHex) } },
-              { label: 'Delete', icon: 'delete', danger: true, onClick: () => { if (confirm(`Delete “${tag.name}”? Notes keep their other tags, and sub-tags move up a level.`)) void store.deleteTag(tag.id) } },
+              { label: 'Add sub-tag', icon: 'add', onClick: () => setEditing({ parentId: tag.id }) },
+              { label: 'Delete', icon: 'delete', danger: true, onClick: () => setDeleting(tag) },
             ])}><Icon name="more" size={18} /></button>
           </div>
         ))}
       </div>
-      {editing && <TagEditDialog tag={editing === 'new' ? null : editing} tags={tags} onClose={() => setEditing(null)} />}
+      {editing && <TagEditDialog
+        tag={editing === 'new' || !('id' in editing) ? null : editing}
+        parentId={editing !== 'new' && !('id' in editing) ? editing.parentId : undefined}
+        tags={tags}
+        onClose={() => setEditing(null)} />}
+      {deleting && <ConfirmDialog
+        title="Delete tag?"
+        message={<>Delete “{deleting.name}”? Notes keep their other tags, and sub-tags move up a level.</>}
+        confirmLabel="Delete" danger
+        onConfirm={() => void store.deleteTag(deleting.id)}
+        onClose={() => setDeleting(null)} />}
       {menu.node}
     </div>
   )
 }
 
-function TagEditDialog({ tag, tags, onClose }: { tag: Tag | null; tags: Tag[]; onClose: () => void }) {
+function TagEditDialog({ tag, parentId, tags, onClose }: { tag: Tag | null; parentId?: string; tags: Tag[]; onClose: () => void }) {
   const [name, setName] = useState(tag?.name ?? '')
-  const [parent, setParent] = useState<string>(tag?.parentId ?? '')
-  const [color, setColor] = useState(tag?.colorHex ?? DEFAULT_TAG_COLOR)
+  const [parent, setParent] = useState<string>(tag?.parentId ?? parentId ?? '')
+  const [color, setColor] = useState(tag?.colorHex ?? tags.find((t) => t.id === parentId)?.colorHex ?? DEFAULT_TAG_COLOR)
   const banned = tag ? store.descendantIds(tag.id, tags) : new Set<string>()
   return (
     <Dialog title={tag ? 'Edit tag' : 'New tag'} onClose={onClose} footer={<>
@@ -337,6 +348,7 @@ export function SettingsScreen() {
   const count = store.useStore((s) => s.stored.length)
   const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
   const [, force] = useState(0)
+  const [clearing, setClearing] = useState(false)
   return (
     <div>
       <h1 className="page-title">Settings</h1>
@@ -382,7 +394,9 @@ export function SettingsScreen() {
         <div className="panel">
           <h3>This browser</h3>
           <p className="muted small">Removes every note, attachment and setting from this browser. Notes already synced to Google Drive stay there.</p>
-          <button type="button" className="btn danger" onClick={() => { if (confirm('Remove all MyKeep data from this browser?')) void store.signOutAndForget() }}>Clear local data</button>
+          <button type="button" className="btn danger" onClick={() => setClearing(true)}>Clear local data</button>
+          {clearing && <ConfirmDialog title="Clear local data?" message="Remove all MyKeep data from this browser? Notes already synced to Google Drive stay there."
+            confirmLabel="Clear" danger onConfirm={() => void store.signOutAndForget()} onClose={() => setClearing(false)} />}
         </div>
       </div>
     </div>

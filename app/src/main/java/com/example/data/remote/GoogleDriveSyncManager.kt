@@ -6,7 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.result.IntentSenderRequest
+import java.io.File
 import java.security.MessageDigest
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.NoteWithDetails
@@ -38,12 +41,38 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 @JsonClass(generateAdapter = true)
 data class DriveSyncBundle(
+    /**
+     * 2 adds attachments (media travels as `mykeep_media_<attachment id>` files), deletions and the
+     * recurrence, source and when-done fields. In a version 2 bundle a missing field means empty;
+     * in an older one it means "unknown", so the local value is kept.
+     */
     val schemaVersion: Int = 1,
     val exportedAt: Long = System.currentTimeMillis(),
     val tags: List<DriveTagDto> = emptyList(),
     val notes: List<DriveNoteDto> = emptyList(),
     /** The PIN-wrapped vault key, so another device can open locked notes once the PIN is entered there. */
     val vault: DriveVaultDto? = null,
+    /** Notes deleted for good, so other devices delete them too (kept for 180 days). */
+    val deletedNotes: List<DriveTombstoneDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class DriveTombstoneDto(
+    val id: String,
+    val deletedAt: Long,
+)
+
+@JsonClass(generateAdapter = true)
+data class DriveAttachmentDto(
+    val id: String,
+    val type: String,
+    val caption: String = "",
+    val mimeType: String = "",
+    val durationMs: Long = 0L,
+    val createdAt: Long = 0L,
+    val transcript: String = "",
+    /** The link of a LINK_PREVIEW attachment; other attachments' files are synced separately. */
+    val url: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -94,6 +123,17 @@ data class DriveNoteDto(
     val checklist: List<DriveChecklistDto> = emptyList(),
     /** A sensitive note's password-wrapped key; its text is encrypted with that key. */
     val sensitiveKey: String? = null,
+    // Schema version 2
+    val attachments: List<DriveAttachmentDto>? = null,
+    val recurrenceRule: String? = null,
+    val nextResetAt: Long? = null,
+    val lastResetAt: Long? = null,
+    val sourceUrl: String? = null,
+    val sourceLabel: String? = null,
+    val whenDone: String? = null,
+    val expiresAt: Long? = null,
+    val doneAt: Long? = null,
+    val destructAt: Long? = null,
 )
 
 sealed class DriveSyncStatus {
@@ -117,6 +157,8 @@ class GoogleDriveSyncManager(
     private val repository: NotesRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val driveApi: GoogleDriveApi = GoogleDriveApi.create(),
+    /** Where downloaded images, drawings and voice notes are saved; null leaves media out of sync. */
+    private val attachmentsDir: File? = null,
 ) {
     private val moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -376,6 +418,8 @@ class GoogleDriveSyncManager(
                     }
                 }
 
+                syncMediaFiles(authHeader)
+
                 val mergedBundleJson = exportLocalBundleJson()
                 val localNotes = repository.getAllNotesOnce()
 
@@ -445,8 +489,10 @@ class GoogleDriveSyncManager(
         val notes = repository.getAllNotesStoredOnce().filterNot { it.hasPlainLockedText() }
         val vaultKey = preferencesRepository.vaultKeyMaterial()
         val tags = repository.getAllTagsOnce()
+        val now = System.currentTimeMillis()
         val bundle = DriveSyncBundle(
-            exportedAt = System.currentTimeMillis(),
+            schemaVersion = SCHEMA_VERSION,
+            exportedAt = now,
             tags = tags.map {
                 DriveTagDto(
                     id = it.id,
@@ -458,83 +504,228 @@ class GoogleDriveSyncManager(
             },
             notes = notes.map { it.toDriveDto() },
             vault = vaultKey?.let { DriveVaultDto(keySalt = it.salt, wrappedKey = it.wrappedKey) },
+            deletedNotes = preferencesRepository.syncTombstones()
+                .filter { now - it.value <= TOMBSTONE_TTL_MS }
+                .map { DriveTombstoneDto(it.key, it.value) },
         )
         return bundleAdapter.toJson(bundle)
     }
 
     /**
-     * Merges a JSON bundle into Room using Last-Write-Wins on `updatedAt`.
-     * Returns count of remote notes created or updated locally.
+     * Merges a JSON bundle into Room using Last-Write-Wins on `updatedAt`. Notes deleted for good
+     * on another device are deleted here too, unless they were edited here after that.
+     * Returns how many notes were created, updated or deleted locally.
      */
     suspend fun mergeRemoteBundleJson(json: String): Int {
         val bundle = runCatching { bundleAdapter.fromJson(json) }.getOrNull() ?: return 0
         bundle.vault?.let { preferencesRepository.adoptVaultKeyMaterial(VaultKeyMaterial(it.keySalt, it.wrappedKey)) }
+        val now = System.currentTimeMillis()
+        val v2 = bundle.schemaVersion >= 2
 
-        // Upsert tags in topological order (parents first)
-        val remainingTags = bundle.tags.toMutableList()
-        val existingTags = repository.getAllTagsOnce().associateBy { it.id }.toMutableMap()
+        // Tags, parents first: the same id, else the same name under the same parent, else a new
+        // tag that keeps the other device's id.
+        val tagMap = mutableMapOf<String, String>()
+        val localTags = repository.getAllTagsOnce().toMutableList()
+        var pending = bundle.tags
         repeat(bundle.tags.size + 1) {
-            val iterator = remainingTags.iterator()
-            while (iterator.hasNext()) {
-                val tagDto = iterator.next()
-                if (tagDto.parentId == null || tagDto.parentId in existingTags) {
-                    if (tagDto.id !in existingTags) {
-                        val created = repository.createTag(tagDto.name, tagDto.parentId, tagDto.colorHex)
-                        existingTags[tagDto.id] = created
+            if (pending.isEmpty()) return@repeat
+            val next = mutableListOf<DriveTagDto>()
+            for (dto in pending) {
+                val remoteParent = dto.parentId
+                if (remoteParent != null && remoteParent !in tagMap && localTags.none { it.id == remoteParent }) {
+                    next += dto
+                    continue
+                }
+                val parent = remoteParent?.let { tagMap[it] ?: it }
+                val sameId = localTags.firstOrNull { it.id == dto.id }
+                val sameName = localTags.firstOrNull {
+                    it.name.trim().equals(dto.name.trim(), ignoreCase = true) && it.parentId == parent
+                }
+                when {
+                    sameId != null -> tagMap[dto.id] = sameId.id
+                    sameName != null -> tagMap[dto.id] = sameName.id
+                    else -> {
+                        val tag = TagEntity(
+                            id = dto.id,
+                            name = dto.name.trim(),
+                            parentId = parent,
+                            colorHex = dto.colorHex,
+                            createdAt = dto.createdAt.takeIf { it > 0 } ?: now,
+                        )
+                        repository.upsertSyncedTag(tag)
+                        localTags += tag
+                        tagMap[dto.id] = tag.id
                     }
-                    iterator.remove()
                 }
             }
+            // Parents that never arrive: keep those tags at the top level.
+            pending = if (next.size == pending.size) next.map { it.copy(parentId = null) } else next
         }
 
-        val localNotesById = repository.getAllNotesOnce().associateBy { it.note.id }
-        var applied = 0
+        val tombstones = mutableMapOf<String, Long>()
+        (preferencesRepository.syncTombstones().map { it.key to it.value } +
+            bundle.deletedNotes.orEmpty().map { it.id to it.deletedAt })
+            .filter { now - it.second <= TOMBSTONE_TTL_MS }
+            .forEach { (id, at) -> tombstones[id] = maxOf(tombstones[id] ?: 0L, at) }
+
+        val localNotes = repository.getAllNotesStoredOnce()
+        val localById = localNotes.associateBy { it.note.id }
+        val toDelete = localNotes.filter { n -> tombstones[n.note.id]?.let { it >= n.note.updatedAt } == true }
+            .map { it.note.id }
+        repository.deleteSyncedNotes(toDelete)
+
+        var applied = toDelete.size
+        val stillHere = localNotes.filter { it.note.id !in toDelete }.associate { it.note.id to it.note.updatedAt }
+            .toMutableMap()
         for (remote in bundle.notes) {
-            val local = localNotesById[remote.id]
-            if (local == null || remote.updatedAt > local.note.updatedAt) {
-                val entity = NoteEntity(
-                    id = remote.id,
-                    title = remote.title,
-                    body = remote.body,
-                    noteType = remote.noteType,
-                    colorKey = remote.colorKey,
-                    isPinned = remote.isPinned,
-                    isArchived = remote.isArchived,
-                    isTrashed = remote.isTrashed,
-                    isLocked = remote.isLocked,
-                    sensitiveKey = remote.sensitiveKey,
-                    reminderTimeMillis = remote.reminderTimeMillis,
-                    locationName = remote.locationName,
-                    locationAddress = remote.locationAddress,
-                    locationLat = remote.locationLat,
-                    locationLng = remote.locationLng,
-                    locationRadiusMeters = remote.locationRadiusMeters,
-                    sourceFingerprint = remote.sourceFingerprint,
-                    createdAt = remote.createdAt,
-                    updatedAt = remote.updatedAt,
-                    isDirty = false,
+            if (tombstones[remote.id]?.let { it >= remote.updatedAt } == true) continue
+            val local = localById[remote.id]?.takeIf { it.note.id !in toDelete }
+            if (local != null && remote.updatedAt <= local.note.updatedAt) continue
+            applyRemoteNote(remote, local, tagMap, v2)
+            stillHere[remote.id] = remote.updatedAt
+            applied++
+        }
+        // A note edited after it was deleted elsewhere comes back, so its deletion is forgotten.
+        tombstones.entries.removeAll { (id, at) -> stillHere[id]?.let { it > at } == true }
+        preferencesRepository.setSyncTombstones(tombstones)
+        return applied
+    }
+
+    private suspend fun applyRemoteNote(
+        remote: DriveNoteDto,
+        local: NoteWithDetails?,
+        tagMap: Map<String, String>,
+        v2: Boolean,
+    ) {
+        val base = local?.note ?: NoteEntity(id = remote.id)
+        // Fields an older bundle doesn't carry keep their local values.
+        fun <T> v2Field(remoteValue: T?, localValue: T?): T? = if (v2 || remoteValue != null) remoteValue else localValue
+        val entity = base.copy(
+            title = remote.title,
+            body = remote.body,
+            noteType = remote.noteType,
+            colorKey = remote.colorKey,
+            isPinned = remote.isPinned,
+            isArchived = remote.isArchived,
+            isTrashed = remote.isTrashed,
+            isLocked = remote.isLocked,
+            sensitiveKey = remote.sensitiveKey,
+            reminderTimeMillis = remote.reminderTimeMillis,
+            locationName = remote.locationName,
+            locationAddress = remote.locationAddress,
+            locationLat = remote.locationLat,
+            locationLng = remote.locationLng,
+            locationRadiusMeters = remote.locationRadiusMeters,
+            sourceFingerprint = remote.sourceFingerprint,
+            recurrenceRule = v2Field(remote.recurrenceRule, base.recurrenceRule),
+            nextResetAt = v2Field(remote.nextResetAt, base.nextResetAt),
+            lastResetAt = v2Field(remote.lastResetAt, base.lastResetAt),
+            sourceUrl = v2Field(remote.sourceUrl, base.sourceUrl),
+            sourceLabel = v2Field(remote.sourceLabel, base.sourceLabel),
+            whenDone = v2Field(remote.whenDone, base.whenDone),
+            expiresAt = v2Field(remote.expiresAt, base.expiresAt),
+            doneAt = v2Field(remote.doneAt, base.doneAt),
+            destructAt = v2Field(remote.destructAt, base.destructAt),
+            createdAt = remote.createdAt,
+            updatedAt = remote.updatedAt,
+            isDirty = false,
+        )
+        val items = remote.checklist.map {
+            ChecklistItemEntity(
+                id = it.id,
+                noteId = remote.id,
+                text = it.text,
+                isChecked = it.isChecked,
+                sortOrder = it.sortOrder,
+                indentLevel = it.indentLevel,
+            )
+        }
+        val localAttachments = local?.attachments.orEmpty().associateBy { it.id }
+        val attachments = remote.attachments?.map { dto ->
+            val mine = localAttachments[dto.id]
+            AttachmentEntity(
+                id = dto.id,
+                noteId = remote.id,
+                type = dto.type,
+                localPath = when {
+                    dto.type == AttachmentType.LINK_PREVIEW -> dto.url ?: mine?.localPath.orEmpty()
+                    mine != null -> mine.localPath
+                    else -> mediaFileFor(dto.id, dto.mimeType)?.path.orEmpty()
+                },
+                caption = dto.caption,
+                mimeType = dto.mimeType,
+                durationMs = dto.durationMs,
+                createdAt = dto.createdAt.takeIf { it > 0 } ?: remote.updatedAt,
+                transcript = dto.transcript,
+            )
+        }
+        repository.applySyncedNote(
+            note = entity,
+            checklistItems = items,
+            tagIds = remote.tagIds.map { tagMap[it] ?: it }.distinct(),
+            attachments = attachments,
+        )
+    }
+
+    /** Where a synced media file is saved on this device. */
+    private fun mediaFileFor(attachmentId: String, mimeType: String): File? =
+        attachmentsDir?.let { File(it, "sync_${attachmentId}.${extensionFor(mimeType)}") }
+
+    /**
+     * Images, drawings and voice notes travel as their own appDataFolder files named
+     * `mykeep_media_<attachment id>`: uploads the ones Drive doesn't have and downloads the ones
+     * this device is missing. A media failure never fails the note sync; it is retried next time.
+     */
+    private suspend fun syncMediaFiles(authHeader: String) {
+        val dir = attachmentsDir ?: return
+        runCatching {
+            val remote = mutableMapOf<String, DriveFileItem>()
+            var pageToken: String? = null
+            do {
+                val page = driveApi.listFilesPage(
+                    bearerToken = authHeader,
+                    query = "name contains '$MEDIA_PREFIX' and trashed = false",
+                    pageToken = pageToken,
                 )
-                val items = remote.checklist.map {
-                    ChecklistItemEntity(
-                        id = it.id,
-                        noteId = remote.id,
-                        text = it.text,
-                        isChecked = it.isChecked,
-                        sortOrder = it.sortOrder,
-                        indentLevel = it.indentLevel,
-                    )
-                }
-                repository.saveNoteEdits(entity, items, recordVersion = false)
-                remote.tagIds.forEach { oldTagId ->
-                    val mapped = existingTags[oldTagId]
-                    if (mapped != null) {
-                        repository.toggleTagOnNote(remote.id, mapped.id, true)
+                if (!page.isSuccessful) return
+                page.body()?.files.orEmpty().forEach { remote[it.name.removePrefix(MEDIA_PREFIX)] = it }
+                pageToken = page.body()?.nextPageToken
+            } while (!pageToken.isNullOrBlank())
+
+            val attachments = repository.getAllNotesStoredOnce()
+                .flatMap { it.attachments }
+                .filter { it.type != AttachmentType.LINK_PREVIEW }
+            for (attachment in attachments) {
+                val file = File(attachment.localPath)
+                val remoteFile = remote[attachment.id]
+                if (file.isFile && remoteFile == null) {
+                    val metadata = """{"name":"$MEDIA_PREFIX${attachment.id}","parents":["appDataFolder"]}"""
+                    runCatching {
+                        driveApi.createMultipartFile(
+                            bearerToken = authHeader,
+                            metadata = GoogleDriveApi.jsonPart("metadata", metadata),
+                            media = GoogleDriveApi.filePart("file", file, attachment.mimeType.ifBlank { mimeFor(file) }),
+                        )
+                    }
+                } else if (!file.isFile && remoteFile != null) {
+                    runCatching {
+                        val response = driveApi.downloadFile(bearerToken = authHeader, fileId = remoteFile.id)
+                        val body = response.body()
+                        if (response.isSuccessful && body != null) {
+                            val target = if (attachment.localPath.startsWith(dir.path)) file
+                            else mediaFileFor(attachment.id, attachment.mimeType)!!
+                            target.parentFile?.mkdirs()
+                            val partial = File(target.path + ".part")
+                            body.byteStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+                            partial.renameTo(target)
+                            if (target.path != attachment.localPath) {
+                                repository.setSyncedAttachmentPath(attachment, target.path)
+                            }
+                        }
                     }
                 }
-                applied++
             }
         }
-        return applied
     }
 
     private fun NoteWithDetails.toDriveDto(): DriveNoteDto = DriveNoteDto(
@@ -567,5 +758,56 @@ class GoogleDriveSyncManager(
                 indentLevel = it.indentLevel,
             )
         },
+        attachments = attachments.sortedBy { it.createdAt }.map {
+            DriveAttachmentDto(
+                id = it.id,
+                type = it.type,
+                caption = it.caption,
+                mimeType = it.mimeType.ifBlank { if (it.type == AttachmentType.LINK_PREVIEW) "" else mimeFor(File(it.localPath)) },
+                durationMs = it.durationMs,
+                createdAt = it.createdAt,
+                transcript = it.transcript,
+                url = if (it.type == AttachmentType.LINK_PREVIEW) it.localPath else null,
+            )
+        },
+        recurrenceRule = note.recurrenceRule,
+        nextResetAt = note.nextResetAt,
+        lastResetAt = note.lastResetAt,
+        sourceUrl = note.sourceUrl,
+        sourceLabel = note.sourceLabel,
+        whenDone = note.whenDone,
+        expiresAt = note.expiresAt,
+        doneAt = note.doneAt,
+        destructAt = note.destructAt,
     )
+}
+
+private const val SCHEMA_VERSION = 2
+private const val MEDIA_PREFIX = "mykeep_media_"
+private const val TOMBSTONE_TTL_MS = 180L * 86_400_000L
+
+private fun extensionFor(mimeType: String): String = when (mimeType.substringBefore(";").lowercase()) {
+    "image/png" -> "png"
+    "image/jpeg", "image/jpg" -> "jpg"
+    "image/webp" -> "webp"
+    "image/gif" -> "gif"
+    "audio/mp4", "audio/m4a", "audio/aac" -> "m4a"
+    "audio/webm" -> "webm"
+    "audio/ogg" -> "ogg"
+    "audio/mpeg" -> "mp3"
+    "audio/3gpp" -> "3gp"
+    else -> "bin"
+}
+
+private fun mimeFor(file: File): String = when (file.extension.lowercase()) {
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "m4a", "mp4", "aac" -> "audio/mp4"
+    "webm" -> "audio/webm"
+    "ogg", "opus" -> "audio/ogg"
+    "mp3" -> "audio/mpeg"
+    "3gp" -> "audio/3gpp"
+    else -> "application/octet-stream"
 }

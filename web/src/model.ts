@@ -53,6 +53,14 @@ export interface Note {
   sensitiveKey: string | null
   sourceUrl: string | null
   sourceLabel: string | null
+  /** What happens once the note is done (Android): null keeps it, "ARCHIVE", or "SELF_DESTRUCT". */
+  whenDone: string | null
+  /** After this date the note counts as done even if nothing was ticked. */
+  expiresAt: number | null
+  /** When the note was marked done. */
+  doneAt: number | null
+  /** When a self-destructing note moves to Trash. */
+  destructAt: number | null
   /** When the note was trashed; used to empty the trash after 7 days. Web only. */
   trashedAt?: number | null
   checklist: ChecklistItem[]
@@ -132,6 +140,10 @@ export function newNote(partial: Partial<Note> = {}): Note {
     sensitiveKey: null,
     sourceUrl: null,
     sourceLabel: null,
+    whenDone: null,
+    expiresAt: null,
+    doneAt: null,
+    destructAt: null,
     trashedAt: null,
     checklist: [],
     tagIds: [],
