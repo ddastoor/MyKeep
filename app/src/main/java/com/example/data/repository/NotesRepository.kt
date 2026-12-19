@@ -11,6 +11,8 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.domain.AutoArchive
+import com.example.domain.NoteLinks
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -234,8 +236,60 @@ class NotesRepository(
                         savedAt = versionTs,
                     )
                 )
+                dao.pruneVersions(note.id, MAX_VERSIONS_PER_NOTE)
             }
         }
+
+        val oldTitle = existing?.note?.title.orEmpty()
+        if (oldTitle.isNotBlank() && updated.title.isNotBlank() &&
+            NoteLinks.normalize(oldTitle) != NoteLinks.normalize(updated.title)
+        ) {
+            updateLinksAfterRename(note.id, oldTitle, updated.title)
+        }
+    }
+
+    /**
+     * When a note is renamed, rewrites `[[Old title]]` links in other notes so they keep pointing
+     * at it. Skipped when another note still has the old title, since those links point there.
+     */
+    suspend fun updateLinksAfterRename(noteId: String, oldTitle: String, newTitle: String): Int {
+        val all = dao.getAllNotesWithDetailsOnce()
+        val oldKey = NoteLinks.normalize(oldTitle)
+        val stillTaken = all.any {
+            it.note.id != noteId && !it.note.isTrashed && NoteLinks.normalize(it.note.title) == oldKey
+        }
+        if (stillTaken) return 0
+        var rewritten = 0
+        all.filter { it.note.id != noteId && !it.note.isTrashed }.forEach { other ->
+            val newBody = NoteLinks.renameLinks(other.note.body, oldTitle, newTitle)
+            val items = other.sortedChecklist
+            val newItems = items.map { it.copy(text = NoteLinks.renameLinks(it.text, oldTitle, newTitle)) }
+            val itemsChanged = newItems.zip(items).any { (a, b) -> a.text !== b.text }
+            if (newBody !== other.note.body || itemsChanged) {
+                // Keep updatedAt: a link fix-up is not an edit the user made to that note.
+                dao.upsertNote(other.note.copy(body = newBody, isDirty = true))
+                if (itemsChanged) dao.replaceChecklistItems(other.note.id, newItems)
+                rewritten++
+            }
+        }
+        return rewritten
+    }
+
+    /** Records that a note was opened, without counting it as an edit. */
+    suspend fun markNoteOpened(noteId: String, openedAt: Long = System.currentTimeMillis()) {
+        dao.markNoteOpened(noteId, openedAt)
+    }
+
+    /** Archives notes nobody has opened for [afterMonths] months and returns their ids. */
+    suspend fun autoArchiveStaleNotes(afterMonths: Int, nowMillis: Long = System.currentTimeMillis()): List<String> {
+        val stale = AutoArchive.staleNotes(dao.getAllNotesWithDetailsOnce(), afterMonths, nowMillis)
+        val ids = stale.map { it.note.id }
+        if (ids.isNotEmpty()) dao.setArchivedKeepingEditDate(ids, archived = true)
+        return ids
+    }
+
+    suspend fun undoAutoArchive(noteIds: List<String>) {
+        if (noteIds.isNotEmpty()) dao.setArchivedKeepingEditDate(noteIds, archived = false)
     }
 
     suspend fun restoreVersion(noteId: String, version: NoteVersionEntity) {
@@ -476,6 +530,9 @@ class NotesRepository(
         runCatching { checklistAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
 
     companion object {
+        /** Older versions beyond this are dropped so history doesn't grow without bound. */
+        const val MAX_VERSIONS_PER_NOTE = 50
+
         fun collectDescendantTagIds(rootTagId: String, allTags: List<TagEntity>): Set<String> {
             val byParent = allTags.groupBy { it.parentId }
             val result = mutableSetOf<String>()

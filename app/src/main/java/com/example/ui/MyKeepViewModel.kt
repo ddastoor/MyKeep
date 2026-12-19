@@ -25,6 +25,7 @@ import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
 import com.example.data.repository.TagTreeNode
+import com.example.domain.AutoArchive
 import com.example.domain.TakeoutImportEngine
 import com.example.domain.TakeoutImportSummary
 import com.example.integrations.CrossAppPushResult
@@ -40,9 +41,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -155,6 +158,46 @@ class MyKeepViewModel(
         viewModelScope.launch {
             repository.ensureBuiltInTemplatesSeeded()
         }
+        viewModelScope.launch {
+            runAutoArchiveIfDue()
+        }
+    }
+
+    /**
+     * Archives notes that haven't been opened for the chosen number of months. Runs at most once
+     * a day, when the app starts, and offers Undo.
+     */
+    suspend fun runAutoArchiveIfDue(nowMillis: Long = System.currentTimeMillis()) {
+        val prefs = preferencesRepository.preferencesFlow.first()
+        if (prefs.autoArchiveMonths <= 0) return
+        if (nowMillis - prefs.autoArchiveLastRunAt < AutoArchive.DAY_MILLIS) return
+        preferencesRepository.setAutoArchiveLastRunAt(nowMillis)
+        val archived = repository.autoArchiveStaleNotes(prefs.autoArchiveMonths, nowMillis)
+        if (archived.isNotEmpty()) {
+            // At app start the snackbar host may not be listening yet; wait briefly so the
+            // message and its Undo aren't dropped.
+            withTimeoutOrNull(10_000) { _events.subscriptionCount.first { it > 0 } }
+            emitMessage(
+                message = "Archived ${archived.size} note(s) you haven't opened in ${prefs.autoArchiveMonths} months",
+                actionLabel = "Undo",
+                onAction = { viewModelScope.launch { repository.undoAutoArchive(archived) } },
+            )
+        }
+    }
+
+    fun setAutoArchiveMonths(months: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoArchiveMonths(months)
+            // Run straight away so the setting visibly takes effect.
+            preferencesRepository.setAutoArchiveLastRunAt(0L)
+            if (months > 0) {
+                runAutoArchiveIfDue()
+            }
+        }
+    }
+
+    fun markNoteOpened(noteId: String) {
+        viewModelScope.launch { repository.markNoteOpened(noteId) }
     }
 
     private fun buildHomeState(

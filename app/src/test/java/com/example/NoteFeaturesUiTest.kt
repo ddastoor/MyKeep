@@ -1,0 +1,256 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.MyKeepDatabase
+import com.example.data.local.NoteType
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.remote.GoogleDriveSyncManager
+import com.example.data.repository.ChecklistSnapshotItem
+import com.example.data.repository.NotesRepository
+import com.example.domain.TakeoutImportEngine
+import com.example.integrations.LocationReminderManager
+import com.example.ui.MyKeepApp
+import com.example.ui.MyKeepViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-mdpi")
+class NoteFeaturesUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var db: MyKeepDatabase
+    private lateinit var repository: NotesRepository
+    private lateinit var prefsRepo: UserPreferencesRepository
+    private lateinit var viewModelStore: ViewModelStore
+    private lateinit var viewModel: MyKeepViewModel
+    private lateinit var tempDir: File
+    private lateinit var dataStoreScope: CoroutineScope
+    private val capturedIntents = mutableListOf<Intent>()
+
+    @Before
+    fun setup() {
+        capturedIntents.clear()
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor(Runnable::run)
+            .setTransactionExecutor(Runnable::run)
+            .build()
+        repository = NotesRepository(db.dao())
+        tempDir = File(context.cacheDir, "ui_test_${UUID.randomUUID()}").apply { mkdirs() }
+        dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { File(tempDir, "ui_prefs.preferences_pb") }
+        )
+        prefsRepo = UserPreferencesRepository(dataStore)
+        viewModelStore = ViewModelStore()
+        viewModel = ViewModelProvider(
+            viewModelStore,
+            MyKeepViewModel.Factory(
+                repository = repository,
+                preferencesRepository = prefsRepo,
+                driveSyncManager = GoogleDriveSyncManager(repository, prefsRepo),
+                takeoutEngine = TakeoutImportEngine(repository, File(tempDir, "attachments")),
+                locationManager = LocationReminderManager(context),
+                appContext = context,
+            )
+        )[MyKeepViewModel::class.java]
+    }
+
+    @After
+    fun teardown() {
+        composeRule.waitForIdle()
+        viewModelStore.clear()
+        dataStoreScope.cancel()
+        runCatching { db.close() }
+        tempDir.deleteRecursively()
+    }
+
+    private fun launchApp(openNoteId: String? = null) {
+        composeRule.setContent {
+            MyKeepApp(
+                viewModel = viewModel,
+                initialOpenNoteId = openNoteId,
+                onLaunchExternalIntent = { intent -> capturedIntents.add(intent) },
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForTag(tag: String, timeoutMs: Long = 4_000L) {
+        composeRule.waitUntil(timeoutMs) {
+            composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForText(text: String, timeoutMs: Long = 4_000L) {
+        composeRule.waitUntil(timeoutMs) {
+            composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `typing double brackets links a note, and the linked note shows the backlink`() {
+        runBlocking { repository.createNote(title = "Grocery List", body = "Milk") }
+        val planId = runBlocking { repository.createNote(title = "Weekend plan") }
+        launchApp(openNoteId = planId)
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_body_input")
+
+        composeRule.onNodeWithTag("note_body_input").performTextInput("Shop from [[gro")
+        waitForTag("link_suggestion_0")
+        composeRule.onNodeWithTag("link_suggestion_0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("note_body_input").assertTextContains("Shop from [[Grocery List]]")
+        composeRule.onNodeWithTag("link_suggestions").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        waitForTag("outgoing_link_Grocery List")
+        composeRule.onNodeWithTag("outgoing_link_Grocery List").performScrollTo().performClick()
+
+        waitForTag("backlink_Weekend plan")
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Grocery List")
+        composeRule.onNodeWithTag("backlink_Weekend plan").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `focus mode edits the note full screen with a live word count`() {
+        val id = runBlocking { repository.createNote(title = "", body = "") }
+        launchApp(openNoteId = id)
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("dock_focus_button")
+        composeRule.onNodeWithTag("dock_focus_button").performClick()
+        waitForTag("focus_mode")
+
+        composeRule.onNodeWithTag("focus_body_input").performTextInput("one two three")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("focus_word_count").assertTextContains("3 words", substring = true)
+
+        composeRule.onNodeWithTag("focus_mode_exit").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("focus_mode").assertDoesNotExist()
+        composeRule.onNodeWithTag("note_body_input").assertTextContains("one two three")
+    }
+
+    @Test
+    fun `smart dates offer a reminder that can be set in one tap`() {
+        val id = runBlocking { repository.createNote(title = "") }
+        launchApp(openNoteId = id)
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_title_input")
+
+        composeRule.onNodeWithTag("note_title_input").performTextInput("Call mom tomorrow 6pm")
+        waitForTag("smart_date_suggestion")
+        composeRule.onNodeWithTag("smart_date_set").performClick()
+
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(id)?.note?.reminderTimeMillis } != null
+        }
+        val reminder = runBlocking { repository.getNoteOnce(id)!!.note.reminderTimeMillis!! }
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = reminder }
+        assertEquals(18, cal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertTrue(reminder > System.currentTimeMillis())
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithTag("smart_date_suggestion").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun `timeline lists notes by day and opens them`() {
+        val id = runBlocking { repository.createNote(title = "Journal entry", body = "Walked by the river") }
+        launchApp()
+        waitForTag("open_drawer_button")
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_timeline")
+        composeRule.onNodeWithTag("drawer_timeline").performClick()
+
+        waitForTag("timeline_entry_$id")
+        composeRule.onNodeWithText("Today", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("timeline_entry_$id").performClick()
+        waitForTag("note_title_readonly")
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Journal entry")
+    }
+
+    @Test
+    fun `version history compares a version before restoring it`() {
+        val id = runBlocking { repository.createNote(title = "Recipe", body = "flour\nsugar") }
+        runBlocking {
+            val n = repository.getNoteOnce(id)!!
+            repository.saveNoteEdits(n.note, n.sortedChecklist, recordVersion = true, versionLabel = "First")
+            repository.saveNoteEdits(n.note.copy(body = "flour\nhoney"), n.sortedChecklist, recordVersion = true, versionLabel = "Second")
+        }
+        launchApp(openNoteId = id)
+        waitForTag("dock_history_button")
+        composeRule.onNodeWithTag("dock_history_button").performClick()
+        waitForTag("preview_version_1")
+        composeRule.onNodeWithTag("preview_version_1").performScrollTo().performClick()
+        waitForTag("version_diff")
+        composeRule.onNodeWithText("+ sugar").assertExists()
+        composeRule.onNodeWithText("− honey").assertExists()
+        composeRule.onNodeWithTag("confirm_restore_version").performClick()
+
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(id)?.note?.body } == "flour\nsugar"
+        }
+    }
+
+    @Test
+    fun `auto-archive setting can be chosen from the drawer`() {
+        launchApp()
+        waitForTag("open_drawer_button")
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_auto_archive")
+        composeRule.onNodeWithTag("drawer_auto_archive").performClick()
+        waitForTag("auto_archive_option_6")
+        composeRule.onNodeWithTag("auto_archive_option_6").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths } == 6
+        }
+    }
+}

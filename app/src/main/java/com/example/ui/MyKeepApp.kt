@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +49,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +76,8 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.repository.NotesRepository
 import com.example.ui.components.AppVersionLink
+import com.example.ui.components.MyKeepModalDialog
+import com.example.domain.AutoArchive
 import com.example.ui.screens.DrawingCanvasScreen
 import com.example.ui.screens.DriveAndCrossAppSyncScreen
 import com.example.ui.screens.HierarchicalTagsScreen
@@ -80,6 +85,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NoteDetailScreen
 import com.example.ui.screens.TakeoutImportScreen
 import com.example.ui.screens.TemplatesScreen
+import com.example.ui.screens.TimelineScreen
 import com.example.ui.screens.VaultSecurityScreen
 import com.example.ui.screens.VaultUnlockGateDialog
 import com.example.ui.screens.VoiceNoteScreen
@@ -98,6 +104,7 @@ object Routes {
     const val VAULT = "vault"
     const val DRAWING = "drawing/{noteId}"
     const val VOICE = "voice/{noteId}"
+    const val TIMELINE = "timeline"
 
     fun noteDetail(noteId: String, startInEditMode: Boolean): String =
         "note/$noteId?edit=$startInEditMode"
@@ -124,6 +131,7 @@ fun MyKeepApp(
     val takeoutState by viewModel.takeoutState.collectAsStateWithLifecycle()
 
     var pendingLockedNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var showAutoArchiveDialog by remember { mutableStateOf(false) }
 
     val darkTheme = when (homeState.preferences.themeMode) {
         "LIGHT" -> false
@@ -137,12 +145,6 @@ fun MyKeepApp(
             context.startActivity(intent)
         }.onFailure {
             viewModel.emitMessage("No app found on device to handle this action.")
-        }
-    }
-
-    LaunchedEffect(initialOpenNoteId) {
-        if (!initialOpenNoteId.isNullOrBlank()) {
-            navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
         }
     }
 
@@ -267,6 +269,26 @@ fun MyKeepApp(
                                 onOpenDrawingCanvas = { id -> navController.navigate(Routes.drawing(id)) },
                                 onOpenVoiceRecorder = { id -> navController.navigate(Routes.voice(id)) },
                                 onLaunchExternalIntent = safeLaunchIntent,
+                                onOpenNote = { id, edit ->
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        val target = viewModel.repository.getNoteOnce(id)
+                                        if (target != null && !edit) {
+                                            openNoteRespectingVault(target)
+                                        } else {
+                                            navController.navigate(Routes.noteDetail(id, startInEditMode = edit))
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        composable(Routes.TIMELINE) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            TimelineScreen(
+                                notes = allNotes,
+                                vaultUnlocked = homeState.vaultSessionUnlocked,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = ::openNoteRespectingVault,
                             )
                         }
 
@@ -394,6 +416,15 @@ fun MyKeepApp(
                         }
                     }
 
+                    // Runs after NavHost has set its graph. The NavHost is composed inside
+                    // BoxWithConstraints (a subcomposition), so an effect outside it would run first
+                    // and crash with "Navigation graph has not been set".
+                    LaunchedEffect(initialOpenNoteId) {
+                        if (!initialOpenNoteId.isNullOrBlank()) {
+                            navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
+                        }
+                    }
+
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
@@ -428,6 +459,12 @@ fun MyKeepApp(
                             },
                             icon = { Icon(Icons.Default.Alarm, contentDescription = "Reminders") },
                             label = { Text("Alerts") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.TIMELINE) },
+                            icon = { Icon(Icons.Default.ViewTimeline, contentDescription = "Timeline") },
+                            label = { Text("Timeline") },
                         )
                         NavigationRailItem(
                             selected = false,
@@ -484,12 +521,27 @@ fun MyKeepApp(
                                 scope.launch { drawerState.close() }
                                 navController.navigate(route)
                             },
+                            onOpenAutoArchive = {
+                                scope.launch { drawerState.close() }
+                                showAutoArchiveDialog = true
+                            },
                         )
                     }
                 ) {
                     appNavContent()
                 }
             }
+        }
+
+        if (showAutoArchiveDialog) {
+            AutoArchiveDialog(
+                currentMonths = homeState.preferences.autoArchiveMonths,
+                onSelect = { months ->
+                    viewModel.setAutoArchiveMonths(months)
+                    showAutoArchiveDialog = false
+                },
+                onDismiss = { showAutoArchiveDialog = false },
+            )
         }
 
         // Vault Unlock Gate when user clicks a locked note
@@ -516,6 +568,7 @@ private fun MyKeepDrawerSheet(
     onSelectSection: (NavSection) -> Unit,
     onSelectTag: (String) -> Unit,
     onNavigate: (String) -> Unit,
+    onOpenAutoArchive: () -> Unit,
 ) {
     val flatTagTree = remember(homeState.tagTree) { NotesRepository.flattenTagTree(homeState.tagTree) }
 
@@ -577,10 +630,29 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_reminders"),
             )
             NavigationDrawerItem(
+                label = { Text("Timeline") },
+                icon = { Icon(Icons.Default.ViewTimeline, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.TIMELINE) },
+                modifier = Modifier.testTag("drawer_timeline"),
+            )
+            NavigationDrawerItem(
                 label = { Text("Archive") },
                 icon = { Icon(Icons.Default.Archive, contentDescription = null) },
                 selected = homeState.filter.section == NavSection.ARCHIVE,
                 onClick = { onSelectSection(NavSection.ARCHIVE) },
+                badge = {
+                    Text(
+                        text = homeState.preferences.autoArchiveMonths.let { if (it > 0) "Auto ${it}mo" else "Auto off" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenAutoArchive)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("drawer_auto_archive"),
+                    )
+                },
                 modifier = Modifier.testTag("drawer_archive"),
             )
             NavigationDrawerItem(
@@ -686,4 +758,41 @@ private fun MyKeepDrawerSheet(
             )
         }
     }
+}
+
+@Composable
+private fun AutoArchiveDialog(
+    currentMonths: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    MyKeepModalDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Auto-archive") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Quietly move notes you haven't opened in a while to the Archive. Pinned, locked and " +
+                        "reminder notes are never archived, and you can undo each run.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AutoArchive.MONTH_OPTIONS.forEach { months ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(months) }
+                            .padding(vertical = 4.dp)
+                            .testTag("auto_archive_option_$months"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = months == currentMonths, onClick = { onSelect(months) })
+                        Text(if (months == 0) "Off" else "After $months months unopened")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }

@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -45,6 +46,8 @@ data class NoteEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = true,
+    /** When the note was last opened. Used by auto-archive; added in database version 2. */
+    @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
 )
 
 @Entity(
