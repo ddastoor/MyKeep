@@ -7,9 +7,10 @@ import { card, fresh, newTextNote, pngBuffer } from './helpers'
  */
 class FakeDrive {
   files = new Map<string, { name: string; data: Buffer; modifiedTime: string }>()
+  permissions: { fileId: string; email: string }[] = []
   seq = 0
   add(name: string, data: Buffer) {
-    const id = `f${++this.seq}`
+    const id = `fakefile_${++this.seq}`
     this.files.set(id, { name, data, modifiedTime: new Date().toISOString() })
     return id
   }
@@ -31,6 +32,11 @@ class FakeDrive {
       const contains = /name contains '([^']+)'/.exec(q)?.[1]
       const files = [...this.files.entries()].filter(([, f]) => (eq ? f.name === eq : contains ? f.name.includes(contains) : true))
       return json({ files: files.map(([id, f]) => ({ id, name: f.name, modifiedTime: f.modifiedTime })) })
+    }
+    const perm = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(url.pathname)
+    if (perm && req.method() === 'POST') {
+      this.permissions.push({ fileId: perm[1], email: JSON.parse(req.postData() ?? '{}').emailAddress })
+      return json({ id: 'p1' })
     }
     const m = /^\/(upload\/)?drive\/v3\/files\/?([^/]*)$/.exec(url.pathname)
     if (m && req.method() === 'GET' && url.searchParams.get('alt') === 'media') {
@@ -75,7 +81,10 @@ function splitMultipart(body: Buffer, boundary: string): Buffer[] {
 async function signedIn(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem('mykeep.clientId', 'test-client.apps.googleusercontent.com')
-    sessionStorage.setItem('mykeep.token', JSON.stringify({ value: 'fake-token', expiresAt: Date.now() + 3_600_000 }))
+    sessionStorage.setItem('mykeep.token', JSON.stringify({
+      value: 'fake-token', expiresAt: Date.now() + 3_600_000,
+      scopes: ['https://www.googleapis.com/auth/drive.appdata', 'https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/drive'],
+    }))
   })
 }
 
@@ -133,5 +142,91 @@ test('two-way sync with the Android bundle, including images', async ({ page }) 
   await expect.poll(() => {
     const b = JSON.parse(drive.byName('mykeep_vault.json')!.data.toString())
     return [b.notes.some((x: { id: string }) => x.id === 'from-phone'), b.deletedNotes.some((x: { id: string }) => x.id === 'from-phone')].join()
+  }, { timeout: 15_000 }).toBe('false,true')
+})
+
+test('live shared lists: share, sync both ways, join, stop, and the links travel to the phone', async ({ page }) => {
+  const drive = new FakeDrive()
+  // A list someone else shared, and a list the phone already shares (learned through the bundle).
+  const doc = (title: string, items: { id: string; text: string; isChecked: boolean }[]) =>
+    Buffer.from(JSON.stringify({ format: 'mykeep-shared-list', version: 1, title, updatedAt: 1, items: items.map((i) => ({ ...i, indentLevel: 0 })) }))
+  const friendsFile = drive.add('Party (MyKeep list).json', doc('Party', [{ id: 'p1', text: 'Balloons', isChecked: false }]))
+  const phoneFile = drive.add('Chores (MyKeep list).json', doc('Chores', [{ id: 'c1', text: 'Dishes', isChecked: false }]))
+  drive.add('mykeep_vault.json', Buffer.from(JSON.stringify({
+    schemaVersion: 2, exportedAt: 1, tags: [],
+    notes: [{ id: 'chores', title: 'Chores', body: '', noteType: 'CHECKLIST', colorKey: 'DEFAULT', isPinned: false, isArchived: false,
+      isTrashed: false, isLocked: false, createdAt: 1000, updatedAt: 2000, tagIds: [],
+      checklist: [{ id: 'c1', text: 'Dishes', isChecked: false, sortOrder: 0, indentLevel: 0 }] }],
+    deletedNotes: [],
+    sharedLists: [{ noteId: 'chores', fileId: phoneFile, isOwner: true, sharedWith: 'kid@example.com' }],
+  })))
+  await drive.install(page)
+  await signedIn(page)
+  await fresh(page)
+  await expect(card(page, 'Chores')).toBeVisible()
+  await page.goto('./#/shared')
+  await expect(page.getByTestId('shared-list')).toHaveCount(1)
+  await expect(page.getByTestId('shared-list')).toContainText('kid@example.com')
+
+  // Someone ticks Dishes in Drive: the web picks it up.
+  drive.files.get(phoneFile)!.data = doc('Chores', [{ id: 'c1', text: 'Dishes', isChecked: true }, { id: 'c2', text: 'Laundry', isChecked: false }])
+  await page.getByRole('button', { name: 'Sync all shared lists' }).click()
+  await page.goto('./#/notes')
+  await expect(card(page, 'Chores')).toContainText('Laundry')
+
+  // Share a new checklist from the web.
+  await page.getByTestId('new-checklist').click()
+  await page.getByTestId('editor-title').fill('Groceries')
+  await page.locator('.cl-item textarea').first().click()
+  await page.keyboard.type('Milk')
+  await page.getByTestId('editor-more').click()
+  await page.getByTestId('menu-share-live').click()
+  await page.getByTestId('share-live-emails').fill('friend@example.com')
+  await page.getByTestId('share-live-confirm').click()
+  await expect(page.locator('.toast', { hasText: 'Shared live with friend@example.com' })).toBeVisible()
+  const groceries = [...drive.files.entries()].find(([, f]) => f.name === 'Groceries (MyKeep list).json')!
+  expect(JSON.parse(groceries[1].data.toString()).items.map((i: { text: string }) => i.text)).toEqual(['Milk'])
+  expect(drive.permissions).toEqual([{ fileId: groceries[0], email: 'friend@example.com' }])
+  await page.keyboard.press('Escape')
+  await page.getByTestId('editor-back').click()
+
+  // The bundle tells the phone which notes are linked to which files.
+  await page.getByTestId('sync-button').click()
+  await expect.poll(() => {
+    const b = JSON.parse(drive.byName('mykeep_vault.json')!.data.toString())
+    return (b.sharedLists ?? []).map((l: { fileId: string }) => l.fileId).sort().join()
+  }, { timeout: 15_000 }).toBe([phoneFile, groceries[0]].sort().join())
+
+  // Join the friend's list.
+  await page.goto('./#/shared')
+  await page.getByTestId('join-shared-list-input').fill(`https://drive.google.com/file/d/${friendsFile}/view?usp=sharing`)
+  await page.getByTestId('join-shared-list-button').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await expect(page.getByTestId('read-title')).toHaveText('Party')
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('shared-list')).toHaveCount(3)
+
+  // An edit here goes to the shared file soon after the note is closed.
+  await page.goto('./#/notes')
+  await card(page, 'Chores').click()
+  await page.getByTestId('mode-edit').click()
+  await page.locator('.cl-item textarea').last().click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Vacuum')
+  await page.getByTestId('editor-back').click()
+  await expect.poll(() => JSON.parse(drive.files.get(phoneFile)!.data.toString()).items.map((i: { text: string }) => i.text).sort().join(), { timeout: 15_000 })
+    .toBe('Dishes,Laundry,Vacuum')
+
+  // Stopping on the web stops it on the phone too.
+  await card(page, 'Chores').click()
+  await page.getByTestId('editor-more').click()
+  await page.getByTestId('menu-share-live').click()
+  await page.getByTestId('share-live-stop').click()
+  await page.getByTestId('editor-back').click()
+  await page.getByTestId('sync-button').click()
+  await expect.poll(() => {
+    const b = JSON.parse(drive.byName('mykeep_vault.json')!.data.toString())
+    return [(b.sharedLists ?? []).some((l: { fileId: string }) => l.fileId === phoneFile), (b.stoppedSharedLists ?? []).some((t: { id: string }) => t.id === phoneFile)].join()
   }, { timeout: 15_000 }).toBe('false,true')
 })

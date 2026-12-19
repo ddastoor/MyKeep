@@ -65,7 +65,12 @@ export interface DriveSyncBundle {
   vault?: VaultKeyMaterial | null
   // v2
   deletedNotes?: Tombstone[] | null
+  /** Which notes are live shared lists (missing in older apps: keep local links). */
+  sharedLists?: DriveSharedListDto[] | null
+  /** Shared-list files a device stopped syncing (id = Drive file id). */
+  stoppedSharedLists?: Tombstone[] | null
 }
+export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
 const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW']
 
@@ -152,8 +157,9 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
   }
 }
 
-export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[]): DriveSyncBundle {
+export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[], extra: Pick<DriveSyncBundle, 'sharedLists' | 'stoppedSharedLists'> = {}): DriveSyncBundle {
   return {
+    ...extra,
     schemaVersion: SCHEMA_VERSION,
     exportedAt: Date.now(),
     tags: tags.map((t) => ({ id: t.id, name: t.name, ...(t.parentId ? { parentId: t.parentId } : {}), colorHex: t.colorHex, createdAt: t.createdAt })),

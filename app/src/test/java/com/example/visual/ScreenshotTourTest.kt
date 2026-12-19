@@ -227,7 +227,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     }
 
     private val railLabels = mapOf(
-        "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import",
+        "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import Keep",
         "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
         "drawer_gemini" to "Gemini",
     )

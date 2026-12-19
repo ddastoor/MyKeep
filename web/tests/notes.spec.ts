@@ -230,7 +230,10 @@ test('Google Keep Takeout import with labels and an image', async ({ page }) => 
     'Takeout/Keep/b.json': strToU8(JSON.stringify({ title: 'List', listContent: [{ text: 'eggs', isChecked: false }], createdTimestampUsec: 1700000001000000 })),
     'Takeout/Keep/img1.png': new Uint8Array(pngBuffer()),
   })
-  await page.goto('./#/import')
+  // A new user finds the import from the empty notes screen.
+  await page.getByTestId('empty-import-keep').click()
+  await expect(page.getByRole('heading', { name: 'Import from Google Keep' })).toBeVisible()
+  await expect(page.getByTestId('takeout-panel')).toContainText('Tick only Keep')
   await page.getByTestId('takeout-input').setInputFiles({ name: 'takeout.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
   await expect(page.getByTestId('import-result')).toContainText('Imported 2 notes')
   await page.getByTestId('takeout-input').setInputFiles({ name: 'takeout.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
@@ -496,4 +499,36 @@ test('send a note via Gmail, to Google Docs, or download it as HTML', async ({ p
   const download = page.waitForEvent('download')
   await page.getByTestId('menu-download-html').click()
   expect((await download).suggestedFilename()).toBe('Trip plan.html')
+})
+
+test('import a Takeout archive straight from Google Drive', async ({ page }) => {
+  const zip = Buffer.from(zipSync({
+    'Takeout/Keep/a.json': strToU8(JSON.stringify({ title: 'From Drive Takeout', textContent: 'hi', createdTimestampUsec: 1700000000000000 })),
+  }))
+  let listQuery = ''
+  await page.route('https://www.googleapis.com/**', (route) => {
+    const url = new URL(route.request().url())
+    const json = (o: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(o) })
+    if (url.pathname.endsWith('/userinfo')) return json({ email: 'tester@example.com' })
+    if (url.pathname === '/drive/v3/files/takeout1' && url.searchParams.get('alt') === 'media') return route.fulfill({ body: zip, headers: { 'content-length': String(zip.length) } })
+    if (url.pathname === '/drive/v3/files' && (url.searchParams.get('q') ?? '').includes('application/zip')) {
+      listQuery = url.searchParams.get('q') ?? ''
+      return json({ files: [{ id: 'takeout1', name: 'takeout-20261219T000000Z-001.zip', size: String(zip.length), modifiedTime: '2026-12-19T10:00:00Z' }] })
+    }
+    if (route.request().method() === 'GET') return json({ files: [] })
+    return json({ id: 'bundle1' })
+  })
+  await page.evaluate(() => sessionStorage.setItem('mykeep.token', JSON.stringify({
+    value: 'fake-token', expiresAt: Date.now() + 3_600_000,
+    scopes: ['https://www.googleapis.com/auth/drive.appdata', 'https://www.googleapis.com/auth/drive.readonly'],
+  })))
+  await page.goto('./#/import')
+  await page.reload()
+  await page.getByTestId('takeout-drive').click()
+  await expect(page.getByTestId('drive-takeout-file')).toContainText('takeout-20261219T000000Z-001.zip')
+  expect(listQuery).toContain('trashed = false')
+  await page.getByTestId('drive-takeout-file').click()
+  await expect(page.getByTestId('import-result')).toContainText('Imported 1 notes')
+  await page.goto('./#/notes')
+  await expect(card(page, 'From Drive Takeout')).toBeVisible()
 })

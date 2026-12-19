@@ -2,6 +2,7 @@
 // through the same files in the Google Drive appDataFolder.
 import * as db from '../db'
 import * as store from '../store'
+import * as sharedLists from './sharedLists'
 import { BUNDLE_FILE, MEDIA_PREFIX, buildBundle, mergeBundle, type DriveSyncBundle } from './bundle'
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email'].join(' ')
@@ -222,6 +223,7 @@ async function doSync() {
         downloaded = m.upserted.length + m.deleted.length
         await store.applyRemote(m.upserted, m.deleted, m.newTags, m.tombstones)
         if (m.vault && !s.vaultMaterial) await store.setVaultMaterial(m.vault)
+        sharedLists.mergeFromBundle(remote)
       }
     }
 
@@ -252,7 +254,7 @@ async function doSync() {
 
     // 3. Push the merged result.
     const after = store.getState()
-    const bundle = buildBundle(after.stored, after.tags, after.vaultMaterial, after.tombstones)
+    const bundle = buildBundle(after.stored, after.tags, after.vaultMaterial, after.tombstones, sharedLists.bundleFields())
     const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' })
     if (existing) await updateFile(existing.id, blob)
     else await createFile(BUNDLE_FILE, blob)
@@ -261,17 +263,25 @@ async function doSync() {
     await store.setAccount({ email: after.account.email, lastSyncedAt: at })
     store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
     lastSyncedRevision = after.revision
+    void sharedLists.syncAll(false, openNoteId())
   } catch (e) {
     store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
   }
 }
+
+/** The note open in the editor: its shared list waits until it's closed, like Android's EDIT mode. */
+const openNoteId = () => new URLSearchParams(location.hash.split('?')[1] ?? '').get('note')
 
 let lastSyncedRevision = -1
 let timer: number | undefined
 
 /** Syncs a few seconds after each change, every 2 minutes, and when the tab comes back. */
 export function startAutoSync() {
+  let listTimer: number | undefined
   store.subscribe(() => {
+    // Push edits to live shared lists soon after they're made (not while the note is open).
+    clearTimeout(listTimer)
+    listTimer = window.setTimeout(() => void sharedLists.syncAll(true, openNoteId()), 1500)
     const s = store.getState()
     if (!hasValidToken() || s.revision === lastSyncedRevision || s.sync.kind === 'syncing') return
     clearTimeout(timer)

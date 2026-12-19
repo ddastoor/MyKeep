@@ -318,6 +318,32 @@ class SharedChecklistSync(
         }
     }
 
+    /**
+     * Links [noteId] to a shared-list file another of this person's devices already syncs (learned
+     * through Drive sync). The note's current list is the merge base, since it came from that device.
+     */
+    suspend fun adoptLink(noteId: String, fileId: String, isOwner: Boolean, sharedWith: String) = mutex.withLock {
+        val details = dao.getNoteByIdOnce(noteId) ?: return@withLock
+        if (details.note.isPrivate) return@withLock
+        val existing = dao.getSharedChecklist(noteId)
+        if (existing != null && existing.driveFileId == fileId) {
+            dao.upsertSharedChecklist(existing.copy(sharedWith = sharedWith))
+            return@withLock
+        }
+        if (existing != null || dao.findSharedChecklistByFileId(fileId) != null) return@withLock
+        dao.upsertSharedChecklist(
+            SharedChecklistEntity(
+                noteId = noteId,
+                driveFileId = fileId,
+                isOwner = isOwner,
+                baseSnapshotJson = itemsAdapter.toJson(localItems(details)),
+                baseTitle = details.note.title,
+                lastSyncedAt = 0L,
+                sharedWith = sharedWith,
+            )
+        )
+    }
+
     /** Stops syncing on this phone. The note and the Drive file are both kept. */
     suspend fun stopSharing(noteId: String) = dao.deleteSharedChecklist(noteId)
 

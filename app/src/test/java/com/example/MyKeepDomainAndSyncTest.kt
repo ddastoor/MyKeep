@@ -456,6 +456,34 @@ class MyKeepDomainAndSyncTest {
     }
 
     @Test
+    fun `shared-list links travel with Drive sync and a stop on one device stops the others`() = runTest {
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, FakeGoogleDriveApi())
+        val id = repository.createNote(title = "Groceries", body = "", noteType = com.example.data.local.NoteType.CHECKLIST)
+        // The web app shared this list.
+        syncManager.mergeRemoteBundleJson(
+            """{"schemaVersion":2,"tags":[],"notes":[],
+            "sharedLists":[{"noteId":"$id","fileId":"file_abc_123456","isOwner":true,"sharedWith":"a@example.com"}]}"""
+        )
+        val sharing = repository.createSharedChecklistSync()
+        val link = sharing.getShared(id)!!
+        assertEquals("file_abc_123456", link.driveFileId)
+        assertTrue(link.isOwner)
+        assertEquals("a@example.com", link.sharedWith)
+        assertTrue(syncManager.exportLocalBundleJson().contains("\"fileId\":\"file_abc_123456\""))
+        // An older app's bundle says nothing about shared lists: the link stays.
+        syncManager.mergeRemoteBundleJson("""{"schemaVersion":2,"tags":[],"notes":[]}""")
+        assertEquals("file_abc_123456", sharing.getShared(id)?.driveFileId)
+        // The web app stopped syncing it.
+        syncManager.mergeRemoteBundleJson(
+            """{"schemaVersion":2,"tags":[],"notes":[],"sharedLists":[],
+            "stoppedSharedLists":[{"id":"file_abc_123456","deletedAt":${System.currentTimeMillis()}}]}"""
+        )
+        assertEquals(null, sharing.getShared(id))
+        assertTrue(prefsRepo.stoppedSharedLists().containsKey("file_abc_123456"))
+        assertTrue(repository.getNoteOnce(id) != null)
+    }
+
+    @Test
     fun `hierarchical tags roll up note counts and safely promote children when parent is deleted`() = runTest {
         val leaf = repository.ensureTagPath("Work/Projects/Q4")!!
         val allTags = repository.getAllTagsOnce()

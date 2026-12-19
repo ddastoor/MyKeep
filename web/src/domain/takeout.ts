@@ -34,7 +34,7 @@ function mimeFor(name: string, given?: string): string {
   return ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', m4a: 'audio/mp4', '3gp': 'audio/3gpp', mp3: 'audio/mpeg', ogg: 'audio/ogg', webm: 'audio/webm' } as Record<string, string>)[ext ?? ''] ?? 'application/octet-stream'
 }
 
-export async function importTakeoutFile(file: File, onProgress?: (msg: string) => void): Promise<ImportSummary> {
+export async function importTakeoutFile(file: File, onProgress?: (msg: string, done?: number, total?: number) => void): Promise<ImportSummary> {
   const json = new Map<string, string>()
   const binary = new Map<string, Uint8Array>()
   const errors: string[] = []
@@ -65,7 +65,7 @@ export async function importTakeoutFile(file: File, onProgress?: (msg: string) =
   let i = 0
   for (const [name, text] of json) {
     i++
-    if (i % 25 === 0) onProgress?.(`Importing ${i} of ${json.size}…`)
+    if (i % 5 === 0) onProgress?.(`Importing note ${i} of ${json.size}…`, i, json.size)
     let p: KeepNoteJson
     try { p = JSON.parse(text) } catch (e) { errors.push(`Skipped ${name}: ${e instanceof Error ? e.message : e}`); continue }
     if (typeof p !== 'object' || p == null) continue

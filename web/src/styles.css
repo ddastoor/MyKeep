@@ -505,3 +505,12 @@ kbd {
 .scan-page img { height: 96px; width: auto; border-radius: 6px; border: 1px solid var(--outline); display: block; }
 .scan-page figcaption { position: absolute; left: 4px; bottom: 4px; background: var(--surface, #fff); border-radius: 8px; padding: 0 6px; font-size: 12px; }
 .scan-page .icon-btn { position: absolute; top: 2px; right: 2px; background: var(--surface, #fff); }
+
+.import-progress { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.import-progress progress { width: 100%; height: 8px; accent-color: var(--primary); }
+.empty .btn { margin-top: 12px; display: inline-flex; }
+
+.drive-files { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+.drive-file { display: flex; gap: 12px; align-items: center; text-align: left; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 12px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.drive-file:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.drive-file > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }

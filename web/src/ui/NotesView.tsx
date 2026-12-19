@@ -222,6 +222,9 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
           <img src={`${import.meta.env.BASE_URL}empty-notes.jpg`} alt="" />
           <h2>{filtersOn ? 'No matching notes' : mode === 'trash' ? 'Trash is empty' : mode === 'archive' ? 'No archived notes' : mode === 'reminders' ? 'No reminders yet' : mode === 'vault' ? 'The vault is empty' : 'Notes you add appear here'}</h2>
           <p>{filtersOn ? 'Try other words, or clear the filters.' : mode === 'notes' ? 'Take a note, a checklist, a sketch or a voice note.' : ''}</p>
+          {mode === 'notes' && !filtersOn && s.stored.length === 0 && (
+            <a className="btn" href="#/import" data-testid="empty-import-keep"><Icon name="upload" size={18} /><span>Import from Google Keep</span></a>
+          )}
         </div>
       ) : (
         <>
