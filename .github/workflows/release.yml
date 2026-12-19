@@ -1,0 +1,126 @@
+name: Build and release APK
+
+# Pull requests: build the APK and run unit/UI tests.
+# Pushes to main (or a manual run): also publish a GitHub Release tagged v<versionName> with the
+# APK attached, unless that tag already exists. To ship a new release, bump `mykeep.versionName`
+# in gradle.properties.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_RELEASE_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Read app version
+        id: version
+        run: |
+          ./gradlew -q :app:printVersion | grep '=' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already released
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release $TAG already exists. Bump mykeep.versionName in gradle.properties to publish a new one."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit and UI tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Prepare signing key
+        run: |
+          if [ "$HAS_RELEASE_KEY" = "true" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            # No release key configured (e.g. PRs from forks): build a debug-signed APK to check the
+            # build. Releases are only published when the release key is available.
+            keytool -genkeypair -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Build APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APK_NAME: ${{ steps.version.outputs.APK_NAME }}
+        run: |
+          if [ "$HAS_RELEASE_KEY" = "true" ]; then
+            ./gradlew :app:assembleRelease
+            src=app/build/outputs/apk/release/app-release.apk
+          else
+            ./gradlew :app:assembleDebug
+            src=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          mkdir -p dist
+          cp "$src" "dist/$APK_NAME"
+
+      - name: Verify APK version matches the tag
+        env:
+          APK_NAME: ${{ steps.version.outputs.APK_NAME }}
+          VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+          VERSION_CODE: ${{ steps.version.outputs.VERSION_CODE }}
+        run: |
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          badging=$("$aapt2" dump badging "dist/$APK_NAME" | head -1)
+          echo "$badging"
+          echo "$badging" | grep -q "versionCode='$VERSION_CODE'"
+          echo "$badging" | grep -q "versionName='$VERSION_NAME'"
+
+      - name: Explain skipped release
+        if: github.event_name != 'pull_request' && env.HAS_RELEASE_KEY != 'true'
+        run: echo "::warning::No release signing key in repo secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD), so no GitHub Release was published. Add them and re-run this workflow."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.APK_NAME }}
+          path: dist/${{ steps.version.outputs.APK_NAME }}
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists == 'false' && env.HAS_RELEASE_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+          APK_NAME: ${{ steps.version.outputs.APK_NAME }}
+          VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+          VERSION_CODE: ${{ steps.version.outputs.VERSION_CODE }}
+        run: |
+          notes="MyKeep $VERSION_NAME (versionCode $VERSION_CODE), signed with the MyKeep release key."
+          gh release create "$TAG" "dist/$APK_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "MyKeep $TAG" \
+            --notes "$notes" \
+            --generate-notes

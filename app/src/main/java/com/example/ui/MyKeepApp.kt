@@ -72,6 +72,7 @@ import androidx.navigation.navArgument
 import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.repository.NotesRepository
+import com.example.ui.components.AppVersionLink
 import com.example.ui.screens.DrawingCanvasScreen
 import com.example.ui.screens.DriveAndCrossAppSyncScreen
 import com.example.ui.screens.HierarchicalTagsScreen
@@ -544,7 +545,13 @@ private fun MyKeepDrawerSheet(
                     }
                 }
                 Column {
-                    Text("MyKeep", style = MaterialTheme.typography.headlineSmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("MyKeep", style = MaterialTheme.typography.headlineSmall)
+                        AppVersionLink()
+                    }
                     Text(
                         "${homeState.totalActiveNotes} active note(s)",
                         style = MaterialTheme.typography.labelSmall,
