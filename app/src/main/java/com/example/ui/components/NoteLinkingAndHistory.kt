@@ -91,8 +91,22 @@ fun LinkingBodyField(
     placeholder: @Composable (() -> Unit)? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    /** Templates offered by the "/template" slash command, as name to text. */
+    slashTemplates: List<Pair<String, String>> = emptyList(),
 ) {
     var field by rememberSyncedFieldValue(value)
+    // Slash commands: "/" at the start of a line or after a space opens the insert menu.
+    val slashQuery = remember(field) {
+        if (field.selection.collapsed) com.example.domain.CaptureTools.slashQuery(field.text, field.selection.end) else null
+    }
+    var templateInsertAt by remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+    fun runSlash(cmd: com.example.domain.CaptureTools.SlashCommand) {
+        val q = slashQuery ?: return
+        val r = com.example.domain.CaptureTools.applySlash(cmd.id, field.text, q.start, field.selection.end)
+        field = TextFieldValue(r.text, TextRange(r.cursor))
+        onValueChange(r.text)
+        if (r.needsTemplate) templateInsertAt = r.cursor
+    }
     val linkQuery = remember(field) {
         if (field.selection.collapsed) NoteLinks.activeLinkQuery(field.text, field.selection.end) else null
     }
@@ -131,7 +145,22 @@ fun LinkingBodyField(
                 suggestions = suggestions,
                 onPick = ::complete,
             )
+        } else if (slashQuery != null) {
+            SlashCommandPanel(query = slashQuery.query, onPick = ::runSlash)
         }
+    }
+    templateInsertAt?.let { at ->
+        SlashTemplateDialog(
+            templates = slashTemplates,
+            onPick = { block ->
+                val pos = at.coerceIn(0, field.text.length)
+                val text = field.text.substring(0, pos) + block + field.text.substring(pos)
+                field = TextFieldValue(text, TextRange(pos + block.length))
+                onValueChange(text)
+                templateInsertAt = null
+            },
+            onDismiss = { templateInsertAt = null },
+        )
     }
 }
 

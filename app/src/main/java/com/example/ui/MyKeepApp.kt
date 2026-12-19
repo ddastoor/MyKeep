@@ -131,6 +131,7 @@ object Routes {
     const val TIMELINE = "timeline"
     const val SHARED_LISTS = "shared_lists"
     const val GEMINI = "gemini"
+    const val CAPTURE = "capture"
     const val ORGANISE = "organise?tab={tab}"
 
     fun organise(tab: String? = null): String = if (tab == null) "organise" else "organise?tab=$tab"
@@ -213,6 +214,16 @@ fun MyKeepApp(
         viewModel.noteToOpen.collect { id ->
             navController.navigate(Routes.noteDetail(id, startInEditMode = false)) {
                 popUpTo(Routes.HOME)
+            }
+        }
+    }
+
+    // A WhatsApp chat export shared to MyKeep: open Capture & expiry to import it.
+    LaunchedEffect(Unit) {
+        com.example.ui.screens.CaptureInbox.chat.collect { chat ->
+            if (chat != null && navController.currentDestination?.route != Routes.CAPTURE) {
+                navController.currentBackStackEntryFlow.first()
+                navController.navigate(Routes.CAPTURE)
             }
         }
     }
@@ -600,6 +611,16 @@ fun MyKeepApp(
                                 onBack = { navController.popBackStack() },
                                 onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                                 onLaunch = { intent -> runCatching { context.startActivity(intent) } },
+                            )
+                        }
+                        composable(Routes.CAPTURE) {
+                            val incoming by com.example.ui.screens.CaptureInbox.chat.collectAsStateWithLifecycle()
+                            com.example.ui.screens.CaptureHubScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                incomingChat = incoming,
+                                onIncomingChatHandled = { com.example.ui.screens.CaptureInbox.chat.value = null },
                             )
                         }
                         composable(Routes.SHARED_LISTS) {
@@ -1124,6 +1145,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.organise()) },
                 modifier = Modifier.testTag("drawer_organise"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Capture & expiry") },
+                icon = { Icon(Icons.Default.Event, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.CAPTURE) },
+                modifier = Modifier.testTag("drawer_capture"),
             )
             NavigationDrawerItem(
                 label = { Text("Shared lists") },

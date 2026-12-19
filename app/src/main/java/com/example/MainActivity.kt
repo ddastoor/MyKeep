@@ -1,6 +1,13 @@
 package com.example
 
 import android.content.Intent
+import com.example.domain.CaptureTools
+import com.example.ui.capturePlace
+import com.example.ui.looksLikeWhatsAppExport
+import com.example.ui.readWhatsAppExport
+import com.example.ui.startExpiryWatcher
+import com.example.ui.screens.CaptureInbox
+import com.example.ui.screens.PendingChat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -83,6 +90,8 @@ class MainActivity : FragmentActivity() {
         // On recreation (rotation, process restore) the launch intent was already handled.
         if (savedInstanceState == null) handleIncomingIntent(intent)
         startConnectedApps(repository)
+        // Notes with an "Expires:" date get a reminder 30 days before.
+        viewModel.startExpiryWatcher(applicationContext)
 
         // Signed in before: quietly refresh the Google session and sync.
         if (savedInstanceState == null) viewModel.restoreGoogleSession()
@@ -222,6 +231,24 @@ class MainActivity : FragmentActivity() {
                 val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val imageUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
+                // A WhatsApp "Export chat" file: offer to import it as a list or a note.
+                if (looksLikeWhatsAppExport(this, imageUri, intent.type)) {
+                    intent.action = Intent.ACTION_MAIN
+                    lifecycleScope.launch {
+                        val read = readWhatsAppExport(this@MainActivity, imageUri!!)
+                        val messages = read?.second?.let(CaptureTools::parseWhatsAppChat).orEmpty()
+                        if (read == null || messages.isEmpty()) viewModel.emitMessage("That file doesn't look like a WhatsApp chat export")
+                        else CaptureInbox.chat.value = PendingChat(read.first, messages)
+                    }
+                    return
+                }
+                // A place shared from Google Maps: name, address and a Directions button.
+                val place = if (imageUri == null) CaptureTools.parseMapsShare(text, subject) else null
+                if (place != null) {
+                    intent.action = Intent.ACTION_MAIN
+                    lifecycleScope.launch { deepLinkNoteId = viewModel.capturePlace(place) }
+                    return
+                }
                 if (imageUri == null && GeminiReplyParser.looksLikeReply(text)) {
                     // A reply from the Gemini bridge: review its changes instead of saving it as a note.
                     intent.action = Intent.ACTION_MAIN
