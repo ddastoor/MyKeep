@@ -26,7 +26,7 @@ phone uses the camera, the web uses the computer's webcam.
 | When done: keep, archive or self-destruct, Mark done, countdown with Keep | built |
 | Smart merge suggestions and "merge into a new note" | built |
 | Exact-duplicate guard (SHA-256 of note content) | built |
-| Ask Gemini (copy the prompt, paste the reply back) | to do |
+| Ask Gemini (copy the prompt, paste the reply back; review, apply, undo) | built |
 | Meeting notes from Calendar | to do (needs Calendar access for the web client) |
 | Live shared lists | to do (needs Drive file sharing from the browser) |
 | Lock-screen pin, home-screen widgets, Wear, "Hey Google" | not possible in a browser |

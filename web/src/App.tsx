@@ -8,6 +8,7 @@ import { VaultScreen } from './ui/VaultScreens'
 import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
 import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
+import { GeminiScreen } from './ui/GeminiScreen'
 import { DrawingDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
@@ -25,6 +26,7 @@ const NAV = [
   { id: 'vault', label: 'Vault', icon: 'lock' },
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
+  { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ] as const
 
@@ -169,6 +171,7 @@ export function App() {
           {view === 'templates' && <TemplatesScreen dark={dark} />}
           {view === 'timeline' && <TimelineScreen dark={dark} />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
+          {view === 'gemini' && <GeminiScreen />}
           {view === 'import' && <ImportScreen />}
           {view === 'sync' && <SyncScreen />}
           {view === 'settings' && <SettingsScreen />}

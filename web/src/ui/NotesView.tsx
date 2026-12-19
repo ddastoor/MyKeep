@@ -4,6 +4,7 @@ import { NOTE_COLORS, hasLocation, isPrivate, noteColor, type Note } from '../mo
 import { noteSearchText } from '../domain/notes'
 import { NoteCard } from './NoteCard'
 import { Icon } from './Icon'
+import { askGeminiAbout } from './GeminiScreen'
 import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, TagPicker } from './pickers'
 import { MergeNotesDialog } from './screens'
@@ -95,6 +96,7 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
               <button type="button" className="icon-btn" aria-label="More bulk actions" onClick={(e) => menu.open(e.currentTarget, [
                 { label: 'Select all', icon: 'checkbox', onClick: () => setSelected(new Set(visible.map((n) => n.id))) },
                 { label: 'Make a copy', icon: 'copy', onClick: async () => { for (const id of ids) await store.duplicateNote(id); clear() } },
+                { label: 'Ask Gemini', icon: 'sparkle', testId: 'bulk-gemini', onClick: () => { askGeminiAbout(ids); clear() } },
                 ...(ids.length > 1 ? [{ label: 'Merge into one note', icon: 'merge', testId: 'bulk-merge', onClick: () => setDialog('merge') }] : []),
               ])}><Icon name="more" /></button>
             </>
