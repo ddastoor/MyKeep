@@ -5,6 +5,7 @@ import { sha256Hex } from '../vault'
 import * as store from '../store'
 import * as db from '../db'
 import { buildBundle, mergeBundle, type DriveSyncBundle } from '../sync/bundle'
+import { videoExtension } from './video'
 
 interface KeepNoteJson {
   title?: string
@@ -31,7 +32,7 @@ async function fingerprint(p: KeepNoteJson): Promise<string> {
 function mimeFor(name: string, given?: string): string {
   if (given) return given
   const ext = name.split('.').pop()?.toLowerCase()
-  return ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', m4a: 'audio/mp4', '3gp': 'audio/3gpp', mp3: 'audio/mpeg', ogg: 'audio/ogg', webm: 'audio/webm' } as Record<string, string>)[ext ?? ''] ?? 'application/octet-stream'
+  return ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', m4a: 'audio/mp4', '3gp': 'audio/3gpp', mp3: 'audio/mpeg', ogg: 'audio/ogg', webm: 'audio/webm', mp4: 'video/mp4', mov: 'video/quicktime' } as Record<string, string>)[ext ?? ''] ?? 'application/octet-stream'
 }
 
 export async function importTakeoutFile(file: File, onProgress?: (msg: string, done?: number, total?: number) => void): Promise<ImportSummary> {
@@ -95,7 +96,7 @@ export async function importTakeoutFile(file: File, onProgress?: (msg: string, d
       const id = uuid()
       await db.putBlob(id, new Blob([data as BlobPart], { type: mime }))
       const isAudio = mime.startsWith('audio/') || fname.endsWith('.3gp') || fname.endsWith('.m4a')
-      atts.push({ id, type: isAudio ? 'VOICE' : 'IMAGE', caption: fname, mimeType: mime, durationMs: 0, createdAt: updatedMs, transcript: '' })
+      atts.push({ id, type: isAudio ? 'VOICE' : mime.startsWith('video/') ? 'VIDEO' : 'IMAGE', caption: fname, mimeType: mime, durationMs: 0, createdAt: updatedMs, transcript: '' })
       attachments++
     }
     const saved = await store.saveNote({
@@ -163,7 +164,7 @@ export function noteToMarkdown(n: Note, tags: Tag[], attachmentNames: Map<string
       else {
         const f = attachmentNames.get(a.id)
         if (!f) continue
-        lines.push(a.type === 'VOICE' ? `- [${a.caption || 'Voice note'}](attachments/${f})` : `![${a.caption}](attachments/${f})`)
+        lines.push(a.type === 'VOICE' || a.type === 'VIDEO' ? `- [${a.caption || (a.type === 'VIDEO' ? 'Video' : 'Voice note')}](attachments/${f})` : `![${a.caption}](attachments/${f})`)
         if (a.transcript) lines.push(`  > ${a.transcript}`)
       }
     }
@@ -185,7 +186,7 @@ export async function exportMarkdownZip() {
       if (a.type === 'LINK_PREVIEW') continue
       const b = await db.getBlob(a.id)
       if (!b) continue
-      const ext = (b.type.split('/')[1] ?? 'bin').replace('jpeg', 'jpg').replace('mp4', 'm4a').split(';')[0]
+      const ext = b.type.startsWith('video/') ? videoExtension(b.type) : (b.type.split('/')[1] ?? 'bin').replace('jpeg', 'jpg').replace('mp4', 'm4a').split(';')[0]
       const f = `${a.id.slice(0, 8)}.${ext}`
       names.set(a.id, f)
       files[`attachments/${f}`] = new Uint8Array(await b.arrayBuffer())

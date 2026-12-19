@@ -184,6 +184,10 @@ dependencies {
   implementation(libs.retrofit)
   // Background two-way sync with Google Tasks.
   implementation(libs.androidx.work.runtime.ktx)
+  // Shrinks camera videos to 720p before they are kept and synced.
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.effect)
+  implementation(libs.androidx.media3.common)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

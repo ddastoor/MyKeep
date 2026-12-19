@@ -83,7 +83,7 @@ export interface DriveSyncBundle {
 }
 export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
-const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW', 'DOCUMENT']
+const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW', 'DOCUMENT', 'VIDEO']
 
 export function attachmentFromDto(d: DriveAttachmentDto): Attachment {
   return {

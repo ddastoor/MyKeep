@@ -22,6 +22,8 @@ object AttachmentType {
     const val LINK_PREVIEW = "LINK_PREVIEW"
     /** A PDF or other document; its extracted text is kept in [AttachmentEntity.transcript] for search. */
     const val DOCUMENT = "DOCUMENT"
+    /** A short video from the camera (mp4 from the phone, mp4 or webm from the web), played inline. */
+    const val VIDEO = "VIDEO"
 }
 
 @Entity(tableName = "notes")

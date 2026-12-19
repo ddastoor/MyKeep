@@ -80,6 +80,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Palette
@@ -176,6 +179,10 @@ fun HomeScreen(
     onCreateVoiceNote: () -> Unit,
     onScanDocument: (() -> Unit)? = null,
     onCreatePhotoTextNote: (() -> Unit)? = null,
+    /** New note with camera: take a photo, record a short video, or pick images. */
+    onCameraPhotoNote: (() -> Unit)? = null,
+    onCameraVideoNote: (() -> Unit)? = null,
+    onImageNote: (() -> Unit)? = null,
     onOpenDriveSync: () -> Unit,
     onOpenTakeoutImport: () -> Unit,
     onClearSelection: () -> Unit,
@@ -536,7 +543,8 @@ fun HomeScreen(
                     ) {
                         // Room left for the prompt after the capture buttons (about 270dp), in
                         // font-scaled dp: full prompt, short prompt, or just a pencil icon.
-                        val promptRoom = (LocalConfiguration.current.screenWidthDp - 270) / LocalDensity.current.fontScale
+                        val hasCameraButton = onCameraPhotoNote != null || onCameraVideoNote != null || onImageNote != null
+                        val promptRoom = (LocalConfiguration.current.screenWidthDp - (if (hasCameraButton) 318 else 270)) / LocalDensity.current.fontScale
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -579,6 +587,34 @@ fun HomeScreen(
                             modifier = Modifier.testTag("quick_voice_button"),
                         ) {
                             Icon(Icons.Default.Mic, contentDescription = "New voice note")
+                        }
+                        if (hasCameraButton) {
+                            var showCameraMenu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { showCameraMenu = true },
+                                    modifier = Modifier.testTag("quick_camera_button"),
+                                ) {
+                                    Icon(Icons.Default.PhotoCamera, contentDescription = "New note with camera")
+                                }
+                                DropdownMenu(expanded = showCameraMenu, onDismissRequest = { showCameraMenu = false }) {
+                                    listOfNotNull(
+                                        onCameraPhotoNote?.let { Triple("Take a photo", Icons.Default.PhotoCamera, it) to "quick_camera_photo" },
+                                        onCameraVideoNote?.let { Triple("Record a video (up to 1 min)", Icons.Default.Videocam, it) to "quick_camera_video" },
+                                        onImageNote?.let { Triple("Choose images", Icons.Default.PhotoLibrary, it) to "quick_image_pick" },
+                                    ).forEach { (action, tag) ->
+                                        DropdownMenuItem(
+                                            text = { Text(action.first) },
+                                            leadingIcon = { Icon(action.second, contentDescription = null) },
+                                            onClick = {
+                                                showCameraMenu = false
+                                                action.third()
+                                            },
+                                            modifier = Modifier.testTag(tag),
+                                        )
+                                    }
+                                }
+                            }
                         }
                         // Scan and text-from-photo share one "more" button so the capture bar
                         // keeps room for "Take a note…" on small phones and with large text.
@@ -1222,6 +1258,12 @@ private fun EditorialNoteCard(
                             .clip(RoundedCornerShape(10.dp)),
                     )
                     Spacer(modifier = Modifier.height(10.dp))
+                } else {
+                    val video = details.attachments.firstOrNull { it.type == AttachmentType.VIDEO && File(it.localPath).isFile }
+                    if (video != null) {
+                        com.example.ui.components.VideoThumbnail(video, height = 116.dp, modifier = Modifier.clip(RoundedCornerShape(10.dp)))
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                 }
             }
 

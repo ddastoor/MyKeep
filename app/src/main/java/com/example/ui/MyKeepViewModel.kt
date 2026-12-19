@@ -935,6 +935,64 @@ class MyKeepViewModel(
         }
     }
 
+    /** A file in the attachments folder for the camera to record a new video into. */
+    fun newCameraVideoFile(): File {
+        val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }
+        return File(dir, "video_${UUID.randomUUID().toString().take(8)}.mp4")
+    }
+
+    /**
+     * Shrinks a video the camera recorded into [file] (720p, at most a minute) and attaches it to
+     * [noteId], or to a new note when [noteId] is null. Returns the note's id, or null when the
+     * camera saved nothing or the video is still too big to keep.
+     */
+    suspend fun attachCameraVideo(noteId: String?, file: File): String? {
+        if (!file.isFile || file.length() == 0L) {
+            file.delete()
+            return null
+        }
+        emitMessage("Preparing video…")
+        val kept = com.example.capture.compressVideo(appContext, file)
+        if (kept.length() > com.example.domain.VideoLimits.MAX_BYTES) {
+            kept.delete()
+            emitMessage("That video is too big to keep. Try a shorter one (up to a minute).")
+            return null
+        }
+        val info = com.example.capture.readVideoInfo(kept)
+        val id = noteId ?: createNewNote(title = "")
+        repository.addAttachment(
+            AttachmentEntity(
+                noteId = id,
+                type = AttachmentType.VIDEO,
+                localPath = kept.absolutePath,
+                caption = "Video",
+                mimeType = "video/mp4",
+                durationMs = info?.durationMs ?: 0L,
+            )
+        )
+        emitMessage("Video attached")
+        return id
+    }
+
+    /** A new note holding the photo the camera saved to [file]; null when it saved nothing. */
+    suspend fun newNoteFromCameraPhoto(file: File, saved: Boolean): String? {
+        if (!saved || !file.isFile || file.length() == 0L) {
+            file.delete()
+            return null
+        }
+        val id = createNewNote(title = "")
+        repository.addAttachment(
+            AttachmentEntity(
+                noteId = id,
+                type = AttachmentType.IMAGE,
+                localPath = file.absolutePath,
+                caption = "Photo",
+                mimeType = "image/jpeg",
+            )
+        )
+        return id
+    }
+
     // Quick capture: clipboard catcher, text from photos, settings
     private suspend fun currentCaptureOptions(): CaptureOptions {
         val prefs = preferencesRepository.preferencesFlow.first()

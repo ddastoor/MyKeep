@@ -1,6 +1,6 @@
 import * as whenDone from '../domain/whenDone'
 import { memo } from 'react'
-import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type Note, type Tag } from '../model'
+import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type Attachment, type Note, type Tag } from '../model'
 import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
 import { parseCover } from '../domain/insights'
 import { Markdown } from './Markdown'
@@ -14,6 +14,17 @@ import type { NoteSyncState } from '../domain/reliability'
 function Thumb({ id, alt }: { id: string; alt: string }) {
   const url = useObjectUrl(id)
   return url ? <img src={url} alt={alt} loading="lazy" /> : <div style={{ aspectRatio: '4 / 3', background: 'var(--surface-variant)' }} />
+}
+
+/** The first frame of a video, with a play mark. */
+function VideoThumb({ att }: { att: Attachment }) {
+  const url = useObjectUrl(att.id)
+  return (
+    <div className="card-video" data-testid="card-video">
+      {url ? <video src={`${url}#t=0.5`} muted playsInline preload="metadata" aria-label={att.caption || 'Video'} /> : <div style={{ aspectRatio: '16 / 9' }} />}
+      <Icon name="play" size={40} />
+    </div>
+  )
 }
 
 function CoverImage({ id }: { id: string }) {
@@ -43,6 +54,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   const c = noteColor(isPrivate(note) ? note.colorKey : effectiveColor(note, rules))
   const visuals = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const voices = note.attachments.filter((a) => a.type === 'VOICE')
+  const videos = note.attachments.filter((a) => a.type === 'VIDEO')
   const items = sortedChecklist(note)
   const shownItems = items.slice(0, 8)
   const tagById = new Map(tags.map((t) => [t.id, t]))
@@ -70,6 +82,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
       {!masked && !hidden && !cover && visuals.length > 0 && (
         <div className="card-media">{visuals.slice(0, 3).map((a) => <Thumb key={a.id} id={a.id} alt={a.caption || 'Image'} />)}</div>
       )}
+      {!masked && !hidden && !cover && visuals.length === 0 && videos.length > 0 && <VideoThumb att={videos[0]} />}
       <button type="button" className="icon-btn sm select-box" aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected}
         onClick={(e) => { e.stopPropagation(); onToggleSelect(note) }}>
         <Icon name={selected ? 'checkbox' : 'checkbox_blank'} size={20} />
@@ -97,7 +110,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
               {items.length > shownItems.length && <div className="more-items">+ {items.length - shownItems.length} more</div>}
             </div>
           )}
-          {!note.title.trim() && !note.body.trim() && items.length === 0 && visuals.length === 0 && voices.length === 0 && (
+          {!note.title.trim() && !note.body.trim() && items.length === 0 && visuals.length === 0 && voices.length === 0 && videos.length === 0 && (
             <div className="card-body" style={{ fontStyle: 'italic' }}>Empty note</div>
           )}
         </>
@@ -105,6 +118,9 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
       <div className="card-meta">
         {!masked && voices.map((v) => (
           <span key={v.id} className="badge"><Icon name="mic" /><span>{formatDuration(v.durationMs)}</span></span>
+        ))}
+        {!masked && videos.map((v) => (
+          <span key={v.id} className="badge" data-testid="card-video-badge"><Icon name="videocam" /><span>{v.durationMs > 0 ? formatDuration(v.durationMs) : 'Video'}</span></span>
         ))}
         {note.reminderTimeMillis != null && (
           <span className="badge"><Icon name="alarm" /><span>{formatWhen(note.reminderTimeMillis)}</span></span>

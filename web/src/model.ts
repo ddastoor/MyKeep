@@ -3,7 +3,7 @@
 // can be read by the other.
 
 export type NoteType = 'TEXT' | 'CHECKLIST'
-export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW' | 'DOCUMENT'
+export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW' | 'DOCUMENT' | 'VIDEO'
 
 export interface ChecklistItem {
   id: string

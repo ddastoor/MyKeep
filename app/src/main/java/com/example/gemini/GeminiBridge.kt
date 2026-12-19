@@ -183,6 +183,7 @@ object GeminiPrompt {
                 AttachmentType.IMAGE -> "image"
                 AttachmentType.DRAWING -> "drawing"
                 AttachmentType.VOICE -> "voice note"
+                AttachmentType.VIDEO -> "video"
                 AttachmentType.LINK_PREVIEW -> "link"
                 else -> "attachment"
             }

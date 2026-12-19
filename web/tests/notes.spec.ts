@@ -274,8 +274,7 @@ test('tags: add a sub-tag and delete a tag with in-app dialogs', async ({ page }
   await expect(page.getByRole('button', { name: 'Garden', exact: true })).toBeVisible()
 })
 
-test('camera: a computer takes the photo with its webcam', async ({ page, isMobile }) => {
-  test.skip(!!isMobile, 'phones open their own camera app through the file input')
+test('camera: the note editor takes a photo with the webcam or phone camera', async ({ page }) => {
   await newTextNote(page, 'Whiteboard', 'from the meeting')
   await card(page, 'Whiteboard').click()
   await page.getByTestId('mode-edit').click()
@@ -288,6 +287,34 @@ test('camera: a computer takes the photo with its webcam', async ({ page, isMobi
   await page.getByTestId('webcam-save').click()
   await expect(page.getByTestId('webcam-dialog')).toHaveCount(0)
   await expect(page.getByTestId('attachment-image')).toHaveCount(1)
+})
+
+test('new note with camera: a photo, then a short video that plays in the note', async ({ page }) => {
+  await page.getByTestId('new-camera-note').click()
+  await expect(page.getByTestId('webcam-dialog')).toBeVisible()
+  await page.waitForFunction(() => (document.querySelector('[data-testid="webcam-video"]') as HTMLVideoElement | null)?.videoWidth)
+  await page.getByTestId('webcam-capture').click()
+  await page.getByTestId('webcam-save').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await expect(page.getByTestId('attachment-image')).toHaveCount(1)
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('note-editor')).toHaveCount(0)
+
+  await page.getByTestId('new-camera-note').click()
+  await page.getByTestId('camera-mode-video').click()
+  await expect(page.getByTestId('camera-record')).toBeEnabled()
+  await page.getByTestId('camera-record').click()
+  await expect(page.getByTestId('camera-timer')).toBeVisible()
+  await page.waitForTimeout(1500)
+  await page.getByTestId('camera-stop').click()
+  await expect(page.getByTestId('camera-clip')).toBeVisible()
+  await page.getByTestId('camera-save-video').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  const video = page.getByTestId('attachment-video').locator('video')
+  await expect(video).toHaveCount(1)
+  await page.waitForFunction(() => ((document.querySelector('[data-testid="attachment-video"] video') as HTMLVideoElement | null)?.readyState ?? 0) >= 1)
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('card-video-badge')).toHaveCount(1)
 })
 
 test('first launch asks to sign in with Google, once', async ({ browser }) => {

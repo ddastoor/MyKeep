@@ -4,6 +4,7 @@ import { Icon } from './Icon'
 import { Dialog, formatDuration } from './common'
 import type { Attachment } from '../model'
 import * as store from '../store'
+import { AUDIO_BITS_PER_SECOND, MAX_VIDEO_BYTES, MAX_VIDEO_MS, VIDEO_BITS_PER_SECOND, VIDEO_HEIGHT, VIDEO_WIDTH, pickVideoMime } from '../domain/video'
 
 // ---------------- Drawing ----------------
 interface Stroke { color: string; width: number; points: [number, number][]; erase: boolean }
@@ -250,18 +251,14 @@ export async function prepareImage(file: Blob): Promise<Blob> {
   }
 }
 
-/**
- * Phones open their own camera through a file input; computers use the webcam here instead.
- * True when this device should use the in-app webcam dialog.
- */
-export function useWebcamForPhotos(): boolean {
-  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia &&
-    !(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
+/** True when the browser can show the camera in the page (photo or video). */
+export function canUseCamera(): boolean {
+  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
 }
 
-/** Takes a photo with the computer's webcam. */
 /** Starts the webcam (or the chosen camera) while mounted, and lists the cameras. */
-function useWebcam(deviceId: string, paused = false) {
+function useWebcam(deviceId: string, paused = false, opts: { audio?: boolean; hd?: boolean } = {}) {
+  const { audio = false, hd = false } = opts
   const video = useRef<HTMLVideoElement>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -270,7 +267,15 @@ function useWebcam(deviceId: string, paused = false) {
     let live: MediaStream | null = null
     let cancelled = false
     setError(null)
-    navigator.mediaDevices.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId } } : { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+    setStream(null)
+    // Videos are recorded at 720p to stay small; photos use the sharpest the camera gives. Phones
+    // start on the back camera.
+    const size = hd ? { width: { ideal: VIDEO_WIDTH }, height: { ideal: VIDEO_HEIGHT }, frameRate: { ideal: 30, max: 30 } } : { width: { ideal: 1920 }, height: { ideal: 1080 } }
+    const facing = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? { facingMode: { ideal: 'environment' } } : {}
+    const videoWanted = deviceId ? { deviceId: { exact: deviceId }, ...size } : { ...size, ...facing }
+    // A video without sound is better than none when there's no microphone or it isn't allowed.
+    navigator.mediaDevices.getUserMedia({ video: videoWanted, audio })
+      .catch((e: unknown) => (audio ? navigator.mediaDevices.getUserMedia({ video: videoWanted, audio: false }) : Promise.reject(e)))
       .then(async (s) => {
         if (cancelled) { s.getTracks().forEach((t) => t.stop()); return }
         live = s
@@ -284,7 +289,7 @@ function useWebcam(deviceId: string, paused = false) {
           : name === 'NotFoundError' ? 'No webcam found on this computer.' : 'The webcam could not be started.')
       })
     return () => { cancelled = true; live?.getTracks().forEach((t) => t.stop()) }
-  }, [deviceId])
+  }, [deviceId, audio, hd])
   useEffect(() => { if (video.current && stream) { video.current.srcObject = stream; void video.current.play().catch(() => undefined) } }, [stream, paused])
   /** The current frame, drawn on a canvas. */
   const frame = (): HTMLCanvasElement | null => {
@@ -310,33 +315,151 @@ function CameraPicker({ cameras, deviceId, stream, onPick }: { cameras: MediaDev
   )
 }
 
-export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave: (photo: Blob) => Promise<void> | void }) {
+/** True when this browser can record video from the camera. */
+export function canRecordVideo(): boolean {
+  return typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function' &&
+    !!pickVideoMime((m) => MediaRecorder.isTypeSupported(m))
+}
+
+export type CameraCapture = { kind: 'photo'; blob: Blob } | { kind: 'video'; blob: Blob; durationMs: number }
+
+/**
+ * The camera: a still photo, or a short video (720p, up to a minute) with sound, from the webcam
+ * or the phone's camera. The same choices as the phone app's camera button.
+ */
+export function CameraDialog({ onClose, onSave, initialMode = 'photo' }: { onClose: () => void; onSave: (capture: CameraCapture) => Promise<void> | void; initialMode?: 'photo' | 'video' }) {
+  const videoOk = useMemo(canRecordVideo, [])
+  const [mode, setMode] = useState<'photo' | 'video'>(videoOk ? initialMode : 'photo')
   const [deviceId, setDeviceId] = useState<string>('')
   const [shot, setShot] = useState<Blob | null>(null)
-  const { video, stream, error, cameras, frame } = useWebcam(deviceId, !!shot)
+  const [clip, setClip] = useState<{ blob: Blob; ms: number } | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState('')
+  const isVideo = mode === 'video'
+  const { video, stream, error, cameras, frame } = useWebcam(deviceId, !!shot || !!clip, { audio: isVideo, hd: isVideo })
   const shotUrl = useMemo(() => (shot ? URL.createObjectURL(shot) : null), [shot])
+  const clipUrl = useMemo(() => (clip ? URL.createObjectURL(clip.blob) : null), [clip])
   useEffect(() => () => { if (shotUrl) URL.revokeObjectURL(shotUrl) }, [shotUrl])
+  useEffect(() => () => { if (clipUrl) URL.revokeObjectURL(clipUrl) }, [clipUrl])
+  const rec = useRef<MediaRecorder | null>(null)
+  const started = useRef(0)
+  const timer = useRef<number | undefined>(undefined)
+  const mounted = useRef(true)
+  useEffect(() => () => {
+    mounted.current = false
+    clearInterval(timer.current)
+    if (rec.current?.state === 'recording') rec.current.stop()
+  }, [])
+  const phone = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
   const capture = () => {
     frame()?.toBlob((b) => { if (b) setShot(b) }, 'image/jpeg', 0.9)
   }
+  const stopRecording = () => {
+    clearInterval(timer.current)
+    if (rec.current?.state === 'recording') rec.current.stop()
+  }
+  const startRecording = () => {
+    if (!stream) return
+    setProblem('')
+    const mime = pickVideoMime((m) => MediaRecorder.isTypeSupported(m))
+    let r: MediaRecorder
+    try {
+      r = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: VIDEO_BITS_PER_SECOND, audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
+    } catch {
+      setProblem("This browser can't record video.")
+      return
+    }
+    const chunks: Blob[] = []
+    r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+    r.onstop = () => {
+      clearInterval(timer.current)
+      if (!mounted.current) return
+      const ms = Math.min(Date.now() - started.current, MAX_VIDEO_MS)
+      const blob = new Blob(chunks, { type: (r.mimeType || mime || 'video/webm').split(';')[0] })
+      setRecording(false)
+      setElapsed(ms)
+      if (blob.size > MAX_VIDEO_BYTES) { setProblem('That video is too big to keep. Try a shorter one.'); return }
+      setClip({ blob, ms })
+    }
+    try { r.start(1000) } catch {
+      setProblem("The recording couldn't start. Try again.")
+      return
+    }
+    rec.current = r
+    started.current = Date.now()
+    setElapsed(0)
+    setRecording(true)
+    timer.current = window.setInterval(() => {
+      const ms = Date.now() - started.current
+      setElapsed(ms)
+      if (ms >= MAX_VIDEO_MS) stopRecording()
+    }, 200)
+  }
+  const save = async (c: CameraCapture) => {
+    setSaving(true)
+    try { await onSave(c) } finally { if (mounted.current) setSaving(false) }
+  }
+  const switchMode = (m: 'photo' | 'video') => { setMode(m); setShot(null); setClip(null); setProblem('') }
+
+  const footer = mode === 'photo' ? (shot ? <>
+    <button type="button" className="btn text" onClick={() => setShot(null)}>Retake</button>
+    <button type="button" className="btn primary" data-testid="webcam-save" disabled={saving} onClick={() => void save({ kind: 'photo', blob: shot })}>Attach photo</button>
+  </> : <>
+    {phone && <label className="btn text" style={{ cursor: 'pointer' }}>Camera app<input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void prepareImage(f).then((b) => save({ kind: 'photo', blob: b })) }} /></label>}
+    <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+    <button type="button" className="btn primary" data-testid="webcam-capture" disabled={!stream} onClick={capture}><Icon name="camera" size={18} /><span>Capture</span></button>
+  </>) : clip ? <>
+    <button type="button" className="btn text" onClick={() => setClip(null)}>Record again</button>
+    <button type="button" className="btn primary" data-testid="camera-save-video" disabled={saving} onClick={() => void save({ kind: 'video', blob: clip.blob, durationMs: clip.ms })}>Attach video</button>
+  </> : recording ? <>
+    <span className="grow muted small">Stops by itself at {formatDuration(MAX_VIDEO_MS)}</span>
+    <button type="button" className="btn primary" style={{ background: 'var(--error)' }} data-testid="camera-stop" onClick={stopRecording}><Icon name="stop" size={18} /><span>Stop</span></button>
+  </> : <>
+    <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+    <button type="button" className="btn primary" data-testid="camera-record" disabled={!stream || !stream.active} onClick={startRecording}><Icon name="videocam" size={18} /><span>Record</span></button>
+  </>
 
   return (
-    <Dialog title="Take a photo" onClose={onClose} wide testId="webcam-dialog" footer={shot ? <>
-      <button type="button" className="btn text" onClick={() => setShot(null)}>Retake</button>
-      <button type="button" className="btn primary" data-testid="webcam-save" onClick={() => void onSave(shot)}>Attach photo</button>
-    </> : <>
-      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
-      <button type="button" className="btn primary" data-testid="webcam-capture" disabled={!stream} onClick={capture}><Icon name="camera" size={18} /><span>Capture</span></button>
-    </>}>
+    <Dialog title="Camera" onClose={() => { if (!recording) onClose() }} wide testId="webcam-dialog" footer={footer}>
+      {videoOk && (
+        <div className="row" role="group" aria-label="Photo or video" style={{ gap: 8, marginBottom: 10 }}>
+          <button type="button" className={`chip${mode === 'photo' ? ' selected' : ''}`} aria-pressed={mode === 'photo'} disabled={recording} data-testid="camera-mode-photo" onClick={() => switchMode('photo')}><Icon name="camera" size={18} /><span>Photo</span></button>
+          <button type="button" className={`chip${mode === 'video' ? ' selected' : ''}`} aria-pressed={mode === 'video'} disabled={recording} data-testid="camera-mode-video" onClick={() => switchMode('video')}><Icon name="videocam" size={18} /><span>Video (up to 1 min)</span></button>
+        </div>
+      )}
       {error ? <p className="error-text" role="alert">{error}</p> : (
         <div className="webcam-stage">
           {shot ? <img src={shotUrl ?? undefined} alt="Captured photo" data-testid="webcam-preview" />
+            : clip ? <video src={clipUrl ?? undefined} controls playsInline data-testid="camera-clip" />
             : <video ref={video} playsInline muted data-testid="webcam-video" />}
+          {recording && <span className="rec-badge" aria-live="polite" data-testid="camera-timer">● {formatDuration(elapsed)}</span>}
         </div>
       )}
-      {!shot && <CameraPicker cameras={cameras} deviceId={deviceId} stream={stream} onPick={setDeviceId} />}
+      {problem && <p className="error-text" role="alert">{problem}</p>}
+      {!shot && !clip && !recording && <CameraPicker cameras={cameras} deviceId={deviceId} stream={stream} onPick={setDeviceId} />}
     </Dialog>
+  )
+}
+
+/** A video in a note, played right there. */
+export function VideoPlayer({ att, onRemove }: { att: Attachment; onRemove?: () => void }) {
+  const [url, setUrl] = useState<string | null>(null)
+  const rev = store.useStore((s) => s.blobRevision)
+  useEffect(() => {
+    let live = true
+    if (!url) void store.attachmentUrl(att.id).then((u) => { if (live) setUrl(u) })
+    return () => { live = false }
+  }, [att.id, rev, url])
+  return (
+    <div className="att-video" data-testid="attachment-video">
+      {url ? <video src={url} controls playsInline preload="metadata" aria-label={att.caption || 'Video'} />
+        : <div className="muted small att-video-missing"><Icon name="videocam" /><span>Video not downloaded yet. It arrives with the next sync.</span></div>}
+      {att.durationMs > 0 && <span className="att-video-length">{formatDuration(att.durationMs)}</span>}
+      {onRemove && <button type="button" className="icon-btn sm" aria-label="Remove video" onClick={onRemove}><Icon name="close" size={18} /></button>}
+    </div>
   )
 }
 

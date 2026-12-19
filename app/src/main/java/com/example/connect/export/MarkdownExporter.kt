@@ -108,6 +108,7 @@ object MarkdownExporter {
                     when (att.type) {
                         AttachmentType.VOICE -> "Voice note"
                         AttachmentType.DRAWING -> "Drawing"
+                        AttachmentType.VIDEO -> "Video"
                         else -> "Image"
                     }
                 }.replace("[", "(").replace("]", ")")

@@ -807,7 +807,7 @@ class GoogleDriveSyncManager(
         attachmentsDir?.let { File(it, "sync_${attachmentId}.${extensionFor(mimeType)}") }
 
     /**
-     * Images, drawings and voice notes travel as their own appDataFolder files named
+     * Images, drawings, voice notes and videos travel as their own appDataFolder files named
      * `mykeep_media_<attachment id>`: uploads the ones Drive doesn't have and downloads the ones
      * this device is missing. A media failure never fails the note sync; it is retried next time.
      */
@@ -936,6 +936,9 @@ private fun extensionFor(mimeType: String): String = when (mimeType.substringBef
     "audio/ogg" -> "ogg"
     "audio/mpeg" -> "mp3"
     "audio/3gpp" -> "3gp"
+    "video/mp4" -> "mp4"
+    "video/webm" -> "webm"
+    "video/quicktime" -> "mov"
     "application/pdf" -> "pdf"
     "text/plain" -> "txt"
     "text/markdown" -> "md"

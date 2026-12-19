@@ -17,7 +17,7 @@ import { gmailComposeUrl } from '../domain/noteHtml'
 import { ShareLiveListDialog } from './SharedLists'
 import { useSharedLists } from '../sync/sharedLists'
 import { downloadHtml, sendToGoogleDocs } from '../sync/googleDocs'
-import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
+import { CameraDialog, DrawingDialog, ImageViewer, ScanDialog, VideoPlayer, VoiceDialog, prepareImage, canUseCamera } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { ChecklistTotals, NoteToolsDialog } from './power'
 import { MAX_INDENT, toggleItem as toggleWithChildren } from '../domain/powerLists'
@@ -108,7 +108,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const remote = store.useStore((s) => s.stored.find((n) => n.id === id))
   const fileInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
-  const useWebcam = useWebcamForPhotos()
+  // The in-app camera (photo or video) wherever the browser has one; otherwise the camera app.
+  const useWebcam = canUseCamera()
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const [cursor, setCursor] = useState(0)
@@ -298,6 +299,13 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       await commit({ attachments: [...draftRef.current.attachments, ...atts] })
       store.toast(added === 1 ? 'Attachment added' : `${added} attachments added`)
     }
+  }
+  const addVideo = async (blob: Blob, durationMs: number) => {
+    if (modeRef.current !== 'edit') { store.toast(READ_ONLY_MESSAGE); return }
+    const att: Attachment = { id: uuid(), type: 'VIDEO', caption: 'Video', mimeType: blob.type || 'video/webm', durationMs, createdAt: Date.now(), transcript: '' }
+    await db.putBlob(att.id, blob)
+    await commit({ attachments: [...draftRef.current.attachments, att] })
+    store.toast('Video attached')
   }
   const removeAtt = async (a: Attachment) => {
     const blob = await db.getBlob(a.id)
@@ -741,6 +749,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           {mode === 'read' && !draft.isTrashed && <TapToActRow note={draft} />}
           <RecognizeTextRow note={draft} editable={editable} onUpdate={(attachments, patch) => commit({ attachments, ...patch }, { recordVersion: true, label: patch?.title ? 'Receipt recognised' : 'Recognised text' })} />
           {draft.attachments.filter((a) => a.type === 'DOCUMENT').map((a) => <DocumentRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
+          {draft.attachments.filter((a) => a.type === 'VIDEO').map((a) => <VideoPlayer key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {links.map((a) => (
             <div key={a.id} className="att-row">
@@ -806,7 +815,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
             <button type="button" className="icon-btn" aria-label="Attach a PDF or document" title="Attach a PDF or document" data-testid="tool-attach" onClick={() => fileInput.current?.click()}><Icon name="attach" /></button>
             <button type="button" className="icon-btn" aria-label="Add from Google Photos" title="Google Photos" data-testid="tool-google-photos" onClick={() => setGooglePhotos(true)}><Icon name="picture" /></button>
-            <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
+            <button type="button" className="icon-btn" aria-label="Take a photo or video" title="Camera (photo or video)" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
             <button type="button" className="icon-btn" aria-label="Scan a document" title="Scan" data-testid="tool-scan" onClick={() => setPanel('scan')}><Icon name="scan" /></button>
             <button type="button" className="icon-btn" aria-label="Add sketch drawing" title="Sketch" data-testid="tool-drawing" onClick={() => setPanel('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="Add voice note" title="Voice note" data-testid="tool-voice" onClick={() => setPanel('voice')}><Icon name="mic" /></button>
@@ -841,8 +850,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         }} />}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
-      {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {
-        await addFiles([new File([photo], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
+      {panel === 'webcam' && <CameraDialog onClose={() => setPanel(null)} onSave={async (shot) => {
+        if (shot.kind === 'photo') await addFiles([new File([shot.blob], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
+        else await addVideo(shot.blob, shot.durationMs)
         setPanel(null)
       }} />}
       {panel === 'sharelive' && <ShareLiveListDialog noteId={id} onClose={() => setPanel(null)} />}

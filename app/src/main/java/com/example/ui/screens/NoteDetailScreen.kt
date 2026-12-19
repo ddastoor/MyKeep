@@ -83,6 +83,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
@@ -207,6 +208,7 @@ import com.example.ui.components.ViewerImage
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NoteColorTint
 import kotlinx.coroutines.launch
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -547,6 +549,25 @@ private fun NoteDetailContent(
         pendingCameraFile?.let { viewModel.attachCameraPhoto(noteId, it, saved) }
         pendingCameraFile = null
     }
+    // Record a short video with the phone camera straight into the note (shrunk to 720p, 1 min).
+    var pendingVideoFile by remember { mutableStateOf<File?>(null) }
+    val recordVideoLauncher = rememberLauncherForActivityResult(
+        contract = com.example.capture.CaptureShortVideo(),
+    ) { _ ->
+        val file = pendingVideoFile ?: return@rememberLauncherForActivityResult
+        pendingVideoFile = null
+        viewModel.viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) { viewModel.attachCameraVideo(noteId, file) }
+    }
+    fun launchVideoCamera() {
+        val file = viewModel.newCameraVideoFile()
+        pendingVideoFile = file
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        runCatching { recordVideoLauncher.launch(uri) }.onFailure {
+            pendingVideoFile = null
+            viewModel.emitMessage("No camera app found")
+        }
+    }
+    var showCameraChoice by remember { mutableStateOf(false) }
     fun launchCamera() {
         val file = viewModel.newCameraPhotoFile()
         pendingCameraFile = file
@@ -1285,14 +1306,35 @@ private fun NoteDetailContent(
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add image")
                             }
-                            IconButton(
-                                onClick = {
-                                    commitEdits(recordVersion = false)
-                                    launchCamera()
-                                },
-                                modifier = Modifier.testTag("dock_camera_button"),
-                            ) {
-                                Icon(Icons.Default.PhotoCamera, contentDescription = "Take a photo")
+                            Box {
+                                IconButton(
+                                    onClick = { showCameraChoice = true },
+                                    modifier = Modifier.testTag("dock_camera_button"),
+                                ) {
+                                    Icon(Icons.Default.PhotoCamera, contentDescription = "Take a photo or video")
+                                }
+                                DropdownMenu(expanded = showCameraChoice, onDismissRequest = { showCameraChoice = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Take a photo") },
+                                        leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null) },
+                                        onClick = {
+                                            showCameraChoice = false
+                                            commitEdits(recordVersion = false)
+                                            launchCamera()
+                                        },
+                                        modifier = Modifier.testTag("dock_camera_photo"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Record a video (up to 1 min)") },
+                                        leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
+                                        onClick = {
+                                            showCameraChoice = false
+                                            commitEdits(recordVersion = false)
+                                            launchVideoCamera()
+                                        },
+                                        modifier = Modifier.testTag("dock_camera_video"),
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = {
@@ -2724,6 +2766,11 @@ private fun AttachmentsSection(
                         }
                     }
                 }
+                AttachmentType.VIDEO -> com.example.ui.components.VideoAttachment(
+                    attachment = att,
+                    canDelete = canDelete,
+                    onDelete = { onDeleteAttachment(att.id) },
+                )
                 AttachmentType.DOCUMENT -> com.example.ui.components.DocumentAttachmentRow(
                     attachment = att,
                     canDelete = canDelete,

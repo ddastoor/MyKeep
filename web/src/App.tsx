@@ -15,7 +15,7 @@ import { AiScreen } from './ui/AiScreen'
 import { useAiState } from './ai/keyVault'
 import { SharedListsScreen } from './ui/SharedLists'
 import { OrganiseScreen } from './ui/power'
-import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
+import { CameraDialog, DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
@@ -77,7 +77,7 @@ export function App() {
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
   const [searchFocus, setSearchFocus] = useState(false)
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera'>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
@@ -310,6 +310,7 @@ export function App() {
             <button type="button" className="icon-btn" aria-label="New checklist" title="New checklist (l)" data-testid="new-checklist" onClick={() => void newNote('CHECKLIST')}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="New drawing note" title="New sketch" onClick={() => setCapture('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="New voice note" title="New voice note" onClick={() => setCapture('voice')}><Icon name="mic" /></button>
+            <button type="button" className="icon-btn" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
             <label className="icon-btn" aria-label="New note with image" title="New note with image" style={{ cursor: 'pointer' }}>
               <Icon name="image" />
               <input type="file" accept="image/*" multiple hidden onChange={async (e) => {
@@ -331,6 +332,7 @@ export function App() {
               { label: 'Checklist', icon: 'checkbox', onClick: () => void newNote('CHECKLIST') },
               { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
               { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
+              { label: 'Photo or video', icon: 'camera', testId: 'fab-camera', onClick: () => setCapture('camera') },
               { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
               { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
               { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
@@ -356,6 +358,13 @@ export function App() {
         await db.putBlob(a.id, blob)
         setCapture(null)
         await newNote('TEXT', { body: transcript, attachments: [a] }, false)
+      }} />}
+      {capture === 'camera' && <CameraDialog onClose={() => setCapture(null)} onSave={async (shot) => {
+        const isVideo = shot.kind === 'video'
+        const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
+        await db.putBlob(a.id, shot.blob)
+        setCapture(null)
+        await newNote('TEXT', { attachments: [a] }, false)
       }} />}
       {overlay === 'switcher' && <QuickSwitcher onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}

@@ -214,6 +214,9 @@ fun MyKeepApp(
         },
         onError = { viewModel.emitMessage(it) },
     )
+    val cameraNote = rememberCameraNoteActions(viewModel) { id ->
+        navController.navigate(Routes.noteDetail(id, startInEditMode = false)) { popUpTo(Routes.HOME) }
+    }
     val templates by viewModel.templatesFlow.collectAsStateWithLifecycle()
     val syncLogs by viewModel.syncLogsFlow.collectAsStateWithLifecycle()
     val takeoutState by viewModel.takeoutState.collectAsStateWithLifecycle()
@@ -500,6 +503,9 @@ fun MyKeepApp(
                                 },
                                 onScanDocument = launchHomeScanner,
                                 onCreatePhotoTextNote = launchPhotoTextPicker,
+                                onCameraPhotoNote = cameraNote.takePhoto,
+                                onCameraVideoNote = cameraNote.recordVideo,
+                                onImageNote = cameraNote.pickImages,
                                 onOpenDriveSync = { navController.navigate(Routes.SYNC) },
                                 onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
                                 onClearSelection = viewModel::clearSelection,
