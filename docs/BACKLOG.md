@@ -210,3 +210,45 @@ Notes:
   copy-and-paste bridge.
 - Habits, journal entries and the clipboard note are ordinary notes marked by `sourceFingerprint`
   (`habit`, `journal:YYYY-MM-DD`, `clipboard`), so Drive sync carries them with no format change.
+
+## Organising, capture, lists, time, housekeeping and sharing (items 14–32, phone and web)
+
+Requested by DD on 2026-12-19 ("build out all 50 features"). Status: **built**. Most live under a new
+**Organise & lists** page (drawer and rail on Android, side rail and drawer on the web), and the note
+menu's **List & reminder tools…**. Shared logic is in `domain/PowerLists.kt` and
+`web/src/domain/powerLists.ts`, with the same test cases on both sides.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 14 | **Smart folders:** saved rules (tags incl. sub-tags, words, has a reminder, open items, images, pinned, checklists, color, changed in 7/30 days) that fill themselves | Organise → Smart folders | same |
+| 15 | **Kanban view:** checklist notes in To do, Doing, Done by progress; drag a card (or use its menu) and the items are ticked to match | long-press drag, or ⋮ | drag, or the Move menu |
+| 16 | **Note colors by rule:** a word ("urgent"), an @person or a tag colors notes left in the default color; a hand-picked color wins | yes | yes |
+| 17 | **Sub-checklists:** indent up to 3 levels; ticking a parent ticks its children, the last child ticks the parent, unticking a child unticks its parents | yes | yes (Tab / Shift+Tab too) |
+| 18 | **Voice to checklist:** "milk, eggs and bread" becomes three items | Android voice typing | Web Speech API where the browser has it, else type or dictate |
+| 19 | **Screenshot inbox:** new screenshots offered as notes, with their text read (ML Kit) | yes (asks for photo access when turned on) | **phone only**: browsers can't watch a screenshots folder |
+| 20 | **Quick add from a notification:** a pinned notification with a reply box that adds items to a chosen list | yes | **phone only** |
+| 21 | **Email to notes through a Gmail label:** each email with the label (default "MyKeep") becomes a note with a link back; checked again on every start after the first import; never imported twice | yes | yes |
+| 22 | **Price and quantity:** items like "2 x Milk @ 1.20", "Eggs ₹60" or "Bread x3 - $2.50" show a running total, in-cart and still-to-buy | yes | yes |
+| 23 | **Shopping mode:** big tap targets, the screen stays on, ticked items hide | keeps the screen on | Screen Wake Lock API |
+| 24 | **Packing list templates:** days, weather and plans (work, beach, hiking, baby, formal, flying) fill a sectioned starter list | yes | yes |
+| 25 | **Nag mode:** a reminder repeats every 10 minutes until marked done ("Done, stop reminding" on the notification) | alarm, works with the app closed | only while a MyKeep tab is open |
+| 26 | **Time-blocking:** drag a note onto a day (or tap its calendar button), pick a time and length, and it goes on Google Calendar | writes the event directly when Calendar permission is granted, otherwise opens Calendar filled in | opens Google Calendar's new-event page filled in (no API needed) |
+| 27 | **Week view:** this week's reminders, meeting notes and checklist items with a date ("pay rent friday"), Monday to Sunday, with previous/next week | yes | yes |
+| 28 | **Trash auto-empty with a heads-up:** Never / 7 / 30 (default) / 60 days; a heads-up the day before, and nothing is deleted until a day after it | notification + message | message |
+| 29 | **Storage cleanup:** biggest images, sketches and recordings; compress photos to 1600 px, or remove | yes | yes |
+| 30 | **Export everything to PDF:** all notes or one tag (locked and sensitive notes left out); a single note from the note tools | share sheet | download |
+| 31 | **Read-only share link:** the note becomes a Google Doc in your Drive that anyone with the link can read; it is updated after each edit; "Stop sharing the link" turns it off | yes | yes |
+| 32 | **Telegram and Signal:** the same clean list text (⬜/✅) as the WhatsApp sharing | Telegram/Signal app, else Telegram web or share sheet | Telegram share page; Signal via the share sheet on phones, or copied for Signal Desktop |
+
+Notes:
+- Smart folders, color rules, nag mode, trash settings, the quick-add list, the screenshot inbox and
+  the Gmail label are settings of each device (like saved searches), not synced note data.
+- Android's trash had no automatic emptying before; the web's silent 7-day emptying is replaced by
+  this rule on both apps. Android dates a trashed note by its last change.
+- Google APIs: the Gmail label import uses the Gmail API (gmail.readonly scope, already used by
+  Android's Gmail capture); read-only links use the Drive API (drive.file scope, already used by
+  "Send to Google Docs"). Both must be enabled in Cloud project mykeep-518207:
+  https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=mykeep-518207 and
+  https://console.cloud.google.com/apis/library/drive.googleapis.com?project=mykeep-518207 .
+  The web client also needs the gmail.readonly scope on its OAuth consent screen
+  (https://console.cloud.google.com/auth/scopes?project=mykeep-518207).

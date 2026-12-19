@@ -13,6 +13,11 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request
   const url = new URL(req.url)
+  // Share target: files and text shared to the installed app are kept until the app reads them.
+  if (req.method === 'POST' && url.origin === self.location.origin && url.pathname.endsWith('/share-target')) {
+    e.respondWith(receiveShare(req))
+    return
+  }
   if (req.method !== 'GET' || url.origin !== self.location.origin) return
   if (req.mode === 'navigate') {
     // Network first, so a new version shows up on the next load.
@@ -45,3 +50,22 @@ self.addEventListener('notificationclick', (e) => {
     return self.clients.openWindow((data.url || './') + snooze)
   }))
 })
+
+async function receiveShare(req) {
+  try {
+    const form = await req.formData()
+    const cache = await caches.open('mykeep-share')
+    for (const k of await cache.keys()) await cache.delete(k)
+    const files = []
+    let i = 0
+    for (const f of form.getAll('files')) {
+      if (!(f instanceof File) || f.size === 0) continue
+      const key = 'shared/file-' + i++
+      await cache.put(key, new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream' } }))
+      files.push({ key, name: f.name || 'shared file', type: f.type || '' })
+    }
+    const meta = { title: form.get('title') || '', text: form.get('text') || '', url: form.get('url') || '', files }
+    await cache.put('shared/meta', new Response(JSON.stringify(meta), { headers: { 'Content-Type': 'application/json' } }))
+  } catch (err) { /* the app opens anyway */ }
+  return Response.redirect(new URL('./?shared=1', self.registration.scope).href, 303)
+}

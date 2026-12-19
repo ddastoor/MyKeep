@@ -2,9 +2,14 @@
 // bullets, numbered lists, tasks you can tick, **bold**, *italic*, `code`, links and [[note links]].
 import { Fragment, type ReactNode } from 'react'
 import { Icon } from './Icon'
+import { splitRow } from '../domain/editing'
+
+const TABLE_ROW = /^\s*\|.*\|\s*$/
+const TABLE_DIVIDER = /^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/
 
 type Block =
-  | { k: 'h'; level: number; text: string }
+  | { k: 'h'; level: number; text: string; line: number }
+  | { k: 'table'; rows: string[][]; line: number }
   | { k: 'quote'; text: string }
   | { k: 'code'; lang: string; code: string }
   | { k: 'bullet'; text: string; indent: number; ordered?: string }
@@ -28,9 +33,18 @@ export function parseBlocks(raw: string): Block[] {
       out.push({ k: 'code', lang, code: code.join('\n') })
       continue
     }
+    if (TABLE_ROW.test(line) && i + 1 < lines.length && TABLE_DIVIDER.test(lines[i + 1])) {
+      const start = i
+      const rows = [splitRow(line)]
+      i += 2
+      while (i < lines.length && TABLE_ROW.test(lines[i]) && !TABLE_DIVIDER.test(lines[i])) rows.push(splitRow(lines[i++]))
+      const width = Math.max(...rows.map((r) => r.length))
+      out.push({ k: 'table', rows: rows.map((r) => [...r, ...Array(width - r.length).fill('')]), line: start })
+      continue
+    }
     const indent = Math.floor((line.length - line.trimStart().length) / 2)
     let m: RegExpExecArray | null
-    if ((m = /^(#{1,6})\s+(.*)$/.exec(t))) out.push({ k: 'h', level: m[1].length, text: m[2] })
+    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(t))) out.push({ k: 'h', level: m[1].length, text: m[2], line: i })
     else if (/^(-{3,}|\*{3,})$/.test(t)) out.push({ k: 'hr' })
     else if (t.startsWith('>')) {
       const q: string[] = []
@@ -43,7 +57,7 @@ export function parseBlocks(raw: string): Block[] {
     else if (t === '') { /* paragraph break */ }
     else {
       const p: string[] = [t]
-      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(#{1,6}\s|>|```|[-*+]\s|\d+[.)]\s)/.test(lines[i + 1].trim())) p.push(lines[++i].trim())
+      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(#{1,6}\s|>|```|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i + 1].trim())) p.push(lines[++i].trim())
       out.push({ k: 'p', text: p.join('\n') })
     }
     i++
@@ -83,8 +97,10 @@ export function Inline({ text, onOpenLink, plain }: { text: string; onOpenLink?:
   return <>{parts.map((p, i) => (typeof p === 'string' ? <Fragment key={`t${i}`}>{p}</Fragment> : p))}</>
 }
 
-export function Markdown({ text, onOpenLink, onToggleTask, onCopy, plain }: {
+export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, plain }: {
   text: string
+  /** READ mode: tapping a table's edit button (the table's index among the note's tables). */
+  onEditTable?: (index: number) => void
   /** Note cards: links render as text, so a click anywhere opens the note. */
   plain?: boolean
   onOpenLink?: (title: string) => void
@@ -92,18 +108,36 @@ export function Markdown({ text, onOpenLink, onToggleTask, onCopy, plain }: {
   onCopy?: (code: string) => void
 }) {
   const blocks = parseBlocks(text)
+  let tableIndex = 0
   return (
     <div className="md">
       {blocks.map((b, i) => {
         switch (b.k) {
           case 'h': {
             const Tag = (`h${Math.min(b.level + 1, 6)}`) as 'h2'
-            return <Tag key={i} className={`md-h md-h${b.level}`}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></Tag>
+            return <Tag key={i} className={`md-h md-h${b.level}`} data-line={b.line}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></Tag>
+          }
+          case 'table': {
+            const index = tableIndex++
+            return (
+              <div key={i} className="md-table-wrap" data-testid="md-table">
+                <table className="md-table">
+                  <thead><tr>{b.rows[0].map((c, j) => <th key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} /></th>)}</tr></thead>
+                  <tbody>{b.rows.slice(1).map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} /></td>)}</tr>)}</tbody>
+                </table>
+                {onEditTable && (
+                  <button type="button" className="icon-btn sm md-table-edit" aria-label="Edit table" title="Edit table" data-testid="edit-table" onClick={(e) => { e.stopPropagation(); onEditTable(index) }}>
+                    <Icon name="edit" size={18} />
+                  </button>
+                )}
+              </div>
+            )
           }
           case 'quote': return <blockquote key={i}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></blockquote>
           case 'code':
             return (
-              <div key={i} className="md-code">
+              <div key={i} className="md-code" data-testid="md-code">
+                {b.lang && <span className="md-code-lang">{b.lang}</span>}
                 <pre><code>{b.code}</code></pre>
                 {onCopy && (
                   <button type="button" className="icon-btn md-copy" aria-label="Copy code" title="Copy" onClick={(e) => { e.stopPropagation(); onCopy(b.code) }}>

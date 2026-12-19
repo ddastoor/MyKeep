@@ -3,7 +3,7 @@
 // can be read by the other.
 
 export type NoteType = 'TEXT' | 'CHECKLIST'
-export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW'
+export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW' | 'DOCUMENT'
 
 export interface ChecklistItem {
   id: string
@@ -61,11 +61,23 @@ export interface Note {
   doneAt: number | null
   /** When a self-destructing note moves to Trash. */
   destructAt: number | null
+  /** Tag ids this note is pinned in: it sits at the top of those tag views. */
+  pinnedInTags: string[]
+  /** Which device last changed the note, e.g. "Pixel 8" or "Web (Chrome on Windows)". */
+  lastEditedBy: string | null
+  /** The other side of a sync conflict (JSON, see domain/reliability.ts), or null. */
+  conflict: string | null
+  /** Changed here since the last successful sync. Kept on this device only (never synced). */
+  dirty?: boolean
   /** When the note was trashed; used to empty the trash after 7 days. Web only. */
   trashedAt?: number | null
   checklist: ChecklistItem[]
   tagIds: string[]
   attachments: Attachment[]
+  /** Card cover: `img:<attachment id>` or `grad:<name>` (see domain/insights.ts). */
+  coverKey?: string | null
+  /** Position in the custom order (Sort: Custom); smaller comes first. */
+  manualOrder?: number
 }
 
 export interface Tag {
@@ -144,6 +156,9 @@ export function newNote(partial: Partial<Note> = {}): Note {
     expiresAt: null,
     doneAt: null,
     destructAt: null,
+    pinnedInTags: [],
+    lastEditedBy: null,
+    conflict: null,
     trashedAt: null,
     checklist: [],
     tagIds: [],

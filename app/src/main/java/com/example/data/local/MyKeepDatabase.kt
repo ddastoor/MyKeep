@@ -91,6 +91,16 @@ interface MyKeepDao {
     @Query("UPDATE notes SET isDirty = 0 WHERE id IN (:noteIds)")
     suspend fun markNotesClean(noteIds: List<String>)
 
+    /** Notes changed here are stamped with this device's name when they are uploaded. */
+    @Query("UPDATE notes SET lastEditedBy = :device WHERE isDirty = 1")
+    suspend fun stampEditedBy(device: String)
+
+    @Query("UPDATE notes SET pinnedInTags = :pinnedInTags, updatedAt = MAX(updatedAt + 1, :now), isDirty = 1 WHERE id = :noteId")
+    suspend fun setPinnedInTags(noteId: String, pinnedInTags: String, now: Long)
+
+    @Query("UPDATE notes SET conflictJson = :json, updatedAt = :updatedAt, isDirty = 1 WHERE id = :noteId")
+    suspend fun setSyncConflict(noteId: String, json: String?, updatedAt: Long)
+
     // Checklist items
     @Upsert
     suspend fun upsertChecklistItems(items: List<ChecklistItemEntity>)
@@ -283,7 +293,7 @@ interface MyKeepDao {
         GoogleTaskLinkEntity::class,
         NoteContactEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -408,6 +418,14 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/** v8 → v9: custom note covers and custom (drag) order. Only adds columns. */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN coverKey TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN manualOrder REAL NOT NULL DEFAULT 0")
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
-    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
 )

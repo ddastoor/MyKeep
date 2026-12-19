@@ -3,10 +3,10 @@
 import { useSyncExternalStore } from 'react'
 import * as db from './db'
 import * as store from './store'
-import type { Note } from './model'
+import { isPrivate, type Note } from './model'
 import {
   CLIPBOARD_FINGERPRINT, HABIT_FINGERPRINT, addClip, findJournal, journalKey, journalPrompt, journalTitle, normalizeDashboard,
-  pushRecentSearch, toggleHabitDay, type DashboardCard,
+  orderBetween, pushRecentSearch, toggleHabitDay, type DashboardCard,
 } from './domain/insights'
 
 export interface InsightPrefs {
@@ -17,10 +17,14 @@ export interface InsightPrefs {
   autoJournal: boolean
   /** Ask for the passkey when MyKeep opens (whole-app lock). */
   appLock: boolean
+  /** Passkey (WebAuthn credential id, base64) that unlocks the app. */
+  appLockCredId: string
+  /** How the notes grid is sorted: by last edit (default) or the user's own order. */
+  sortMode: 'edited' | 'custom'
   /** Newest clip already offered from another device, so it is offered once. */
   lastClipSeen: string
 }
-const DEFAULTS: InsightPrefs = { recentSearches: [], dashboardCards: null, autoJournal: false, appLock: false, lastClipSeen: '' }
+const DEFAULTS: InsightPrefs = { recentSearches: [], dashboardCards: null, autoJournal: false, appLock: false, appLockCredId: '', sortMode: 'edited', lastClipSeen: '' }
 const KEY = 'insightPrefs'
 
 let prefs: InsightPrefs = DEFAULTS
@@ -90,4 +94,29 @@ export async function sendClip(text: string) {
   if (existing) await store.saveNote({ ...existing, body })
   else await store.createNote({ title: 'Clipboard', body, sourceFingerprint: CLIPBOARD_FINGERPRINT, isPinned: false }, 'Clipboard')
   await updatePrefs({ lastClipSeen: body.split('\n')[0] })
+}
+
+// ---------------- Custom order ----------------
+/**
+ * Moves [id] to just before [beforeId] (or to the end when null) within [list], the notes in their
+ * current custom order. Notes that share an order value are numbered first, so one move changes
+ * only one note from then on. Locked notes keep their place.
+ */
+export async function moveInCustomOrder(list: Note[], id: string, beforeId: string | null) {
+  const movable = list.filter((n) => !isPrivate(n))
+  const orders = movable.map((n) => n.manualOrder ?? 0)
+  if (new Set(orders).size !== orders.length) {
+    for (const [i, n] of movable.entries()) if ((n.manualOrder ?? 0) !== i) await store.saveNote({ ...n, manualOrder: i })
+  }
+  const fresh = movable.map((n) => store.noteById(n.id) ?? n)
+  const rest = fresh.filter((n) => n.id !== id)
+  const at = beforeId ? rest.findIndex((n) => n.id === beforeId) : rest.length
+  const prev = at > 0 ? rest[at - 1].manualOrder ?? 0 : null
+  const next = at >= 0 && at < rest.length ? rest[at].manualOrder ?? 0 : null
+  const me = store.noteById(id)
+  if (me && !isPrivate(me)) await store.saveNote({ ...me, manualOrder: orderBetween(prev, next) })
+}
+
+export function sortCustom(notes: Note[]): Note[] {
+  return [...notes].sort((a, b) => (a.manualOrder ?? 0) - (b.manualOrder ?? 0) || b.updatedAt - a.updatedAt)
 }

@@ -4,6 +4,7 @@
 // absent field means "unknown, keep what you have", never "empty".
 import { DEFAULT_TAG_COLOR, newNote, type Attachment, type AttachmentType, type Note, type Tag, type Tombstone } from '../model'
 import type { VaultKeyMaterial } from '../vault'
+import { isConflict, snapshotOf } from '../domain/reliability'
 
 export const BUNDLE_FILE = 'mykeep_vault.json'
 export const MEDIA_PREFIX = 'mykeep_media_'
@@ -56,6 +57,16 @@ export interface DriveNoteDto {
   expiresAt?: number | null
   doneAt?: number | null
   destructAt?: number | null
+  /** Card cover: `img:<attachment id>` or `grad:<name>` (Android database v9). Absent = unknown, keep local. */
+  coverKey?: string | null
+  /** Position in the custom order (Sort: Custom). Absent = unknown, keep local. */
+  manualOrder?: number | null
+  /** Tags the note is pinned in (absent in older apps: keep the local value). */
+  pinnedInTags?: string[] | null
+  /** Device that last changed the note. */
+  lastEditedBy?: string | null
+  /** The other side of a sync conflict (JSON); absent or null when there is none. */
+  conflict?: string | null
 }
 export interface DriveSyncBundle {
   schemaVersion?: number
@@ -72,7 +83,7 @@ export interface DriveSyncBundle {
 }
 export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
-const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW']
+const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW', 'DOCUMENT']
 
 export function attachmentFromDto(d: DriveAttachmentDto): Attachment {
   return {
@@ -108,6 +119,11 @@ export function noteToDto(n: Note): DriveNoteDto {
     recurrenceRule: n.recurrenceRule, nextResetAt: n.nextResetAt, lastResetAt: n.lastResetAt,
     sourceUrl: n.sourceUrl, sourceLabel: n.sourceLabel,
     whenDone: n.whenDone, expiresAt: n.expiresAt, doneAt: n.doneAt, destructAt: n.destructAt,
+    coverKey: n.coverKey ?? null,
+    manualOrder: n.manualOrder ?? 0,
+    pinnedInTags: n.pinnedInTags ?? [],
+    lastEditedBy: n.lastEditedBy ?? null,
+    conflict: n.conflict ?? null,
   }
 }
 
@@ -154,6 +170,12 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
     expiresAt: pick(d.expiresAt, b.expiresAt),
     doneAt: pick(d.doneAt, b.doneAt),
     destructAt: pick(d.destructAt, b.destructAt),
+    coverKey: d.coverKey !== undefined ? d.coverKey ?? null : b.coverKey ?? null,
+    manualOrder: d.manualOrder != null ? d.manualOrder : b.manualOrder ?? 0,
+    pinnedInTags: d.pinnedInTags != null ? d.pinnedInTags.map((t) => tagMap.get(t) ?? t) : b.pinnedInTags ?? [],
+    lastEditedBy: d.lastEditedBy ?? b.lastEditedBy ?? null,
+    conflict: d.conflict ?? null,
+    dirty: false,
   }
 }
 
@@ -173,6 +195,10 @@ export interface MergeInput {
   notes: Note[]
   tags: Tag[]
   tombstones: Tombstone[]
+  /** When this device last synced; notes both sides changed after it are conflicts. */
+  lastSyncedAt?: number | null
+  /** This device's name, recorded in a conflict snapshot of a local copy. */
+  device?: string
 }
 
 export interface MergeResult {
@@ -186,6 +212,8 @@ export interface MergeResult {
   vault: VaultKeyMaterial | null
   /** Remote note ids mapped to local tag ids (for tests and debugging). */
   tagMap: Map<string, string>
+  /** Notes found edited on both sides since the last sync (the losing copy is kept in `conflict`). */
+  conflicts: string[]
 }
 
 /**
@@ -231,11 +259,24 @@ export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Da
     if (t != null && t >= n.updatedAt) deleted.push(n.id)
   }
   const upserted: Note[] = []
+  const conflicts: string[] = []
   for (const dto of remote.notes ?? []) {
     const t = tombs.get(dto.id)
     if (t != null && t >= dto.updatedAt) continue
     const mine = localById.get(dto.id)
-    if (!mine || dto.updatedAt > mine.updatedAt) upserted.push(noteFromDto(dto, tagMap, mine, remote.schemaVersion ?? 1))
+    const theirs = noteFromDto(dto, tagMap, mine, remote.schemaVersion ?? 1)
+    if (mine && !mine.conflict && !theirs.conflict && isConflict(mine, theirs, local.lastSyncedAt ?? null)) {
+      // Last write still wins, but the other copy is kept so the user can compare and choose.
+      // The note's time moves on by 1 ms so the other device picks up the conflict too.
+      conflicts.push(dto.id)
+      if (dto.updatedAt > mine.updatedAt) {
+        upserted.push({ ...theirs, conflict: JSON.stringify(snapshotOf(mine, local.device ?? 'this device')), updatedAt: theirs.updatedAt + 1, dirty: true })
+      } else {
+        upserted.push({ ...mine, conflict: JSON.stringify(snapshotOf(theirs, theirs.lastEditedBy ?? 'another device')), updatedAt: mine.updatedAt + 1, dirty: true })
+      }
+      continue
+    }
+    if (!mine || dto.updatedAt > mine.updatedAt) upserted.push(theirs)
   }
   // A note edited after it was deleted elsewhere comes back: drop its tombstone.
   for (const n of [...local.notes, ...upserted]) {
@@ -249,5 +290,6 @@ export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Da
     tombstones: [...tombs.entries()].map(([id, deletedAt]) => ({ id, deletedAt })),
     vault: remote.vault ?? null,
     tagMap,
+    conflicts,
   }
 }

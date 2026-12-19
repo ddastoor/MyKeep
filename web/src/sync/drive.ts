@@ -219,8 +219,9 @@ async function doSync() {
       if (text.trim()) {
         const remote = JSON.parse(text) as DriveSyncBundle
         const s = store.getState()
-        const m = mergeBundle({ notes: s.stored, tags: s.tags, tombstones: s.tombstones }, remote)
+        const m = mergeBundle({ notes: s.stored, tags: s.tags, tombstones: s.tombstones, lastSyncedAt: s.account.lastSyncedAt, device: store.deviceName() }, remote)
         downloaded = m.upserted.length + m.deleted.length
+        if (m.conflicts.length) store.toast(m.conflicts.length === 1 ? 'A note was changed here and on another device. Open it to compare.' : `${m.conflicts.length} notes were changed here and on another device. Open them to compare.`)
         await store.applyRemote(m.upserted, m.deleted, m.newTags, m.tombstones)
         if (m.vault && !s.vaultMaterial) await store.setVaultMaterial(m.vault)
         sharedLists.mergeFromBundle(remote)
@@ -260,10 +261,12 @@ async function doSync() {
     else await createFile(BUNDLE_FILE, blob)
 
     const at = Date.now()
+    await store.markSynced(new Map(after.stored.map((n) => [n.id, n.updatedAt])))
     await store.setAccount({ email: after.account.email, lastSyncedAt: at })
     store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
     lastSyncedRevision = after.revision
     void sharedLists.syncAll(false, openNoteId())
+    void import('./googleExtras').then((x) => x.backupIfDue())
   } catch (e) {
     store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
   }
