@@ -1,5 +1,6 @@
 package com.example.integrations
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
@@ -135,27 +136,35 @@ internal fun BroadcastReceiver.postRespectingVault(
     isLocationArrival: Boolean,
     content: (NoteEntity?) -> Pair<String, String>,
 ) {
-    val pending = goAsync()
     val appContext = context.applicationContext
+    suspend fun post() {
+        val note = runCatching {
+            MyKeepDatabase.getInstance(appContext).dao().getNoteByIdOnce(noteId)?.note
+        }.getOrNull()
+        if (note?.isTrashed == true) return
+        val (title, text) = if (note?.isLocked == true) {
+            (if (isLocationArrival) content(null).first else "Vault reminder") to
+                "A locked note has a reminder. Unlock MyKeep to read it."
+        } else {
+            content(note)
+        }
+        NotificationChannels.postReminderNotification(
+            context = appContext,
+            noteId = noteId,
+            title = title,
+            contentText = text,
+            isLocationArrival = isLocationArrival,
+        )
+    }
+    // goAsync() is null when onReceive is called directly (not via a broadcast); then post inline.
+    val pending: BroadcastReceiver.PendingResult? = goAsync()
+    if (pending == null) {
+        runBlocking { post() }
+        return
+    }
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
         try {
-            val note = runCatching {
-                MyKeepDatabase.getInstance(appContext).dao().getNoteByIdOnce(noteId)?.note
-            }.getOrNull()
-            if (note?.isTrashed == true) return@launch
-            val (title, text) = if (note?.isLocked == true) {
-                (if (isLocationArrival) content(null).first else "Vault reminder") to
-                    "A locked note has a reminder. Unlock MyKeep to read it."
-            } else {
-                content(note)
-            }
-            NotificationChannels.postReminderNotification(
-                context = appContext,
-                noteId = noteId,
-                title = title,
-                contentText = text,
-                isLocationArrival = isLocationArrival,
-            )
+            post()
         } finally {
             pending.finish()
         }
