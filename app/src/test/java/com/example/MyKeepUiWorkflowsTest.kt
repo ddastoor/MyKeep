@@ -384,7 +384,8 @@ class MyKeepUiWorkflowsTest {
 
         composeRule.onNodeWithTag("home_search_input").performTextInput("Alpha")
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Alpha Note").assertIsDisplayed()
+        // The note's card (search suggestions may show its title as well).
+        composeRule.onAllNodesWithText("Alpha Note")[0].assertIsDisplayed()
 
         // Open Takeout screen via Drawer
         composeRule.onNodeWithTag("open_drawer_button").performClick()

@@ -1157,7 +1157,6 @@ private fun MyKeepDrawerSheet(
                 onClick = { onNavigate(Routes.TIMELINE) },
                 modifier = Modifier.testTag("drawer_timeline"),
             )
-            InsightDrawerItems(onNavigate)
             NavigationDrawerItem(
                 label = { Text("Archive") },
                 icon = { Icon(Icons.Default.Archive, contentDescription = null) },
@@ -1361,6 +1360,9 @@ private fun MyKeepDrawerSheet(
                 onClick = onOpenWebApp,
                 modifier = Modifier.testTag("drawer_web_app"),
             )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            InsightDrawerItems(onNavigate)
         }
     }
 }

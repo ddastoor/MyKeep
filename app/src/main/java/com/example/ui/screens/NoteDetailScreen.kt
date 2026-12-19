@@ -777,24 +777,6 @@ private fun NoteDetailContent(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Attach document") },
-                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    runCatching { documentPickerLauncher.launch(com.example.insights.DocumentText.PICKER_TYPES) }
-                                },
-                                modifier = Modifier.testTag("menu_attach_document"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Cover…") },
-                                leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showCoverDialog = true
-                                },
-                                modifier = Modifier.testTag("menu_cover"),
-                            )
-                            DropdownMenuItem(
                                 text = { Text("Version History (${currentDetails.versions.size})") },
                                 leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
                                 onClick = {
@@ -1029,6 +1011,24 @@ private fun NoteDetailContent(
                                     }
                                 },
                                 modifier = Modifier.testTag("menu_trash_note"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Attach document") },
+                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    runCatching { documentPickerLauncher.launch(com.example.insights.DocumentText.PICKER_TYPES) }
+                                },
+                                modifier = Modifier.testTag("menu_attach_document"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cover…") },
+                                leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showCoverDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_cover"),
                             )
                         }
                     }

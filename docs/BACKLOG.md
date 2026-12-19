@@ -176,7 +176,7 @@ hidden notification previews, daily note, recurring reminders, Google Calendar, 
 conflicts, sync status, backups, JSON/Markdown/HTML/PDF export, read mode and focus mode, timeline,
 on this day, recent notes, keyboard shortcuts.
 
-Status: **in progress**. Platform notes say where the two apps differ.
+Status: **built on both apps** (Android 1.19.0 and the web app). Platform notes say where the two apps differ.
 
 | # | Feature | Android | Web |
 |---|---|---|---|
@@ -187,11 +187,11 @@ Status: **in progress**. Platform notes say where the two apps differ.
 | 5 | **Automatic tag suggestions:** tags used on the most similar notes are suggested in the editor | yes | yes |
 | 6 | **Expand a short note** as a Gemini bridge task, next to Summarize and Rewrite | yes | yes |
 | 7 | **Better search:** "exact phrase" in quotes, `in:all` / "Search everywhere" toggle for Archive and Trash, text inside PDFs, documents and recognised images, recent search history and suggestions while typing | yes | yes |
-| 8 | **PDF and document attachments:** attach PDF, TXT, Markdown, CSV or other files; text is extracted for search and Ask MyKeep; a preview opens the file | text via PdfRenderer-free parser | text via pdf.js |
+| 8 | **PDF and document attachments:** attach PDF, TXT, Markdown, CSV or other files; text is extracted for search and Ask MyKeep; a preview opens the file | PDF text by rendering pages and ML Kit text recognition (Android has no PDF text API); Word .docx and text files read directly | PDF text via pdf.js; .docx and text files read directly |
 | 9 | **Handwriting and image text recognition:** "Recognise text" on a drawing or image stores the text for search | ML Kit | Tesseract.js (downloads its model on first use) |
 | 10 | **Receipt recognition:** recognised text that looks like a receipt suggests merchant, date and total as the title and a Receipts tag | yes | yes |
 | 11 | **Encrypted backups and password-protected exports:** export all notes (or the current selection) as a file encrypted with a password (AES-GCM, PBKDF2, same scheme as the vault); import it on either app | yes | yes |
-| 12 | **Biometric app lock:** the whole app asks for fingerprint/face (or the device PIN) when opened | BiometricPrompt | passkey (WebAuthn), like the web vault |
+| 12 | **Biometric app lock:** the whole app asks for fingerprint/face (or the device PIN) when opened | BiometricPrompt (fingerprint, face or screen lock) | passkey (Windows Hello, Touch ID, phone) with the vault PIN as fallback |
 | 13 | **Habit tracking:** habits with a tick per day, streaks and a 12-week grid; each habit is a synced note | yes | yes |
 | 14 | **Daily journal:** one journal entry per day with a prompt, optionally created automatically; Reading journal and Project journal templates | yes | yes |
 | 15 | **Daily summary and dashboard:** today's reminders, overdue items, open daily-note tasks, habits left today, a resurfaced note and stats, with cards the user can show, hide and reorder | yes | yes |
@@ -201,15 +201,24 @@ Status: **in progress**. Platform notes say where the two apps differ.
 | 19 | **Map view:** notes with a place on an OpenStreetMap map | OSM tiles | OSM tiles |
 | 20 | **Custom note covers:** pick an image attachment or a colour gradient as the card's cover | yes | yes |
 | 21 | **Custom note ordering:** drag notes into your own order (Sort: Custom) | yes | yes |
-| 22 | **Undo and redo in the editor** (the web has it; Android catches up) | yes | already built |
-| 23 | **Floating quick note:** a small always-on-top window for jotting | bubble-style overlay activity | Document Picture-in-Picture (Chrome, Edge) |
-| 24 | **Cross-device clipboard:** "Send clipboard to my devices" puts the text in a synced Clipboard note; the other app offers to copy the newest clip | yes | yes |
+| 22 | **Undo and redo in the editor** | already built | already built |
+| 23 | **Floating quick note:** a small always-on-top window for jotting | a small floating window over the current app (drawer: Floating quick note) | Document Picture-in-Picture in Chrome and Edge; a pop-up window elsewhere |
+| 24 | **Cross-device clipboard:** "Send clipboard to my devices" puts the text in a synced Clipboard note; the other app offers to copy the newest clip | yes (needs Drive sync) | yes (needs Drive sync) |
 
 Notes:
 - Everything runs on the device; nothing needs a paid backend. Gemini answers go through the existing
   copy-and-paste bridge.
 - Habits, journal entries and the clipboard note are ordinary notes marked by `sourceFingerprint`
   (`habit`, `journal:YYYY-MM-DD`, `clipboard`), so Drive sync carries them with no format change.
+- Where to find them: drawer › **Insights** (Ask MyKeep, Dashboard, Today's journal, Habits, Random note,
+  Knowledge graph, Map, Statistics, Send clipboard, Floating quick note) on both apps; in a note, the
+  **Connections** panel, ⋮ › **Attach document** and ⋮ › **Cover…**; on the home screen the **Recent first /
+  My order** chip (select one note › ⋮ › Move earlier/later on Android, drag on the web); Settings ›
+  **Privacy and backups** (app lock, password-protected backup, journal on start).
+- Only on the web: dragging cards to reorder (Android uses Move earlier/later). Only on Android: nothing;
+  every item has a counterpart on the web.
+- Shared logic is `app/.../domain/Insights.kt` and `web/src/domain/insights.ts`, with the same test
+  cases; encrypted backups are `SecureExport.kt` / `secureExport.ts` and each app reads the other's files.
 
 ## Messaging, Google apps, browser and everyday capture (items 1–13, phone and web)
 
