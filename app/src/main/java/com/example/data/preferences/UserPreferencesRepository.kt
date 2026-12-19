@@ -1,5 +1,8 @@
 package com.example.data.preferences
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.datastore.preferences.core.intPreferencesKey
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -36,6 +39,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val IS_GRID_LAYOUT = booleanPreferencesKey("is_grid_layout")
         val PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val PIN_SALT = stringPreferencesKey("vault_pin_salt")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("vault_pin_failed_attempts")
+        val PIN_LOCKED_UNTIL = longPreferencesKey("vault_pin_locked_until")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
         val DRIVE_LAST_SYNCED = longPreferencesKey("drive_last_synced_at")
@@ -98,24 +103,61 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVaultPin(pin: String) {
         val saltBytes = ByteArray(16).apply { SecureRandom().nextBytes(this) }
         val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
-        val hashHex = sha256("$saltHex:$pin")
+        val hash = withContext(Dispatchers.Default) { PinHasher.hash(pin, saltHex) }
         dataStore.edit {
             it[Keys.PIN_SALT] = saltHex
-            it[Keys.PIN_HASH] = hashHex
+            it[Keys.PIN_HASH] = hash
+            it.remove(Keys.PIN_FAILED_ATTEMPTS)
+            it.remove(Keys.PIN_LOCKED_UNTIL)
         }
     }
 
-    suspend fun verifyVaultPin(pin: String): Boolean {
+    /** Milliseconds until another PIN attempt is allowed (0 when not locked out). */
+    suspend fun vaultLockoutRemainingMillis(now: Long = System.currentTimeMillis()): Long {
+        val until = dataStore.data.first()[Keys.PIN_LOCKED_UNTIL] ?: return 0L
+        return (until - now).coerceAtLeast(0L)
+    }
+
+    /**
+     * Checks [pin]. Wrong attempts count towards a lockout (see [PinLockoutPolicy]); while locked
+     * out every attempt fails without being checked. A correct legacy SHA-256 PIN is re-hashed
+     * with PBKDF2 on the spot.
+     */
+    suspend fun verifyVaultPin(pin: String, now: Long = System.currentTimeMillis()): Boolean {
         val prefs = dataStore.data.first()
         val salt = prefs[Keys.PIN_SALT] ?: return false
         val storedHash = prefs[Keys.PIN_HASH] ?: return false
-        return sha256("$salt:$pin") == storedHash
+        if ((prefs[Keys.PIN_LOCKED_UNTIL] ?: 0L) > now) return false
+
+        val ok = withContext(Dispatchers.Default) { PinHasher.verify(pin, salt, storedHash) }
+        if (ok) {
+            val upgraded = if (PinHasher.isLegacy(storedHash)) {
+                withContext(Dispatchers.Default) { PinHasher.hash(pin, salt) }
+            } else {
+                null
+            }
+            dataStore.edit {
+                it.remove(Keys.PIN_FAILED_ATTEMPTS)
+                it.remove(Keys.PIN_LOCKED_UNTIL)
+                if (upgraded != null) it[Keys.PIN_HASH] = upgraded
+            }
+        } else {
+            dataStore.edit {
+                val failed = (it[Keys.PIN_FAILED_ATTEMPTS] ?: 0) + 1
+                it[Keys.PIN_FAILED_ATTEMPTS] = failed
+                val lockout = PinLockoutPolicy.lockoutMillisAfter(failed)
+                if (lockout > 0) it[Keys.PIN_LOCKED_UNTIL] = now + lockout
+            }
+        }
+        return ok
     }
 
     suspend fun clearVaultPin() {
         dataStore.edit {
             it.remove(Keys.PIN_SALT)
             it.remove(Keys.PIN_HASH)
+            it.remove(Keys.PIN_FAILED_ATTEMPTS)
+            it.remove(Keys.PIN_LOCKED_UNTIL)
             it[Keys.BIOMETRIC_ENABLED] = false
         }
     }
