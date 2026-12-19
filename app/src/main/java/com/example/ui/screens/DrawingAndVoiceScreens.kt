@@ -1,5 +1,11 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.FlowRow
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -111,6 +117,8 @@ fun DrawingCanvasScreen(
     noteId: String,
     viewModel: MyKeepViewModel,
     onDone: () -> Unit,
+    /** Leaving without saving (back arrow or system back). Defaults to [onDone]. */
+    onCancel: () -> Unit = onDone,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -132,10 +140,16 @@ fun DrawingCanvasScreen(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onDone, modifier = Modifier.testTag("drawing_back_button")) {
+                IconButton(onClick = onCancel, modifier = Modifier.testTag("drawing_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel drawing")
                 }
-                Text("Sketch Note", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text(
+                    "Sketch",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(
                     onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
                     enabled = strokes.isNotEmpty(),
@@ -342,6 +356,8 @@ fun VoiceNoteScreen(
     noteId: String,
     viewModel: MyKeepViewModel,
     onDone: () -> Unit,
+    /** Leaving without attaching anything (back arrow or system back). Defaults to [onDone]. */
+    onCancel: () -> Unit = onDone,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -406,7 +422,7 @@ fun VoiceNoteScreen(
             ) {
                 IconButton(onClick = {
                     stopRecording()
-                    onDone()
+                    onCancel()
                 }, modifier = Modifier.testTag("voice_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
@@ -419,6 +435,7 @@ fun VoiceNoteScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -446,7 +463,10 @@ fun VoiceNoteScreen(
                     )
                     Text(statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(
                             onClick = {
                                 if (!hasMicPermission) {
@@ -534,7 +554,7 @@ fun VoiceNoteScreen(
             OutlinedTextField(
                 value = transcript,
                 onValueChange = { transcript = it },
-                label = { Text("Voice note transcript (appended to note)") },
+                placeholder = { Text("Transcript (added to the note)") },
                 minLines = 4,
                 modifier = Modifier
                     .fillMaxWidth()

@@ -1,5 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import com.example.ui.components.bleedHorizontally
+import com.example.ui.components.isTextCramped
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -67,6 +74,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,6 +103,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AttachmentType
@@ -147,6 +157,7 @@ fun HomeScreen(
     var showBulkTagDialog by remember { mutableStateOf(false) }
     var showColorFilterStrip by remember { mutableStateOf(false) }
     val inSelectionMode = uiState.selectedNoteIds.isNotEmpty()
+    val crampedCaptureBar = isTextCramped(380)
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
@@ -240,21 +251,30 @@ fun HomeScreen(
                     }
                 }
 
-                // Type filter chips row
+                // Type filter chips row (scrolls edge to edge)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .bleedHorizontally(16.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NoteTypeFilter.entries.forEach { typeFilter ->
                         FilterChip(
                             selected = uiState.filter.typeFilter == typeFilter,
                             onClick = { onSelectTypeFilter(typeFilter) },
-                            label = { Text(typeFilter.label) },
+                            label = { Text(typeFilter.label, maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("filter_chip_${typeFilter.name.lowercase()}"),
                         )
                     }
+                    FilterChip(
+                        selected = showColorFilterStrip || uiState.filter.colorFilter != null,
+                        onClick = { showColorFilterStrip = !showColorFilterStrip },
+                        label = { Text("Colors", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("toggle_color_filter_button"),
+                    )
                 }
 
                 if (showColorFilterStrip) {
@@ -262,7 +282,9 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .bleedHorizontally(16.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -331,7 +353,9 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Take a note…",
+                            text = if (crampedCaptureBar) "" else "Take a note…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -367,23 +391,25 @@ fun HomeScreen(
                                 Icon(Icons.Default.DocumentScanner, contentDescription = "Scan a document")
                             }
                         }
+                        // Keep-style: the create button sits in the capture bar instead of floating
+                        // over the notes, so it never covers a card.
+                        Spacer(modifier = Modifier.width(4.dp))
+                        FloatingActionButton(
+                            onClick = onCreateTextNote,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("create_note_fab"),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Create new note")
+                        }
                     }
                 }
             }
         },
-        floatingActionButton = {
-            if (uiState.filter.section != NavSection.TRASH) {
-                FloatingActionButton(
-                    onClick = onCreateTextNote,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.testTag("create_note_fab"),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Create new note")
-                }
-            }
-        }
     ) { innerPadding ->
         val allVisibleEmpty = uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty()
 
@@ -406,15 +432,18 @@ fun HomeScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                // Columns follow the available width *and* the user's font scale, so large text gets
+                // fewer, wider cards instead of one word per line.
+                val fontScale = LocalDensity.current.fontScale
                 val columns = when {
                     !uiState.preferences.isGridLayout -> 1
-                    maxWidth >= 840.dp -> 3
-                    else -> 2
+                    maxWidth < 600.dp -> (maxWidth / (150.dp * fontScale)).toInt().coerceIn(1, 2)
+                    else -> (maxWidth / (230.dp * fontScale)).toInt().coerceIn(2, 5)
                 }
 
                 if (columns == 1) {
                     LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
@@ -464,7 +493,7 @@ fun HomeScreen(
                 } else {
                     LazyVerticalStaggeredGrid(
                         columns = StaggeredGridCells.Fixed(columns),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                         verticalItemSpacing = 12.dp,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
@@ -605,7 +634,10 @@ private fun EditorialSearchBar(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 840.dp),
     ) {
         Row(
             modifier = Modifier
@@ -635,7 +667,11 @@ private fun EditorialSearchBar(
                 onValueChange = onQueryChange,
                 placeholder = {
                     Text(
-                        text = if (sectionTitle == "Notes") "Search MyKeep notes…" else "Search $sectionTitle…",
+                        text = when {
+                            isTextCramped(400) -> "Search"
+                            sectionTitle == "Notes" -> "Search your notes"
+                            else -> "Search $sectionTitle"
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -658,13 +694,6 @@ private fun EditorialSearchBar(
                     .weight(1f)
                     .testTag("home_search_input"),
             )
-
-            IconButton(
-                onClick = onToggleColorFilter,
-                modifier = Modifier.testTag("toggle_color_filter_button"),
-            ) {
-                Icon(Icons.Default.Palette, contentDescription = "Filter by color")
-            }
 
             IconButton(
                 onClick = onToggleLayout,
@@ -771,7 +800,7 @@ private fun MultiSelectBar(
 private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = 4.dp, bottom = 2.dp),
     )
@@ -839,7 +868,7 @@ private fun EditorialNoteCard(
                 if (details.note.title.isNotBlank()) {
                     Text(
                         text = details.note.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -985,12 +1014,14 @@ private fun EditorialNoteCard(
                         )
                     }
                     if (details.tags.isNotEmpty()) {
-                        Row(
+                        // Chips wrap inside the card (no nested scrolling in a tappable card). Cards
+                        // show the tag's own name; the full path is in the drawer and the note.
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             details.tags.take(3).forEach { tag ->
-                                val crumb = tagBreadcrumbs[tag.id] ?: tag.name
+                                val crumb = tag.name
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
