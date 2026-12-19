@@ -523,10 +523,11 @@ class NotesRepository(
      */
     suspend fun toggleChecklistItem(noteId: String, itemId: String, moveCheckedToBottom: Boolean = false) {
         val current = dao.getNoteByIdOnce(noteId) ?: return
-        val toggled = current.sortedChecklist.map {
-            if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
-        }
-        val updated = if (moveCheckedToBottom) {
+        // Sub-checklists: ticking a parent ticks its children, and the last child ticks the parent.
+        val toggled = com.example.domain.SubChecklists.toggleItems(current.sortedChecklist, itemId)
+        // Moving one item to the bottom would tear it out of its group, so nested lists stay in place.
+        val nested = toggled.any { it.indentLevel > 0 }
+        val updated = if (moveCheckedToBottom && !nested) {
             moveItemAfterToggle(toggled, itemId).mapIndexed { idx, item -> item.copy(sortOrder = idx) }
         } else {
             toggled

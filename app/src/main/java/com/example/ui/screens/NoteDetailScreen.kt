@@ -324,6 +324,7 @@ private fun NoteDetailContent(
     var showWhenDoneDialog by remember { mutableStateOf(false) }
     var showShareLiveDialog by remember { mutableStateOf(false) }
     var showGoogleAppsDialog by remember { mutableStateOf(false) }
+    var showPowerTools by remember { mutableStateOf(false) }
     var openPerson by remember { mutableStateOf<com.example.data.local.NoteContactEntity?>(null) }
     var showSetPasswordDialog by remember { mutableStateOf(false) }
 
@@ -800,6 +801,15 @@ private fun NoteDetailContent(
                                     modifier = Modifier.testTag("menu_share_live"),
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("List & reminder tools…") },
+                                leadingIcon = { Icon(Icons.Default.Checklist, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showPowerTools = true
+                                },
+                                modifier = Modifier.testTag("menu_power_tools"),
+                            )
                             DropdownMenuItem(
                                 text = { Text("Google apps…") },
                                 leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null) },
@@ -1361,10 +1371,9 @@ private fun NoteDetailContent(
                             viewModel.emitMessage(READ_ONLY_MESSAGE)
                         } else {
                             pushUndoState()
-                            val toggled = checklistDraft.map {
-                                if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
-                            }
-                            checklistDraft = if (moveCheckedToBottom) {
+                            // Sub-checklists: a parent ticks its children; the last child ticks its parent.
+                            val toggled = com.example.domain.SubChecklists.toggleItems(checklistDraft, itemId)
+                            checklistDraft = if (moveCheckedToBottom && toggled.none { it.indentLevel > 0 }) {
                                 NotesRepository.moveItemAfterToggle(toggled, itemId)
                                     .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
                             } else {
@@ -1390,8 +1399,13 @@ private fun NoteDetailContent(
                     },
                     onToggleIndent = { itemId ->
                         pushUndoState()
-                        checklistDraft = checklistDraft.map {
-                            if (it.id == itemId) it.copy(indentLevel = if (it.indentLevel == 0) 1 else 0) else it
+                        // Indent one level deeper (up to 3, under the item above); past the deepest, back to 0.
+                        val indents = checklistDraft.map { it.indentLevel }
+                        checklistDraft = checklistDraft.mapIndexed { i, it ->
+                            if (it.id != itemId) it else {
+                                val deeper = com.example.domain.SubChecklists.indent(indents, i, deeper = true)
+                                it.copy(indentLevel = if (deeper == it.indentLevel) 0 else deeper)
+                            }
                         }
                     },
                     onDeleteItem = { itemId ->
@@ -1634,6 +1648,15 @@ private fun NoteDetailContent(
         )
     }
 
+    if (showPowerTools) {
+        com.example.power.NotePowerToolsDialog(
+            details = currentDetails,
+            viewModel = viewModel,
+            onDismiss = { showPowerTools = false },
+            onLaunch = onLaunchExternalIntent,
+            beforeAction = { if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false) },
+        )
+    }
     if (showGoogleAppsDialog) {
         GoogleAppsNoteDialog(
             details = currentDetails,
@@ -1883,6 +1906,7 @@ private fun ChecklistSection(
             .fillMaxWidth()
             .testTag("checklist_section"),
     ) {
+        com.example.power.ChecklistTotalsRow(items)
         // Checklist Superpowers Header & Progress Bar
         Surface(
             shape = RoundedCornerShape(14.dp),

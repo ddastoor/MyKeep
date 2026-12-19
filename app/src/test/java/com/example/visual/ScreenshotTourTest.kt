@@ -229,7 +229,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private val railLabels = mapOf(
         "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import Keep",
         "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
-        "drawer_gemini" to "Gemini",
+        "drawer_gemini" to "Gemini", "drawer_organise" to "Organise",
     )
 
     /** Phones use the modal drawer; wide layouts (>= 840dp) use a navigation rail instead. */
@@ -291,6 +291,34 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         if (openDrawerItem("drawer_archive")) shot("09_archive")
         if (openDrawerItem("drawer_trash")) shot("10_trash")
         if (openDrawerItem("drawer_reminders")) shot("11_reminders")
+    }
+
+    @Test
+    fun organiseAndLists() {
+        runBlocking {
+            repository.createNote(
+                title = "Market run",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(
+                    ChecklistSnapshotItem("Fruit", false, 0),
+                    ChecklistSnapshotItem("2 x Mangoes @ ₹60", true, 1),
+                    ChecklistSnapshotItem("Bananas ₹40", false, 1),
+                    ChecklistSnapshotItem("Pay rent on friday", false, 0),
+                ),
+            )
+            val prefs = com.example.power.PowerPrefs.get(ApplicationProvider.getApplicationContext())
+            prefs.saveFolders(listOf(com.example.domain.SmartFolder(name = "Open lists", hasOpenItems = true, noteType = NoteType.CHECKLIST)))
+            prefs.saveRules(listOf(com.example.domain.ColorRule(kind = com.example.domain.ColorRule.TEXT, value = "urgent", colorKey = "CORAL")))
+        }
+        launch()
+        openDrawerItem("drawer_organise")
+        waitForTag("organise_back")
+        shot("60_organise_folders")
+        listOf("board", "week", "packing", "capture", "cleanup", "colors").forEachIndexed { i, tab ->
+            val tag = "organise_tab_" + com.example.power.OrganiseTab.entries[i + 1].name.lowercase()
+            clickTag(tag)
+            shot("6${i + 1}_organise_$tab")
+        }
     }
 
     @Test

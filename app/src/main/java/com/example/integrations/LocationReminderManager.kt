@@ -95,6 +95,8 @@ object NotificationChannels {
             .apply {
                 // Notes with a "when done" action: Done archives or starts the self-destruct countdown.
                 if (withDoneAction) addAction(0, "Done", WhenDoneRunner.actionIntent(context, WhenDoneRunner.ACTION_DONE, noteId))
+                // Nag mode: "Done, stop reminding" on reminders that repeat every 10 minutes.
+                if (!isLocationArrival) com.example.power.NagMode.addStopAction(this, context, noteId)
                 // Snooze: 1 hour, this evening (until 5 pm), tomorrow morning. Not for arrivals at a place.
                 if (!isLocationArrival) {
                     SnoozeReceiver.buttonLabels(withDoneAction).forEach { o ->
@@ -167,6 +169,7 @@ internal fun BroadcastReceiver.postRespectingVault(
             isLocationArrival = isLocationArrival,
             withDoneAction = note != null && note.whenDone != null && note.doneAt == null,
         )
+        if (!isLocationArrival) com.example.power.NagMode.onReminderFired(appContext, noteId)
     }
     // goAsync() is null when onReceive is called directly (not via a broadcast); then post inline.
     val pending: BroadcastReceiver.PendingResult? = goAsync()

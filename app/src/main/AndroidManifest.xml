@@ -26,6 +26,9 @@
 
     <!-- Clock Alarm & Cross-App Calendar Sync -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Screenshot inbox: asked for only when the user turns it on -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
@@ -200,6 +203,22 @@
         <receiver
             android:name=".integrations.SnoozeReceiver"
             android:exported="false" />
+
+        <!-- Nag mode, the quick-add notification (organising and list power features) -->
+        <receiver
+            android:name=".power.NagStopReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".power.QuickAddReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".power.QuickAddBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".integrations.LockScreenNoteReceiver"

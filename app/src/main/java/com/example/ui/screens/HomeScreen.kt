@@ -115,6 +115,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1078,7 +1079,9 @@ private fun EditorialNoteCard(
     onDeleteForever: () -> Unit,
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tint = NoteColorTint.fromKey(details.note.colorKey)
+    // Note colors by rule: notes left in the default color take the first matching rule's color.
+    val colorRules by com.example.power.PowerPrefs.get(androidx.compose.ui.platform.LocalContext.current).colorRules.collectAsState()
+    val tint = NoteColorTint.fromKey(remember(details, colorRules) { com.example.domain.ColorRule.effectiveColor(details, colorRules) })
     val bgColor = tint.background(isDark)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else tint.border(isDark)
     val borderWidth = if (isSelected) 2.5.dp else 1.dp

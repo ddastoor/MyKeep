@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ViewTimeline
+import androidx.compose.material.icons.filled.ViewKanban
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -130,6 +131,9 @@ object Routes {
     const val TIMELINE = "timeline"
     const val SHARED_LISTS = "shared_lists"
     const val GEMINI = "gemini"
+    const val ORGANISE = "organise?tab={tab}"
+
+    fun organise(tab: String? = null): String = if (tab == null) "organise" else "organise?tab=$tab"
 
     fun noteDetail(noteId: String, startInEditMode: Boolean): String =
         "note/$noteId?edit=$startInEditMode"
@@ -333,6 +337,15 @@ fun MyKeepApp(
     }
 
     MyKeepTheme(darkTheme = darkTheme) {
+        // Organising and list power features: trash heads-up, quick add, Gmail label, screenshots, live links.
+        com.example.power.PowerBackgroundEffects(
+            viewModel = viewModel,
+            onOpenOrganise = { tab -> navigateMain(Routes.organise(tab)) },
+            onOpenTrash = {
+                viewModel.setSection(NavSection.TRASH)
+                scope.launch(Dispatchers.Main.immediate) { navController.popBackStack(Routes.HOME, inclusive = false) }
+            },
+        )
         Box(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isExpandedScreen = maxWidth >= 840.dp
@@ -577,6 +590,18 @@ fun MyKeepApp(
                                 onBack = { navController.popBackStack() },
                             )
                         }
+                        composable(
+                            route = Routes.ORGANISE,
+                            arguments = listOf(navArgument("tab") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                        ) { entry ->
+                            com.example.power.OrganiseScreen(
+                                viewModel = viewModel,
+                                initialTab = entry.arguments?.getString("tab"),
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                onLaunch = { intent -> runCatching { context.startActivity(intent) } },
+                            )
+                        }
                         composable(Routes.SHARED_LISTS) {
                             SharedListsScreen(
                                 viewModel = viewModel,
@@ -714,6 +739,12 @@ fun MyKeepApp(
                                 onClick = { navController.navigate(Routes.SYNC) },
                                 icon = { Icon(Icons.Default.CloudSync, contentDescription = "Sync") },
                                 label = { Text("Sync") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.organise()) },
+                                icon = { Icon(Icons.Default.ViewKanban, contentDescription = "Organise and lists") },
+                                label = { Text("Organise") },
                             )
                             NavigationRailItem(
                                 selected = false,
@@ -1086,6 +1117,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.TAKEOUT) },
                 modifier = Modifier.testTag("drawer_takeout"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Organise & lists") },
+                icon = { Icon(Icons.Default.ViewKanban, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.organise()) },
+                modifier = Modifier.testTag("drawer_organise"),
             )
             NavigationDrawerItem(
                 label = { Text("Shared lists") },
