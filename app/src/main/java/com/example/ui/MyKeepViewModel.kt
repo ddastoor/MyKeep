@@ -861,7 +861,16 @@ class MyKeepViewModel(
     }
 
     suspend fun verifyAndUnlockVault(pin: String): Boolean {
+        val wait = preferencesRepository.vaultLockoutRemainingMillis()
+        if (wait > 0) {
+            emitMessage("Too many wrong PINs. Try again in ${(wait + 999) / 1000}s.")
+            return false
+        }
         val ok = preferencesRepository.verifyVaultPin(pin)
+        if (!ok) {
+            val lockout = preferencesRepository.vaultLockoutRemainingMillis()
+            if (lockout > 0) emitMessage("Too many wrong PINs. Vault locked for ${(lockout + 999) / 1000}s.")
+        }
         if (ok) {
             _vaultUnlocked.value = true
         }

@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import com.example.ui.components.FormMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import com.example.ui.components.isTextCramped
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,6 +105,9 @@ fun HierarchicalTagsScreen(
         out
     }
 
+    val crampedHeader = isTextCramped(400)
+    val crampedRows = isTextCramped(380)
+
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -112,25 +124,39 @@ fun HierarchicalTagsScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Hierarchical Tags", style = MaterialTheme.typography.headlineSmall)
-                    Text(
+                    Text("Tags", style = MaterialTheme.typography.headlineSmall)
+                    if (!crampedHeader) Text(
                         "Nest tags infinitely — parent tags roll up all sub-tags.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Button(
-                    onClick = {
-                        createDialogParentId = null
-                        showCreateDialog = true
-                    },
-                    modifier = Modifier
-                        .padding(end = 8.dp)
-                        .testTag("create_root_tag_button"),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("New Tag")
+                if (crampedHeader) {
+                    FilledIconButton(
+                        onClick = {
+                            createDialogParentId = null
+                            showCreateDialog = true
+                        },
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag("create_root_tag_button"),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "New tag")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            createDialogParentId = null
+                            showCreateDialog = true
+                        },
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag("create_root_tag_button"),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New tag", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -140,6 +166,8 @@ fun HierarchicalTagsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
                     .padding(32.dp)
                     .testTag("empty_tags_state"),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -222,6 +250,8 @@ fun HierarchicalTagsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = node.tag.name,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -232,30 +262,72 @@ fun HierarchicalTagsScreen(
                                 )
                             }
 
-                            IconButton(
-                                onClick = {
-                                    createDialogParentId = node.tag.id
-                                    showCreateDialog = true
-                                },
-                                modifier = Modifier.testTag("add_child_tag_${node.tag.name}"),
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Add sub-tag under ${node.tag.name}")
-                            }
-                            IconButton(
-                                onClick = { editingTag = node.tag },
-                                modifier = Modifier.testTag("edit_tag_${node.tag.name}"),
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit tag ${node.tag.name}")
-                            }
-                            IconButton(
-                                onClick = { onDeleteTag(node.tag.id) },
-                                modifier = Modifier.testTag("delete_tag_${node.tag.name}"),
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Delete tag ${node.tag.name}",
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                            if (crampedRows) {
+                                var menuOpen by remember { mutableStateOf(false) }
+                                Box {
+                                    IconButton(
+                                        onClick = { menuOpen = true },
+                                        modifier = Modifier.testTag("tag_menu_${node.tag.name}"),
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Actions for ${node.tag.name}")
+                                    }
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Add sub-tag") },
+                                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                createDialogParentId = node.tag.id
+                                                showCreateDialog = true
+                                            },
+                                            modifier = Modifier.testTag("add_child_tag_${node.tag.name}"),
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Edit") },
+                                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                editingTag = node.tag
+                                            },
+                                            modifier = Modifier.testTag("edit_tag_${node.tag.name}"),
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onDeleteTag(node.tag.id)
+                                            },
+                                            modifier = Modifier.testTag("delete_tag_${node.tag.name}"),
+                                        )
+                                    }
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        createDialogParentId = node.tag.id
+                                        showCreateDialog = true
+                                    },
+                                    modifier = Modifier.testTag("add_child_tag_${node.tag.name}"),
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Add sub-tag under ${node.tag.name}")
+                                }
+                                IconButton(
+                                    onClick = { editingTag = node.tag },
+                                    modifier = Modifier.testTag("edit_tag_${node.tag.name}"),
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit tag ${node.tag.name}")
+                                }
+                                IconButton(
+                                    onClick = { onDeleteTag(node.tag.id) },
+                                    modifier = Modifier.testTag("delete_tag_${node.tag.name}"),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete tag ${node.tag.name}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }
