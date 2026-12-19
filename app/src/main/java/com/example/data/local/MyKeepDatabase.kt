@@ -10,9 +10,9 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
-import android.content.Context
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import android.content.Context
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -51,6 +51,16 @@ interface MyKeepDao {
 
     @Query("DELETE FROM notes WHERE isTrashed = 1")
     suspend fun emptyTrash()
+
+    @Query("UPDATE notes SET lastOpenedAt = :openedAt WHERE id = :noteId")
+    suspend fun markNoteOpened(noteId: String, openedAt: Long)
+
+    /** Archives or unarchives without touching updatedAt, so notes keep their real edit date. */
+    @Query("UPDATE notes SET isArchived = :archived, isDirty = 1 WHERE id IN (:noteIds)")
+    suspend fun setArchivedKeepingEditDate(noteIds: List<String>, archived: Boolean)
+
+    @Query("SELECT * FROM notes WHERE isTrashed = 0 AND title != ''")
+    suspend fun getTitledNotesOnce(): List<NoteEntity>
 
     @Query("UPDATE notes SET isDirty = 0 WHERE id IN (:noteIds)")
     suspend fun markNotesClean(noteIds: List<String>)
@@ -109,6 +119,13 @@ interface MyKeepDao {
     @Query("SELECT * FROM note_versions WHERE noteId = :noteId ORDER BY savedAt DESC")
     fun observeVersionsForNote(noteId: String): Flow<List<NoteVersionEntity>>
 
+    /** Keeps the newest [keep] versions of a note and deletes the rest. */
+    @Query(
+        "DELETE FROM note_versions WHERE noteId = :noteId AND id NOT IN " +
+            "(SELECT id FROM note_versions WHERE noteId = :noteId ORDER BY savedAt DESC LIMIT :keep)"
+    )
+    suspend fun pruneVersions(noteId: String, keep: Int)
+
     // Templates
     @Query("SELECT * FROM note_templates ORDER BY isBuiltIn DESC, name ASC")
     fun observeTemplates(): Flow<List<NoteTemplateEntity>>
@@ -147,7 +164,7 @@ interface MyKeepDao {
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -157,17 +174,21 @@ abstract class MyKeepDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MyKeepDatabase? = null
 
+        const val DATABASE_NAME = "mykeep_editorial.db"
+
         fun getInstance(context: Context): MyKeepDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    MyKeepDatabase::class.java,
-                    "mykeep_editorial.db"
-                ).addMigrations(*ALL_MIGRATIONS)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: build(context).also { INSTANCE = it }
             }
         }
+
+        /** Builds the on-disk database with every migration; also used by the migration tests. */
+        fun build(context: Context, name: String = DATABASE_NAME): MyKeepDatabase =
+            Room.databaseBuilder(context.applicationContext, MyKeepDatabase::class.java, name)
+                .addMigrations(*ALL_MIGRATIONS)
+                // Only a downgrade (installing an older APK over a newer one) may wipe data.
+                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                .build()
     }
 }
 
@@ -185,4 +206,12 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
  * step has a migration here: bump the @Database version, add a Migration and list it, and add a
  * test in MyKeepMigrationTest against the exported schema in app/schemas.
  */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+/** v2 → v3: notes.lastOpenedAt for auto-archive. Existing notes count as opened when last edited. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN lastOpenedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE notes SET lastOpenedAt = updatedAt")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)

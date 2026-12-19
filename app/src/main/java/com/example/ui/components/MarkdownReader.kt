@@ -32,12 +32,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -90,13 +97,19 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     return blocks
 }
 
+/** Opens the note a `[[link]]` points to; provided by [MarkdownEntityReader]. */
+private val LocalNoteLinkHandler = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
 @Composable
 private fun renderInlineMarkdown(text: String): AnnotatedString {
     val primaryColor = MaterialTheme.colorScheme.primary
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
-    return remember(text, primaryColor, codeBg) {
+    val linkHandler = LocalNoteLinkHandler.current
+    val latestHandler by rememberUpdatedState(linkHandler)
+    val linksEnabled = linkHandler != null
+    return remember(text, primaryColor, codeBg, linksEnabled) {
         buildAnnotatedString {
-            val tokenRegex = Regex("""(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))""")
+            val tokenRegex = Regex("""(\[\[[^\[\]\n]+]]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))""")
             var cursor = 0
             for (match in tokenRegex.findAll(text)) {
                 if (match.range.first > cursor) {
@@ -104,6 +117,25 @@ private fun renderInlineMarkdown(text: String): AnnotatedString {
                 }
                 val token = match.value
                 when {
+                    token.startsWith("[[") && token.endsWith("]]") -> {
+                        val target = token.drop(2).dropLast(2).trim()
+                        val linkStyle = SpanStyle(
+                            color = primaryColor,
+                            fontWeight = FontWeight.SemiBold,
+                            background = primaryColor.copy(alpha = 0.08f),
+                        )
+                        if (linksEnabled) {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "note:$target",
+                                    styles = TextLinkStyles(style = linkStyle),
+                                    linkInteractionListener = { latestHandler?.invoke(target) },
+                                )
+                            ) { append(target) }
+                        } else {
+                            withStyle(linkStyle) { append(target) }
+                        }
+                    }
                     token.startsWith("**") && token.endsWith("**") -> {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                             append(token.drop(2).dropLast(2))
@@ -155,6 +187,33 @@ private fun renderInlineMarkdown(text: String): AnnotatedString {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MarkdownEntityReader(
+    bodyText: String,
+    onCopySnippet: (String) -> Unit,
+    onDialPhone: (String) -> Unit,
+    onSmsPhone: (String) -> Unit,
+    onSendEmail: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onOpenCoordinates: (Double, Double) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenNoteLink: ((String) -> Unit)? = null,
+) {
+    CompositionLocalProvider(LocalNoteLinkHandler provides onOpenNoteLink) {
+        MarkdownEntityReaderContent(
+            bodyText = bodyText,
+            onCopySnippet = onCopySnippet,
+            onDialPhone = onDialPhone,
+            onSmsPhone = onSmsPhone,
+            onSendEmail = onSendEmail,
+            onOpenUrl = onOpenUrl,
+            onOpenCoordinates = onOpenCoordinates,
+            modifier = modifier,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MarkdownEntityReaderContent(
     bodyText: String,
     onCopySnippet: (String) -> Unit,
     onDialPhone: (String) -> Unit,

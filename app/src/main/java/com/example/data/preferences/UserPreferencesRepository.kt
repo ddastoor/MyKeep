@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,6 +30,9 @@ data class UserPreferences(
     val autoSyncCalendar: Boolean = true,
     val autoSyncTasks: Boolean = true,
     val lockCheckboxesInReadMode: Boolean = false,
+    /** Archive notes not opened for this many months; 0 turns auto-archive off. */
+    val autoArchiveMonths: Int = 0,
+    val autoArchiveLastRunAt: Long = 0L,
     /** Ticking a checklist item moves it below the open items. */
     val moveCheckedToBottom: Boolean = true,
 )
@@ -49,6 +53,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
         val AUTO_SYNC_TASKS = booleanPreferencesKey("auto_sync_tasks")
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
+        val AUTO_ARCHIVE_MONTHS = intPreferencesKey("auto_archive_months")
+        val AUTO_ARCHIVE_LAST_RUN = longPreferencesKey("auto_archive_last_run")
         val MOVE_CHECKED_TO_BOTTOM = booleanPreferencesKey("move_checked_to_bottom")
     }
 
@@ -63,6 +69,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             autoSyncCalendar = prefs[Keys.AUTO_SYNC_CALENDAR] ?: true,
             autoSyncTasks = prefs[Keys.AUTO_SYNC_TASKS] ?: true,
             lockCheckboxesInReadMode = prefs[Keys.LOCK_CHECKBOXES_READ] ?: false,
+            autoArchiveMonths = prefs[Keys.AUTO_ARCHIVE_MONTHS] ?: 0,
+            autoArchiveLastRunAt = prefs[Keys.AUTO_ARCHIVE_LAST_RUN] ?: 0L,
             moveCheckedToBottom = prefs[Keys.MOVE_CHECKED_TO_BOTTOM] ?: true,
         )
     }
@@ -77,6 +85,14 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setLockCheckboxesInReadMode(locked: Boolean) {
         dataStore.edit { it[Keys.LOCK_CHECKBOXES_READ] = locked }
+    }
+
+    suspend fun setAutoArchiveMonths(months: Int) {
+        dataStore.edit { it[Keys.AUTO_ARCHIVE_MONTHS] = months.coerceAtLeast(0) }
+    }
+
+    suspend fun setAutoArchiveLastRunAt(millis: Long) {
+        dataStore.edit { it[Keys.AUTO_ARCHIVE_LAST_RUN] = millis }
     }
 
     suspend fun setMoveCheckedToBottom(enabled: Boolean) {

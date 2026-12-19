@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -141,7 +142,13 @@ import com.example.data.repository.NotesRepository
 import com.example.domain.Recurrence
 import com.example.domain.GroceryAisles
 import com.example.data.local.NoteType
-import com.example.data.local.NoteVersionEntity
+import com.example.domain.NoteLinks
+import com.example.domain.SmartDateParser
+import com.example.ui.components.FocusModeEditor
+import com.example.ui.components.LinkingBodyField
+import com.example.ui.components.NoteConnectionsSection
+import com.example.ui.components.SmartDateSuggestionCard
+import com.example.ui.components.VersionHistoryDialog
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.integrations.CrossAppSyncModule
@@ -180,6 +187,8 @@ fun NoteDetailScreen(
     onOpenVoiceRecorder: (String) -> Unit,
     onLaunchExternalIntent: (Intent) -> Unit,
     modifier: Modifier = Modifier,
+    /** Opens another note, e.g. from a `[[link]]` or a backlink; the Boolean starts it in EDIT mode. */
+    onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -189,6 +198,9 @@ fun NoteDetailScreen(
 
     val details by viewModel.repository.observeNote(noteId).collectAsStateWithLifecycle(initialValue = null)
     val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+    val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    LaunchedEffect(noteId) { viewModel.markNoteOpened(noteId) }
 
     // Core Vim-inspired interaction mode: existing notes strictly open in READ mode!
     var mode by remember(noteId) {
@@ -217,6 +229,8 @@ fun NoteDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     // Index into the note's image attachments shown full screen, or null when closed.
     var fullScreenImageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var focusMode by remember(noteId) { mutableStateOf(false) }
+    val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
@@ -292,6 +306,25 @@ fun NoteDetailScreen(
     }
 
     BackHandler { handleBack() }
+
+    /** Saves any edits, then opens the note a `[[link]]` points to, creating it if needed. */
+    fun openLinkTarget(target: String) {
+        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true, label = "Saved before following a link")
+        val existing = NoteLinks.resolve(target, allNotes)
+        if (existing != null) {
+            onOpenNote(existing.note.id, false)
+        } else {
+            scope.launch {
+                val newId = viewModel.repository.createNote(title = target.trim())
+                onOpenNote(newId, true)
+            }
+        }
+    }
+
+    fun openNoteById(id: String) {
+        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true, label = "Saved before opening a linked note")
+        onOpenNote(id, false)
+    }
 
     // Zero-permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -547,6 +580,18 @@ fun NoteDetailScreen(
                                         },
                                     )
                                 }
+                            }
+                            if (noteTypeDraft == NoteType.TEXT) {
+                                DropdownMenuItem(
+                                    text = { Text("Focus mode") },
+                                    leadingIcon = { Icon(Icons.Default.OpenInFull, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        switchMode(NoteInteractionMode.EDIT)
+                                        focusMode = true
+                                    },
+                                    modifier = Modifier.testTag("menu_focus_mode"),
+                                )
                             }
                             DropdownMenuItem(
                                 text = { Text("Version History (${currentDetails.versions.size})") },
@@ -828,6 +873,14 @@ fun NoteDetailScreen(
                                 Icon(Icons.Default.Mic, contentDescription = "Add voice note")
                             }
                         }
+                        if (mode == NoteInteractionMode.EDIT && noteTypeDraft == NoteType.TEXT) {
+                            IconButton(
+                                onClick = { focusMode = true },
+                                modifier = Modifier.testTag("dock_focus_button"),
+                            ) {
+                                Icon(Icons.Default.OpenInFull, contentDescription = "Focus mode")
+                            }
+                        }
                         IconButton(
                             onClick = { showVersionSheet = true },
                             modifier = Modifier.testTag("dock_history_button"),
@@ -893,6 +946,36 @@ fun NoteDetailScreen(
                         .fillMaxWidth()
                         .testTag("note_title_input"),
                 )
+            }
+
+            // Smart dates: offer a reminder for "call mom tomorrow 6pm" style phrases while editing
+            if (mode == NoteInteractionMode.EDIT) {
+                val dateMatch = remember(titleDraft, bodyDraft, checklistDraft) {
+                    val text = buildString {
+                        appendLine(titleDraft)
+                        appendLine(bodyDraft)
+                        checklistDraft.forEach { appendLine(it.text) }
+                    }
+                    SmartDateParser.parse(text)
+                }
+                // Only offer dates typed in this editing session, not ones already in the note.
+                val textBeforeEditing = remember(noteId) {
+                    NoteLinks.linkableText(currentDetails) + "\n" + currentDetails.note.title
+                }.lowercase()
+                if (dateMatch != null &&
+                    dateMatch.phrase.lowercase() !in dismissedDatePhrases &&
+                    dateMatch.phrase.lowercase() !in textBeforeEditing &&
+                    currentDetails.note.reminderTimeMillis != dateMatch.triggerAtMillis
+                ) {
+                    SmartDateSuggestionCard(
+                        match = dateMatch,
+                        onSetReminder = {
+                            viewModel.setTimeReminder(noteId, dateMatch.triggerAtMillis)
+                            dismissedDatePhrases.add(dateMatch.phrase.lowercase())
+                        },
+                        onDismiss = { dismissedDatePhrases.add(dateMatch.phrase.lowercase()) },
+                    )
+                }
             }
 
             Recurrence.parse(currentDetails.note.recurrenceRule)?.let { recurrence ->
@@ -1038,23 +1121,24 @@ fun NoteDetailScreen(
                             onOpenCoordinates = { lat, lng ->
                                 onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
                             },
+                            onOpenNoteLink = ::openLinkTarget,
                         )
                     }
                 } else {
-                    OutlinedTextField(
+                    LinkingBodyField(
                         value = bodyDraft,
                         onValueChange = {
                             pushUndoState()
                             bodyDraft = it
                         },
-                        placeholder = { Text("Note  ·  Markdown supported") },
+                        allNotes = allNotes,
+                        currentNoteId = noteId,
+                        placeholder = { Text("Note  ·  Markdown supported, [[ to link a note") },
                         minLines = 8,
                         textStyle = MaterialTheme.typography.bodyLarge,
                         colors = borderlessFieldColors(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("note_body_input"),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -1121,6 +1205,18 @@ fun NoteDetailScreen(
                     }
                 }
             }
+
+            // Note links and backlinks
+            val outgoingLinks = remember(currentDetails, allNotes) { NoteLinks.outgoingLinks(currentDetails, allNotes) }
+            val backlinks = remember(currentDetails.note.id, currentDetails.note.title, allNotes) {
+                NoteLinks.backlinks(currentDetails.note.id, currentDetails.note.title, allNotes)
+            }
+            NoteConnectionsSection(
+                outgoing = outgoingLinks,
+                backlinks = backlinks,
+                onOpenNote = ::openNoteById,
+                onCreateLinkedNote = ::openLinkTarget,
+            )
 
             // Footer timestamp
             val editedLabel = remember(currentDetails.note.updatedAt) {
@@ -1194,15 +1290,35 @@ fun NoteDetailScreen(
 
     // Version History Dialog
     if (showVersionSheet) {
+        val draftText = remember(bodyDraft, checklistDraft) {
+            versionComparableText(bodyDraft, checklistDraft.map { it.text to it.isChecked })
+        }
         VersionHistoryDialog(
             versions = currentDetails.sortedVersions,
+            currentTitle = titleDraft,
+            currentText = draftText,
+            versionText = { ver ->
+                versionComparableText(
+                    ver.bodySnapshot,
+                    viewModel.repository.decodeChecklist(ver.checklistJsonSnapshot).map { it.text to it.isChecked },
+                )
+            },
             onRestore = { version ->
+                val unsavedEdits = if (mode == NoteInteractionMode.EDIT) {
+                    currentDetails.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft) to checklistDraft
+                } else {
+                    null
+                }
                 titleDraft = version.titleSnapshot
                 bodyDraft = version.bodySnapshot
                 showVersionSheet = false
                 isSavingDraft = true
                 scope.launch {
                     try {
+                        // Save unsaved edits first so they are in history too and can be restored.
+                        unsavedEdits?.let { (note, items) ->
+                            viewModel.repository.saveNoteEdits(note, items, recordVersion = true, versionLabel = "Unsaved edits before restore")
+                        }
                         viewModel.repository.restoreVersion(noteId, version)
                         initializedFromDb = false
                         mode = NoteInteractionMode.READ
@@ -1291,6 +1407,31 @@ fun NoteDetailScreen(
             )
         }
     }
+    if (focusMode) {
+        FocusModeEditor(
+            title = titleDraft,
+            body = bodyDraft,
+            onTitleChange = {
+                pushUndoState()
+                titleDraft = it
+            },
+            onBodyChange = {
+                pushUndoState()
+                bodyDraft = it
+            },
+            onExit = { focusMode = false },
+            background = pageBackground,
+        )
+    }
+    }
+}
+
+/** Body plus checklist lines, the text compared when previewing a version. */
+private fun versionComparableText(body: String, items: List<Pair<String, Boolean>>): String = buildString {
+    append(body)
+    if (items.isNotEmpty()) {
+        if (body.isNotEmpty()) append('\n')
+        append(items.joinToString("\n") { (text, checked) -> (if (checked) "[x] " else "[ ] ") + text })
     }
 }
 
@@ -1835,65 +1976,6 @@ private fun TagPickerDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
-    )
-}
-
-@Composable
-private fun VersionHistoryDialog(
-    versions: List<NoteVersionEntity>,
-    onRestore: (NoteVersionEntity) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MyKeepModalDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Version History") },
-        text = {
-            if (versions.isEmpty()) {
-                Text("No saved revisions yet. Snapshots are created automatically whenever you exit EDIT mode.")
-            } else {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    versions.forEachIndexed { idx, ver ->
-                        val ts = SimpleDateFormat("MMM d, h:mm:ss a", Locale.getDefault()).format(Date(ver.savedAt))
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "${ver.changeLabel} • $ts",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = ver.titleSnapshot.ifBlank { "(Untitled)" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                if (ver.bodySnapshot.isNotBlank()) {
-                                    Text(
-                                        text = ver.bodySnapshot.take(120),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                TextButton(
-                                    onClick = { onRestore(ver) },
-                                    modifier = Modifier
-                                        .align(Alignment.End)
-                                        .testTag("restore_version_$idx"),
-                                ) {
-                                    Text("Restore This Version")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 

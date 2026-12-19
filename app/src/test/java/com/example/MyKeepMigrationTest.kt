@@ -109,6 +109,28 @@ class MyKeepMigrationTest {
             assertNull(details.note.recurrenceRule)
             assertNull(details.note.nextResetAt)
             assertNull(details.note.lastResetAt)
+            assertEquals(200L, details.note.lastOpenedAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a version 2 database gains lastOpenedAt from each note's edit date`() {
+        createDatabaseAtVersion(2) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   locationRadiusMeters, isGeofenceActive, autoSyncCalendar, createdAt, updatedAt, isDirty, recurrenceRule)
+                   VALUES ('n2', 'Weekly shop', 'Milk', 'TEXT', 'DEFAULT', 0, 0, 0, 0, 150.0, 0, 0, 100, 5000, 0, 'WEEKLY')"""
+            )
+        }
+
+        val db = openCurrent()
+        try {
+            val note = runBlocking { db.dao().getNoteByIdOnce("n2") }!!.note
+            assertEquals("Weekly shop", note.title)
+            assertEquals("WEEKLY", note.recurrenceRule)
+            assertEquals(5000L, note.lastOpenedAt)
         } finally {
             db.close()
         }
