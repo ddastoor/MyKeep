@@ -68,6 +68,7 @@ fun TemplatesScreen(
     onSaveCustomTemplate: (NoteTemplateEntity) -> Unit,
     onDeleteTemplate: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenMeetingNotes: (() -> Unit)? = null,
 ) {
     var showNewDialog by remember { mutableStateOf(false) }
     val isDark = LocalIsDarkTheme.current
@@ -110,6 +111,32 @@ fun TemplatesScreen(
                 .navigationBarsPadding()
                 .testTag("templates_list"),
         ) {
+            if (onOpenMeetingNotes != null) {
+                item(key = "calendar_meeting_notes") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenMeetingNotes)
+                            .testTag("template_card_calendar_meeting"),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "WORK • FROM YOUR CALENDAR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text("Meeting Notes from Calendar", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = "Pick the current or next meeting; title, time, place, attendees and agenda are filled in.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             items(templates, key = { it.id }) { tpl ->
                 val tint = NoteColorTint.fromKey(tpl.defaultColorKey)
                 Surface(

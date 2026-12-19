@@ -25,11 +25,15 @@ import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
 import com.example.data.repository.TagTreeNode
+import com.example.domain.DuplicateFinder
+import com.example.domain.Recurrence
 import com.example.domain.TakeoutImportEngine
 import com.example.domain.TakeoutImportSummary
 import com.example.integrations.CrossAppPushResult
 import com.example.integrations.CrossAppSyncModule
 import com.example.integrations.LocationReminderManager
+import com.example.integrations.MeetingEvent
+import com.example.integrations.MeetingNotesFromCalendar
 import com.example.integrations.ResolvedLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -42,6 +46,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
@@ -156,6 +162,74 @@ class MyKeepViewModel(
             repository.ensureBuiltInTemplatesSeeded()
         }
     }
+
+    private val recurringResetMutex = Mutex()
+
+    /** Resets recurring notes whose time has come. Called whenever the app comes to the foreground. */
+    fun runDueRecurringResets() {
+        viewModelScope.launch {
+            recurringResetMutex.withLock {
+                val reset = repository.processDueRecurringResets()
+                if (reset.isNotEmpty()) {
+                    emitMessage(if (reset.size == 1) "1 recurring note was reset" else "${reset.size} recurring notes were reset")
+                }
+            }
+        }
+    }
+
+    fun setRecurrence(noteId: String, recurrence: Recurrence?) {
+        viewModelScope.launch {
+            repository.setRecurrence(noteId, recurrence)
+            emitMessage(recurrence?.describe() ?: "This note no longer repeats")
+        }
+    }
+
+    fun resetRecurringNoteNow(noteId: String) {
+        viewModelScope.launch {
+            repository.resetRecurringNoteNow(noteId)
+            emitMessage("Note reset")
+        }
+    }
+
+    fun setMoveCheckedToBottom(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setMoveCheckedToBottom(enabled) }
+    }
+
+    fun toggleChecklistItem(noteId: String, itemId: String) {
+        viewModelScope.launch {
+            repository.toggleChecklistItem(noteId, itemId, homeUiState.value.preferences.moveCheckedToBottom)
+        }
+    }
+
+    fun sortChecklistByAisle(noteId: String) {
+        viewModelScope.launch {
+            val previous = repository.sortByAisle(noteId)
+            emitMessage("Sorted by aisle", actionLabel = "Undo") {
+                viewModelScope.launch { repository.restoreChecklistSnapshot(noteId, previous) }
+            }
+        }
+    }
+
+    suspend fun findDuplicateNotes(): List<DuplicateFinder.DuplicateGroup> =
+        withContext(Dispatchers.Default) { repository.findDuplicateNotes() }
+
+    suspend fun mergeDuplicates(primaryId: String, duplicateIds: List<String>): Boolean {
+        val undo = repository.mergeNotes(primaryId, duplicateIds) ?: return false
+        val count = undo.trashedNoteIds.size
+        emitMessage(
+            message = if (count == 1) "Merged 1 note, the copy is in Trash" else "Merged $count notes, the copies are in Trash",
+            actionLabel = "Undo",
+        ) { viewModelScope.launch { repository.undoMerge(undo) } }
+        return true
+    }
+
+    fun hasCalendarReadPermission(): Boolean = MeetingNotesFromCalendar.hasReadPermission(appContext)
+
+    suspend fun findMeetingsForNotes(): List<MeetingEvent> =
+        withContext(Dispatchers.IO) { MeetingNotesFromCalendar.findRelevantEvents(appContext) }
+
+    suspend fun createMeetingNote(event: MeetingEvent): String =
+        repository.createMeetingNote(MeetingNotesFromCalendar.buildDraft(event))
 
     private fun buildHomeState(
         notes: List<NoteWithDetails>,

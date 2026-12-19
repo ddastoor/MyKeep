@@ -11,6 +11,8 @@ import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import android.content.Context
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -33,6 +35,10 @@ interface MyKeepDao {
 
     @Query("SELECT * FROM notes WHERE sourceFingerprint = :fingerprint LIMIT 1")
     suspend fun findNoteByFingerprint(fingerprint: String): NoteEntity?
+
+    @Transaction
+    @Query("SELECT * FROM notes WHERE recurrenceRule IS NOT NULL AND nextResetAt IS NOT NULL AND nextResetAt <= :now AND isTrashed = 0")
+    suspend fun getNotesDueForReset(now: Long): List<NoteWithDetails>
 
     @Upsert
     suspend fun upsertNote(note: NoteEntity)
@@ -141,8 +147,8 @@ interface MyKeepDao {
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
     ],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
     abstract fun dao(): MyKeepDao
@@ -157,10 +163,26 @@ abstract class MyKeepDatabase : RoomDatabase() {
                     context.applicationContext,
                     MyKeepDatabase::class.java,
                     "mykeep_editorial.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
 }
+
+/** v1 → v2: recurring notes (schedule, next and last reset time on each note). */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN recurrenceRule TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN nextResetAt INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN lastResetAt INTEGER")
+    }
+}
+
+/**
+ * Every schema migration, in order. Room keeps user data across app updates only if each version
+ * step has a migration here: bump the @Database version, add a Migration and list it, and add a
+ * test in MyKeepMigrationTest against the exported schema in app/schemas.
+ */
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)

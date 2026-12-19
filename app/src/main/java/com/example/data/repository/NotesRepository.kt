@@ -11,6 +11,10 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.domain.DuplicateFinder
+import com.example.domain.GroceryAisles
+import com.example.domain.Recurrence
+import com.example.integrations.MeetingNoteDraft
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -32,6 +36,15 @@ data class TagTreeNode(
     val totalNoteCount: Int,
     val breadcrumb: String,
     val children: List<TagTreeNode>,
+)
+
+/** What [NotesRepository.mergeNotes] changed, so the merge can be undone. */
+data class MergeUndo(
+    val primaryNote: NoteEntity,
+    val primaryItems: List<ChecklistItemEntity>,
+    val addedTagIds: Set<String>,
+    val copiedAttachmentIds: List<String>,
+    val trashedNoteIds: List<String>,
 )
 
 class NotesRepository(
@@ -276,10 +289,19 @@ class NotesRepository(
     }
 
     // Checklist superpowers
-    suspend fun toggleChecklistItem(noteId: String, itemId: String) {
+    /**
+     * Ticks or unticks one item. With [moveCheckedToBottom], a newly ticked item moves to the top
+     * of the ticked group at the bottom, and an unticked item goes back to the end of the open items.
+     */
+    suspend fun toggleChecklistItem(noteId: String, itemId: String, moveCheckedToBottom: Boolean = false) {
         val current = dao.getNoteByIdOnce(noteId) ?: return
-        val updated = current.sortedChecklist.map {
+        val toggled = current.sortedChecklist.map {
             if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
+        }
+        val updated = if (moveCheckedToBottom) {
+            moveItemAfterToggle(toggled, itemId).mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+        } else {
+            toggled
         }
         dao.replaceChecklistItems(noteId, updated)
         dao.upsertNote(current.note.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
@@ -301,6 +323,160 @@ class NotesRepository(
             .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
         dao.replaceChecklistItems(noteId, sorted)
         dao.upsertNote(current.note.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
+    }
+
+    /** Orders a shopping list by store aisle (open items first), see [GroceryAisles]. */
+    suspend fun sortByAisle(noteId: String): List<ChecklistItemEntity> {
+        val current = dao.getNoteByIdOnce(noteId) ?: return emptyList()
+        val previous = current.sortedChecklist
+        val sorted = GroceryAisles.sortByAisle(previous, { it.text }, { it.isChecked })
+            .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+        dao.replaceChecklistItems(noteId, sorted)
+        dao.upsertNote(current.note.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
+        return previous
+    }
+
+    // Recurring notes
+    /** Makes a note reset on [recurrence]'s schedule, or stops it repeating when null. */
+    suspend fun setRecurrence(noteId: String, recurrence: Recurrence?, now: Long = System.currentTimeMillis()) {
+        val current = dao.getNoteByIdOnce(noteId)?.note ?: return
+        dao.upsertNote(
+            current.copy(
+                recurrenceRule = recurrence?.encode(),
+                nextResetAt = recurrence?.nextResetAfter(now),
+                updatedAt = now,
+                isDirty = true,
+            )
+        )
+    }
+
+    /**
+     * Resets every recurring note whose reset time has passed: checklist items are unticked and
+     * Markdown tasks in text notes are unchecked. The state before the reset is kept in version
+     * history. Missed periods (e.g. the app wasn't opened for weeks) cause a single reset.
+     * Returns the ids of the notes that were reset.
+     */
+    suspend fun processDueRecurringResets(now: Long = System.currentTimeMillis()): List<String> {
+        val due = dao.getNotesDueForReset(now)
+        return due.mapNotNull { details ->
+            val recurrence = Recurrence.parse(details.note.recurrenceRule) ?: return@mapNotNull null
+            resetRecurringNote(details, recurrence, now)
+            details.note.id
+        }
+    }
+
+    /** Resets a recurring note right away (the "Reset now" action) and keeps its schedule. */
+    suspend fun resetRecurringNoteNow(noteId: String, now: Long = System.currentTimeMillis()) {
+        val details = dao.getNoteByIdOnce(noteId) ?: return
+        resetRecurringNote(details, Recurrence.parse(details.note.recurrenceRule), now)
+    }
+
+    private suspend fun resetRecurringNote(details: NoteWithDetails, recurrence: Recurrence?, now: Long) {
+        val items = details.sortedChecklist
+        val newBody = Recurrence.uncheckMarkdownTasks(details.note.body)
+        val hasTicks = items.any { it.isChecked } || newBody != details.note.body
+        if (hasTicks) {
+            val lastSavedAt = details.versions.maxOfOrNull { it.savedAt } ?: 0L
+            dao.insertVersion(
+                NoteVersionEntity(
+                    noteId = details.note.id,
+                    titleSnapshot = details.note.title,
+                    bodySnapshot = details.note.body,
+                    checklistJsonSnapshot = encodeChecklist(
+                        items.map { ChecklistSnapshotItem(it.text, it.isChecked, it.indentLevel) }
+                    ),
+                    changeLabel = "Before scheduled reset",
+                    savedAt = maxOf(now, lastSavedAt + 1L),
+                )
+            )
+            dao.replaceChecklistItems(details.note.id, items.map { it.copy(isChecked = false) })
+        }
+        dao.upsertNote(
+            details.note.copy(
+                body = newBody,
+                lastResetAt = now,
+                nextResetAt = recurrence?.nextResetAfter(now),
+                updatedAt = if (hasTicks) now else details.note.updatedAt,
+                isDirty = details.note.isDirty || hasTicks,
+            )
+        )
+    }
+
+    // Duplicate finder
+    suspend fun findDuplicateNotes(threshold: Double = DuplicateFinder.DEFAULT_THRESHOLD): List<DuplicateFinder.DuplicateGroup> =
+        DuplicateFinder.findDuplicates(dao.getAllNotesWithDetailsOnce(), threshold)
+
+    /**
+     * Merges [duplicateIds] into [primaryId]: text, checklist items, tags and attachments are
+     * combined into the primary note (a version is saved first) and the duplicates move to Trash,
+     * so the merge can be undone with [undoMerge].
+     */
+    suspend fun mergeNotes(primaryId: String, duplicateIds: List<String>): MergeUndo? {
+        val primary = dao.getNoteByIdOnce(primaryId) ?: return null
+        val others = duplicateIds.filter { it != primaryId }.mapNotNull { dao.getNoteByIdOnce(it) }
+        if (others.isEmpty()) return null
+        val merged = DuplicateFinder.merge(primary, others)
+        val now = System.currentTimeMillis()
+        val previousItems = primary.sortedChecklist
+        val previousTagIds = primary.tags.map { it.id }.toSet()
+        val lastSavedAt = primary.versions.maxOfOrNull { it.savedAt } ?: 0L
+        dao.insertVersion(
+            NoteVersionEntity(
+                noteId = primaryId,
+                titleSnapshot = primary.note.title,
+                bodySnapshot = primary.note.body,
+                checklistJsonSnapshot = encodeChecklist(
+                    previousItems.map { ChecklistSnapshotItem(it.text, it.isChecked, it.indentLevel) }
+                ),
+                changeLabel = "Before merging ${others.size} duplicate${if (others.size == 1) "" else "s"}",
+                savedAt = maxOf(now, lastSavedAt + 1L),
+            )
+        )
+        dao.upsertNote(
+            primary.note.copy(
+                title = merged.title,
+                body = merged.body,
+                updatedAt = now,
+                isDirty = true,
+            )
+        )
+        dao.replaceChecklistItems(
+            primaryId,
+            merged.checklist.mapIndexed { idx, (text, checked, indent) ->
+                ChecklistItemEntity(noteId = primaryId, text = text, isChecked = checked, sortOrder = idx, indentLevel = indent)
+            }
+        )
+        (merged.tagIds - previousTagIds).forEach { dao.attachTagToNote(NoteTagCrossRef(primaryId, it)) }
+        val copiedAttachmentIds = others.flatMap { other ->
+            other.attachments.map { att ->
+                val copy = att.copy(id = UUID.randomUUID().toString(), noteId = primaryId)
+                dao.upsertAttachment(copy)
+                copy.id
+            }
+        }
+        updateNoteFlags(others.map { it.note.id }, isTrashed = true)
+        return MergeUndo(
+            primaryNote = primary.note,
+            primaryItems = previousItems,
+            addedTagIds = merged.tagIds - previousTagIds,
+            copiedAttachmentIds = copiedAttachmentIds,
+            trashedNoteIds = others.map { it.note.id },
+        )
+    }
+
+    suspend fun undoMerge(undo: MergeUndo) {
+        dao.upsertNote(undo.primaryNote.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
+        dao.replaceChecklistItems(undo.primaryNote.id, undo.primaryItems)
+        undo.addedTagIds.forEach { dao.detachTagFromNote(undo.primaryNote.id, it) }
+        undo.copiedAttachmentIds.forEach { dao.deleteAttachment(it) }
+        updateNoteFlags(undo.trashedNoteIds, isTrashed = false)
+    }
+
+    // Meeting notes from the calendar
+    suspend fun createMeetingNote(draft: MeetingNoteDraft): String {
+        val id = createNote(title = draft.title, body = draft.body, colorKey = "BLUE")
+        dao.getNoteByIdOnce(id)?.note?.let { dao.upsertNote(it.copy(calendarEventId = draft.calendarEventId)) }
+        return id
     }
 
     suspend fun clearCheckedItems(noteId: String): List<ChecklistItemEntity> {
@@ -476,6 +652,18 @@ class NotesRepository(
         runCatching { checklistAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
 
     companion object {
+        /**
+         * After toggling [itemId], moves it so ticked items sit together at the bottom: a newly
+         * ticked item goes to the top of the ticked group, an unticked item to the end of the open ones.
+         */
+        fun moveItemAfterToggle(items: List<ChecklistItemEntity>, itemId: String): List<ChecklistItemEntity> {
+            val item = items.find { it.id == itemId } ?: return items
+            val rest = items.filterNot { it.id == itemId }
+            val open = rest.filterNot { it.isChecked }
+            val done = rest.filter { it.isChecked }
+            return open + item + done
+        }
+
         fun collectDescendantTagIds(rootTagId: String, allTags: List<TagEntity>): Set<String> {
             val byParent = allTags.groupBy { it.parentId }
             val result = mutableSetOf<String>()

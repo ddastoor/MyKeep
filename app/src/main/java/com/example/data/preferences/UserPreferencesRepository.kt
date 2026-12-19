@@ -26,6 +26,8 @@ data class UserPreferences(
     val autoSyncCalendar: Boolean = true,
     val autoSyncTasks: Boolean = true,
     val lockCheckboxesInReadMode: Boolean = false,
+    /** Ticking a checklist item moves it below the open items. */
+    val moveCheckedToBottom: Boolean = true,
 )
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
@@ -42,6 +44,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
         val AUTO_SYNC_TASKS = booleanPreferencesKey("auto_sync_tasks")
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
+        val MOVE_CHECKED_TO_BOTTOM = booleanPreferencesKey("move_checked_to_bottom")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -55,6 +58,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             autoSyncCalendar = prefs[Keys.AUTO_SYNC_CALENDAR] ?: true,
             autoSyncTasks = prefs[Keys.AUTO_SYNC_TASKS] ?: true,
             lockCheckboxesInReadMode = prefs[Keys.LOCK_CHECKBOXES_READ] ?: false,
+            moveCheckedToBottom = prefs[Keys.MOVE_CHECKED_TO_BOTTOM] ?: true,
         )
     }
 
@@ -68,6 +72,10 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setLockCheckboxesInReadMode(locked: Boolean) {
         dataStore.edit { it[Keys.LOCK_CHECKBOXES_READ] = locked }
+    }
+
+    suspend fun setMoveCheckedToBottom(enabled: Boolean) {
+        dataStore.edit { it[Keys.MOVE_CHECKED_TO_BOTTOM] = enabled }
     }
 
     suspend fun setAutoSyncCalendar(enabled: Boolean) {
