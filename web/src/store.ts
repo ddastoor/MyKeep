@@ -7,6 +7,7 @@ import {
   type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag, type Tombstone,
 } from './model'
 import * as vault from './vault'
+import * as whenDone from './domain/whenDone'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
 
@@ -171,6 +172,16 @@ export async function init() {
   })
   await emptyOldTrash()
   await processRecurringResets()
+  await sweepWhenDone()
+  // Ticking the last item (here or on another device) finishes a note; countdowns run out over time.
+  let pending = false
+  subscribe(() => {
+    if (pending || sweeping) return
+    if (!state.stored.some((n) => (n.destructAt != null && n.destructAt <= Date.now()) || whenDone.isDue(display(n), Date.now()))) return
+    pending = true
+    queueMicrotask(() => { pending = false; void sweepWhenDone() })
+  })
+  setInterval(() => void sweepWhenDone(), 60_000)
 }
 
 // ---------------- Toasts ----------------
@@ -199,6 +210,8 @@ export async function saveNote(plain: Note, opts: { recordVersion?: boolean; lab
   const prevPlain = prev ? display(prev) : undefined
   const note: Note = {
     ...plain,
+    // When-done state is managed by setWhenDone and the sweep, never by an editor's older copy.
+    ...(prev ? { whenDone: prev.whenDone, expiresAt: prev.expiresAt, doneAt: prev.doneAt, destructAt: prev.destructAt } : {}),
     checklist: plain.checklist.map((c, i) => ({ ...c, sortOrder: i })),
     updatedAt: opts.touch === false ? plain.updatedAt : Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1),
   }
@@ -477,6 +490,84 @@ export async function processRecurringResets() {
     if (!s.recurrenceRule || s.nextResetAt == null || s.nextResetAt > now || s.isTrashed) continue
     if (isPrivate(s) && !state.opened[s.id]) continue
     await resetRecurringNow(s.id)
+  }
+}
+
+// ---------------- When done: keep, archive or self-destruct ----------------
+/** Changes fields that aren't sealed (flags, dates) on stored and opened copies alike. */
+async function patchNotes(ids: string[], patch: (n: Note) => Partial<Note>) {
+  const now = Date.now()
+  const list = state.stored.filter((n) => ids.includes(n.id)).map((n) => ({ ...n, ...patch(n), updatedAt: Math.max(now, n.updatedAt + 1) }))
+  if (!list.length) return
+  const opened = { ...state.opened }
+  for (const n of list) if (opened[n.id]) opened[n.id] = { ...opened[n.id], ...patch(opened[n.id]), updatedAt: n.updatedAt }
+  await writeStored(list, opened)
+}
+
+function whenDoneName(n: Note): string {
+  const d = display(n)
+  return isPrivate(n) ? 'A protected note' : `“${d.title.trim() || 'Untitled note'}”`
+}
+
+/** Sets what happens when the note is done, and optionally a date after which it counts as done. */
+export async function setWhenDone(id: string, choice: whenDone.Choice, expiresAt: number | null) {
+  await patchNotes([id], () => ({
+    whenDone: whenDone.storedValue(choice), expiresAt: choice === 'KEEP' ? null : expiresAt, doneAt: null, destructAt: null,
+  }))
+  const n = state.stored.find((x) => x.id === id)
+  toast(choice === 'KEEP' ? 'When done: keep the note' : n ? whenDone.summary(n) ?? '' : '')
+  await sweepWhenDone()
+}
+
+async function applyWhenDone(n: Note, now: number) {
+  const name = whenDoneName(n)
+  const d = whenDone.decide(n, now)
+  if (d.kind === 'archive') {
+    await patchNotes([n.id], () => ({ doneAt: now, isArchived: true, isPinned: false }))
+    toast(`${name} is done and archived`, { label: 'Undo', run: () => setFlags([n.id], { isArchived: false }) })
+  } else if (d.kind === 'countdown') {
+    await patchNotes([n.id], () => ({ doneAt: now, destructAt: d.destructAt }))
+    toast(`${name} is done. It self-destructs in 24 h`, { label: 'Keep', run: () => keepNote(n.id) })
+  } else if (d.kind === 'ask') {
+    await patchNotes([n.id], () => ({ doneAt: now, destructAt: null }))
+    toast(`${name} is done. Move it to Trash?`, { label: 'Move to Trash', run: () => setFlags([n.id], { isTrashed: true, destructAt: null } as Partial<Note>) })
+  } else {
+    await patchNotes([n.id], () => ({ doneAt: now }))
+    toast('Marked done')
+  }
+}
+
+/** Mark done: the note is done now, whatever its checklist says. */
+export async function markDone(id: string) {
+  const n = state.stored.find((x) => x.id === id)
+  if (!n || n.isTrashed || n.doneAt != null) return
+  await applyWhenDone(n, Date.now())
+}
+
+/** Cancels a countdown; the when-done action is turned off so it doesn't start again. */
+export async function keepNote(id: string) {
+  await patchNotes([id], () => ({ whenDone: null, destructAt: null }))
+  toast("Kept. It won't self-destruct")
+}
+
+let sweeping = false
+/** Handles every note that became done by itself and every countdown that ran out. */
+export async function sweepWhenDone(now = Date.now()) {
+  if (sweeping) return
+  sweeping = true
+  try {
+    for (const n of state.stored) {
+      if (n.isTrashed) continue
+      if (n.destructAt != null && n.destructAt <= now) {
+        const name = whenDoneName(n)
+        await patchNotes([n.id], () => ({ isTrashed: true, trashedAt: now, isPinned: false, destructAt: null }))
+        toast(`${name} self-destructed and is in Trash`, { label: 'Restore', run: () => setFlags([n.id], { isTrashed: false }) })
+      } else if (whenDone.isDue(display(n), now)) {
+        await applyWhenDone(n, now)
+      }
+    }
+  } finally {
+    sweeping = false
   }
 }
 

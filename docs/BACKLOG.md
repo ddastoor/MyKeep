@@ -12,6 +12,25 @@ Android 1.10.0 syncs images, drawings and voice notes (as `mykeep_media_<id>` fi
 appDataFolder), permanent deletions, synced tag ids and the recurrence, source and when-done fields,
 so notes made on either side arrive whole on the other.
 
+### Standing rule: phone and web stay 1:1 (DD, 2026-12-19)
+Every feature added to one app is added to the other, unless the platform truly can't do it
+(for example background location, the lock screen or Android-only Google app hooks). Where the
+phone uses the camera, the web uses the computer's webcam.
+
+### Web parity work
+| Item | Status |
+|---|---|
+| First-launch Google sign-in screen (like Android's) | built |
+| Read-only READ mode (no ticking or editing until EDIT) | built (1.12.0) |
+| Take a photo: phone camera / computer webcam | built (1.12.0) |
+| When done: keep, archive or self-destruct, Mark done, countdown with Keep | built |
+| Smart merge suggestions and "merge into a new note" | in progress |
+| Exact-duplicate guard (SHA-256 of note content) | to do |
+| Ask Gemini (copy the prompt, paste the reply back) | to do |
+| Meeting notes from Calendar | to do (needs Calendar access for the web client) |
+| Live shared lists | to do (needs Drive file sharing from the browser) |
+| Lock-screen pin, home-screen widgets, Wear, "Hey Google" | not possible in a browser |
+
 ### Goal
 A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from the same repo
 (https://ddastoor.github.io/MyKeep/). The repo is public, so Pages is free.

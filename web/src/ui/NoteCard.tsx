@@ -1,3 +1,4 @@
+import * as whenDone from '../domain/whenDone'
 import { memo } from 'react'
 import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type Note, type Tag } from '../model'
 import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
@@ -84,6 +85,8 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
         )}
         {hasLocation(note) && <span className="badge"><Icon name="place" /><span>{note.locationName || note.locationAddress || 'Location'}</span></span>}
         {rec && <span className="badge"><Icon name="refresh" /><span>{recurrenceShortLabel(rec)}</span></span>}
+        {note.destructAt != null && !note.isTrashed && <span className="badge" data-testid="card-countdown"><Icon name="hourglass" /><span>{whenDone.countdownBadge(note.destructAt, Date.now())}</span></span>}
+        {note.destructAt == null && note.doneAt == null && whenDone.summary(note) && <span className="badge"><Icon name="hourglass" /><span>{note.whenDone === whenDone.ARCHIVE ? 'Archives' : 'Self-destructs'}</span></span>}
         {note.isLocked && open && <span className="badge"><Icon name="lock" /><span>Vault</span></span>}
         {note.tagIds.map((id) => tagById.get(id)).filter(Boolean).map((t) => (
           <span key={t!.id} className="badge" style={{ background: tagColorCss(t!.colorHex) + '26' }}><span>{t!.name}</span></span>

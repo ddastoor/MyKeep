@@ -1,3 +1,4 @@
+import * as whenDone from '../domain/whenDone'
 import { useMemo, useState } from 'react'
 import * as store from '../store'
 import { NOTE_COLORS, TAG_PALETTE, tagColorCss, type Note, type Tag } from '../model'
@@ -237,6 +238,55 @@ export function RecurrenceDialog({ note, onClose }: { note: Note; onClose: () =>
         </label>
       )}
       {r && <p>{describeRecurrence(r)}.</p>}
+    </Dialog>
+  )
+}
+
+const EXPIRY_CHOICES = [
+  { key: 'none', label: 'No end date', days: 0 },
+  { key: 'day', label: 'In 1 day', days: 1 },
+  { key: 'week', label: 'In 1 week', days: 7 },
+  { key: 'month', label: 'In 1 month', days: 30 },
+] as const
+
+/** Picks what happens when a note is done: keep it, archive it, or self-destruct (Trash after 24 h). */
+export function WhenDoneDialog({ note, onClose }: { note: Note; onClose: () => void }) {
+  const [choice, setChoice] = useState<whenDone.Choice>(whenDone.choiceOf(note.whenDone))
+  const saved = note.expiresAt
+  const [expiry, setExpiry] = useState<'saved' | (typeof EXPIRY_CHOICES)[number]['key']>(saved != null ? 'saved' : 'none')
+  const expiresAt = (): number | null => {
+    if (expiry === 'saved') return saved
+    const days = EXPIRY_CHOICES.find((e) => e.key === expiry)!.days
+    return days ? Date.now() + days * 86_400_000 : null
+  }
+  return (
+    <Dialog title="When done" onClose={onClose} testId="when-done-dialog" footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" data-testid="when-done-save" onClick={() => { void store.setWhenDone(note.id, choice, expiresAt()); onClose() }}>Save</button>
+    </>}>
+      <p className="muted" style={{ marginTop: 0 }}>Done means using Mark done, ticking the last item, or reaching the end date.</p>
+      <div className="chips">
+        {whenDone.CHOICES.map((c) => (
+          <button key={c.value} type="button" className={`chip${choice === c.value ? ' selected' : ''}`} aria-pressed={choice === c.value}
+            data-testid={`when-done-${c.value.toLowerCase().replace('_', '-')}`} onClick={() => setChoice(c.value)}>{c.label}</button>
+        ))}
+      </div>
+      <p>{whenDone.CHOICES.find((c) => c.value === choice)!.explain}</p>
+      {choice !== 'KEEP' && (
+        <>
+          <h3 className="small" style={{ margin: '12px 0 6px' }}>End date</h3>
+          <div className="chips">
+            {saved != null && (
+              <button type="button" className={`chip${expiry === 'saved' ? ' selected' : ''}`} onClick={() => setExpiry('saved')}>
+                {new Date(saved).toLocaleDateString(undefined, { dateStyle: 'medium' })}
+              </button>
+            )}
+            {EXPIRY_CHOICES.map((e) => (
+              <button key={e.key} type="button" className={`chip${expiry === e.key ? ' selected' : ''}`} onClick={() => setExpiry(e.key)}>{e.label}</button>
+            ))}
+          </div>
+        </>
+      )}
     </Dialog>
   )
 }

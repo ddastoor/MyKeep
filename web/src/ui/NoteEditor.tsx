@@ -8,13 +8,14 @@ import { noteToMarkdown } from '../domain/takeout'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMenu, useObjectUrl } from './common'
-import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker } from './pickers'
+import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
+import * as whenDone from '../domain/whenDone'
 import { DrawingDialog, ImageViewer, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -56,6 +57,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const initial = store.noteById(id)!
   const [draft, setDraft] = useState<Note>(initial)
   const [mode, setMode] = useState<'read' | 'edit'>(freshNotes.has(id) ? 'edit' : 'read')
+  // Fields the store manages (when done, countdown) come from the live note, not the draft.
+  const live = store.useStore((s) => s.stored.find((n) => n.id === id))
+  const doneSummary = live && live.doneAt == null ? whenDone.summary(live) : null
   const modeRef = useRef(mode)
   /** Opens a panel that changes the note, which READ mode doesn't allow. */
   const editPanel = (p: Panel) => { if (modeRef.current === 'edit') setPanel(p); else store.toast(READ_ONLY_MESSAGE) }
@@ -326,6 +330,14 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     ...(typeof navigator.share === 'function' ? [{ label: 'Share…', icon: 'share', onClick: () => navigator.share({ title: draft.title || 'Note', text: noteAsPlainText(draft) }).catch(() => undefined) }] : []),
     { label: 'Version history', icon: 'history', divider: true, onClick: () => setPanel('history') },
     { label: rec ? `Repeat: ${recurrenceShortLabel(rec)}` : 'Repeat (reset ticks)', icon: 'refresh', onClick: () => setPanel('recurrence') },
+    ...(draft.isTrashed ? [] : [{
+      label: live?.whenDone ? `When done: ${whenDone.CHOICES.find((c) => c.value === whenDone.choiceOf(live.whenDone))!.label}` : 'When done…',
+      icon: 'hourglass', testId: 'menu-when-done', onClick: () => setPanel('whendone'),
+    }]),
+    ...(live?.whenDone && live.doneAt == null && !draft.isTrashed ? [{
+      label: 'Mark done', icon: 'done_circle', testId: 'menu-mark-done',
+      onClick: async () => { await save({ recordVersion: true }); await store.markDone(id) },
+    }] : []),
     { label: focus ? 'Leave focus mode' : 'Focus mode', icon: 'fullscreen', onClick: () => setFocus(!focus) },
     ...(draft.sensitiveKey
       ? [{ label: 'Remove sensitive password', icon: 'key', divider: true, onClick: () => setPanel('unsensitive') }]
@@ -380,11 +392,20 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (draft.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current)?.focus() } }} />
           ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title">{draft.title}</h1> : null}
 
-          {(draft.reminderTimeMillis != null || draft.locationName || draft.locationAddress || draft.locationLat != null || rec || draft.tagIds.length > 0 || draft.isLocked || draft.sensitiveKey) && (
+          {live?.destructAt != null && !live.isTrashed && (
+            <div className="destruct-banner" role="status" data-testid="self-destruct-banner">
+              <Icon name="hourglass" size={18} />
+              <span>{whenDone.countdownLabel(live.destructAt, Date.now())}</span>
+              <button type="button" className="btn text" data-testid="self-destruct-keep" onClick={() => void store.keepNote(id)}>Keep</button>
+            </div>
+          )}
+
+          {(draft.reminderTimeMillis != null || draft.locationName || draft.locationAddress || draft.locationLat != null || rec || draft.tagIds.length > 0 || draft.isLocked || draft.sensitiveKey || doneSummary) && (
             <div className="note-meta">
               {draft.reminderTimeMillis != null && <button type="button" className="badge" onClick={() => editPanel('reminder')}><Icon name="alarm" /><span>{formatWhen(draft.reminderTimeMillis)}</span></button>}
               {(draft.locationName || draft.locationAddress || draft.locationLat != null) && <button type="button" className="badge" onClick={() => editPanel('location')}><Icon name="place" /><span>{draft.locationName || draft.locationAddress || `${draft.locationLat}, ${draft.locationLng}`}</span></button>}
               {rec && <button type="button" className="badge" onClick={() => editPanel('recurrence')}><Icon name="refresh" /><span>{recurrenceShortLabel(rec)}</span></button>}
+              {doneSummary && <button type="button" className="badge" data-testid="when-done-badge" onClick={() => editPanel('whendone')}><Icon name="hourglass" /><span>{doneSummary}</span></button>}
               {draft.isLocked && <span className="badge"><Icon name="lock" /><span>In the vault</span></span>}
               {draft.sensitiveKey && <span className="badge"><Icon name="key" /><span>Sensitive</span></span>}
               {draft.tagIds.map((t) => tagById.get(t)).filter(Boolean).map((t) => (
@@ -551,6 +572,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       }} />}
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
+      {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {
         await addFiles([new File([photo], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
         setPanel(null)

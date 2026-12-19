@@ -67,17 +67,18 @@ interface MyKeepDao {
     )
     suspend fun getWhenDoneCandidates(): List<NoteWithDetails>
 
-    @Query("UPDATE notes SET whenDone = :whenDone, expiresAt = :expiresAt, doneAt = NULL, destructAt = NULL, isDirty = 1 WHERE id = :noteId")
+    // The when-done updates move updatedAt forward so the change reaches other devices in Drive sync.
+    @Query("UPDATE notes SET whenDone = :whenDone, expiresAt = :expiresAt, doneAt = NULL, destructAt = NULL, updatedAt = MAX(updatedAt + 1, CAST(strftime('%s','now') AS INTEGER) * 1000), isDirty = 1 WHERE id = :noteId")
     suspend fun setWhenDone(noteId: String, whenDone: String?, expiresAt: Long?)
 
-    @Query("UPDATE notes SET doneAt = :doneAt, destructAt = :destructAt, isDirty = 1 WHERE id = :noteId")
+    @Query("UPDATE notes SET doneAt = :doneAt, destructAt = :destructAt, updatedAt = MAX(updatedAt + 1, CAST(strftime('%s','now') AS INTEGER) * 1000), isDirty = 1 WHERE id = :noteId")
     suspend fun setDone(noteId: String, doneAt: Long, destructAt: Long?)
 
-    @Query("UPDATE notes SET doneAt = :doneAt, isArchived = 1, isDirty = 1 WHERE id = :noteId")
+    @Query("UPDATE notes SET doneAt = :doneAt, isArchived = 1, updatedAt = MAX(updatedAt + 1, CAST(strftime('%s','now') AS INTEGER) * 1000), isDirty = 1 WHERE id = :noteId")
     suspend fun archiveAsDone(noteId: String, doneAt: Long)
 
     /** Cancels a self-destruct countdown and turns the when-done action off, so it doesn't start again. */
-    @Query("UPDATE notes SET whenDone = NULL, destructAt = NULL, isDirty = 1 WHERE id = :noteId")
+    @Query("UPDATE notes SET whenDone = NULL, destructAt = NULL, updatedAt = MAX(updatedAt + 1, CAST(strftime('%s','now') AS INTEGER) * 1000), isDirty = 1 WHERE id = :noteId")
     suspend fun keepNote(noteId: String)
 
     /** Moves a note to Trash (restorable) without rewriting its content, so locked notes stay sealed. */
