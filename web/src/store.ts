@@ -892,6 +892,7 @@ export async function setupVault(pin: string): Promise<'ok' | 'mismatch'> {
   if (state.vaultMaterial) {
     const key = await vault.openVault(state.vaultMaterial, pin)
     if (!key) return 'mismatch'
+    await rewrapVaultIfOld(key, pin)
     set({ vaultKey: key, vaultUnlocked: true })
   } else {
     const { material, key } = await vault.createVault(pin)
@@ -905,9 +906,23 @@ export async function unlockVault(pin: string): Promise<boolean> {
   if (!state.vaultMaterial) return (await setupVault(pin)) === 'ok'
   const key = await vault.openVault(state.vaultMaterial, pin)
   if (!key) return false
+  await rewrapVaultIfOld(key, pin)
   set({ vaultKey: key, vaultUnlocked: true })
   await refreshOpened()
   return true
+}
+/**
+ * A vault key still wrapped with PBKDF2 is wrapped again with Argon2id once the PIN opens it (the
+ * notes themselves are never re-encrypted). Only this browser's copy changes: Drive sync gives a
+ * vault key only to a device that has none, so other devices keep their own wrapped copy.
+ */
+async function rewrapVaultIfOld(key: CryptoKey, pin: string) {
+  const before = state.vaultMaterial
+  if (!before || !vault.vaultNeedsRewrap(before)) return
+  try {
+    const material = await vault.wrapVault(key, pin)
+    if (state.vaultMaterial === before) await setVaultMaterial(material)
+  } catch { /* keep the old copy; it still opens */ }
 }
 export function lockVault() {
   const opened: Record<string, Note> = {}
@@ -917,9 +932,7 @@ export async function changeVaultPin(oldPin: string, newPin: string): Promise<bo
   if (!state.vaultMaterial) return false
   const key = await vault.openVault(state.vaultMaterial, oldPin)
   if (!key) return false
-  const keySalt = vault.newSalt()
-  const wrappedKey = await vault.wrapKey(key, await vault.deriveWrappingKey(newPin, keySalt))
-  await setVaultMaterial({ keySalt, wrappedKey })
+  await setVaultMaterial(await vault.wrapVault(key, newPin))
   set({ vaultKey: key, vaultUnlocked: true })
   return true
 }
@@ -965,7 +978,24 @@ export async function openSensitiveNote(id: string, password: string): Promise<b
   const o = await openNoteText(s, key)
   if (!o) return false
   set({ noteKeys: { ...state.noteKeys, [id]: key }, opened: { ...state.opened, [id]: o } })
+  await rewrapSensitiveIfOld(id, s.sensitiveKey, key, password)
   return true
+}
+/**
+ * A sensitive note protected before Argon2id gets its key wrapped again (same key, so the text is
+ * untouched). updatedAt stays as it is, so this never beats a real edit in a sync merge and the
+ * new copy spreads to other devices only with the note's next real edit.
+ */
+async function rewrapSensitiveIfOld(id: string, before: string, key: CryptoKey, password: string) {
+  if (!vault.sensitiveNeedsRewrap(before)) return
+  try {
+    const sensitiveKey = await vault.wrapSensitive(key, password)
+    const current = state.stored.find((x) => x.id === id)
+    if (!current || current.sensitiveKey !== before) return
+    const updated = { ...current, sensitiveKey }
+    await db.putNote(updated)
+    set({ stored: state.stored.map((n) => (n.id === id ? updated : n)) })
+  } catch { /* keep the old copy; it still opens */ }
 }
 export function closeSensitiveNote(id: string) {
   const s = state.stored.find((x) => x.id === id)

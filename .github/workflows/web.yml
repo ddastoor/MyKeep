@@ -5,10 +5,10 @@ name: Web app (GitHub Pages)
 # The version shown in the app comes from mykeep.versionName in gradle.properties, like the APK.
 on:
   pull_request:
-    paths: ['web/**', 'gradle.properties', '.github/workflows/web.yml']
+    paths: ['web/**', 'testdata/**', 'gradle.properties', '.github/workflows/web.yml']
   push:
     branches: [main]
-    paths: ['web/**', 'gradle.properties', '.github/workflows/web.yml']
+    paths: ['web/**', 'testdata/**', 'gradle.properties', '.github/workflows/web.yml']
   workflow_dispatch:
 
 permissions:

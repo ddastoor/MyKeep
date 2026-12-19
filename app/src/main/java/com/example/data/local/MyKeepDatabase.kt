@@ -52,6 +52,13 @@ interface MyKeepDao {
     @Query("DELETE FROM notes WHERE isTrashed = 1")
     suspend fun emptyTrash()
 
+    /**
+     * Replaces a sensitive note's wrapped key (same key, newer KDF) without touching updatedAt or
+     * isDirty, so it never wins a sync conflict over a real edit. Only if it is still [expected].
+     */
+    @Query("UPDATE notes SET sensitiveKey = :sensitiveKey WHERE id = :noteId AND sensitiveKey = :expected")
+    suspend fun replaceSensitiveKeyKeepingEditDate(noteId: String, expected: String, sensitiveKey: String)
+
     @Query("UPDATE notes SET lastOpenedAt = :openedAt WHERE id = :noteId")
     suspend fun markNoteOpened(noteId: String, openedAt: Long)
 

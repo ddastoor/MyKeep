@@ -1,15 +1,26 @@
 // Where the web app keeps the user's AI key: in this browser only, encrypted with a password the
-// user picks (PBKDF2 → AES-GCM). The key is never synced, backed up or exported. Once unlocked it
+// user picks (Argon2id → AES-GCM; keys saved before Argon2id used PBKDF2 and are re-sealed on unlock). The key is never synced, backed up or exported. Once unlocked it
 // lives in memory only and locks again after a stretch of no use. The Android app does the same
 // with the Android Keystore and the screen lock (com.example.ai.AiKeyStore).
 import { useSyncExternalStore } from 'react'
 import { providerInfo, type AiConfig, type ProviderId } from './providers'
+import * as kdf from '../kdf'
 
 const STORE_KEY = 'mykeep-ai-key-v1'
 const PREFS_KEY = 'mykeep-ai-prefs-v1'
-const ITERATIONS = 310_000
+/** PBKDF2 iterations of keys saved before Argon2id. */
+const LEGACY_ITERATIONS = 310_000
 
-export interface SealedKey { provider: ProviderId; model: string; salt: string; iv: string; data: string; iterations: number; savedAt: number }
+export interface SealedKey {
+  provider: ProviderId; model: string; salt: string; iv: string; data: string
+  /** "argon2id"; missing on keys saved before Argon2id, which used PBKDF2-HMAC-SHA256. */
+  kdf?: string
+  /** Argon2id passes, or PBKDF2 iterations on older keys. */
+  iterations: number
+  memoryKiB?: number
+  parallelism?: number
+  savedAt: number
+}
 export interface AiPrefs {
   /** Minutes without AI use before the key locks again. */
   idleMinutes: number
@@ -21,26 +32,39 @@ export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [] }
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
 
-async function derive(password: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey'])
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+async function derive(password: string, sealed: Pick<SealedKey, 'kdf' | 'iterations' | 'memoryKiB' | 'parallelism'>, salt: Uint8Array): Promise<CryptoKey> {
+  let raw: Uint8Array
+  if (sealed.kdf === kdf.ARGON2ID) {
+    const params = { memoryKiB: sealed.memoryKiB ?? NaN, iterations: sealed.iterations, parallelism: sealed.parallelism ?? NaN }
+    raw = await kdf.argon2id(password, salt, params)
+  } else {
+    raw = await kdf.pbkdf2(password, salt, sealed.iterations || LEGACY_ITERATIONS)
+  }
+  return crypto.subtle.importKey('raw', raw as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
 }
 
-export async function seal(apiKey: string, password: string, provider: ProviderId, model: string, iterations = ITERATIONS): Promise<SealedKey> {
+export async function seal(apiKey: string, password: string, provider: ProviderId, model: string, params: kdf.KdfParams = kdf.DEFAULT_PARAMS): Promise<SealedKey> {
   const salt = crypto.getRandomValues(new Uint8Array(16))
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await derive(password, salt, iterations)
+  const cost = { kdf: kdf.ARGON2ID, memoryKiB: params.memoryKiB, iterations: params.iterations, parallelism: params.parallelism }
+  const key = await derive(password, cost, salt)
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, new TextEncoder().encode(apiKey))
-  return { provider, model, salt: b64(salt), iv: b64(iv), data: b64(data), iterations, savedAt: Date.now() }
+  return { provider, model, salt: b64(salt), iv: b64(iv), data: b64(data), ...cost, savedAt: Date.now() }
 }
 
 /** The key, or null when the password is wrong. */
 export async function unseal(sealed: SealedKey, password: string): Promise<string | null> {
   try {
-    const key = await derive(password, unb64(sealed.salt), sealed.iterations)
+    const key = await derive(password, sealed, unb64(sealed.salt))
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(sealed.iv) as BufferSource }, key, unb64(sealed.data) as BufferSource)
     return new TextDecoder().decode(plain)
   } catch { return null }
+}
+
+/** True when [sealed] used an older KDF (or weaker cost) and should be sealed again once unlocked. */
+export function needsReseal(sealed: SealedKey): boolean {
+  return sealed.kdf !== kdf.ARGON2ID ||
+    !kdf.isAtLeast({ memoryKiB: sealed.memoryKiB ?? 0, iterations: sealed.iterations, parallelism: sealed.parallelism ?? 0 }, kdf.DEFAULT_PARAMS)
 }
 
 // ---------------- Session ----------------
@@ -88,6 +112,15 @@ export async function unlock(password: string): Promise<boolean> {
   if (!sealed) return false
   const key = await unseal(sealed, password)
   if (key == null) return false
+  if (needsReseal(sealed)) {
+    // Saved before Argon2id: seal it again with the same password (same provider, model and date).
+    try {
+      const resealed = await seal(key, password, sealed.provider, sealed.model)
+      if (JSON.stringify(readSealed()) === JSON.stringify(sealed)) {
+        localStorage.setItem(STORE_KEY, JSON.stringify({ ...resealed, savedAt: sealed.savedAt }))
+      }
+    } catch { /* the old copy still opens */ }
+  }
   apiKey = key
   armTimer()
   emit()

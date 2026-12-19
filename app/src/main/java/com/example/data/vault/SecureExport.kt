@@ -1,29 +1,33 @@
 package com.example.data.vault
 
-import com.example.data.preferences.PinHasher
+import android.util.Base64
 import org.json.JSONObject
 
 /**
  * Password-protected backups readable by both apps (web: web/src/domain/secureExport.ts). The file is JSON:
- * `{"mykeepEncrypted":1,"kdf":"PBKDF2WithHmacSHA256","iterations":120000,"salt":…,"content":"bundle","data":"mkv1:…"}`
+ * `{"mykeepEncrypted":1,"kdf":"argon2id","memoryKiB":19456,"iterations":2,"parallelism":1,"salt":…,"content":"bundle","data":"mkv1:…"}`
  * where data is the Drive sync bundle sealed with AES-256-GCM under a key derived from the password,
- * the same scheme as the vault ([VaultCrypto]).
+ * the same scheme as the vault ([VaultCrypto], [Kdf]). Older files say `"kdf":"PBKDF2WithHmacSHA256"`
+ * with an iteration count, and still open.
  */
 object SecureExport {
     const val VERSION = 1
     const val MIN_PASSWORD = 6
     const val MIME = "application/json"
     const val FILE_EXTENSION = ".mykeep.json"
+    const val LEGACY_KDF = "PBKDF2WithHmacSHA256"
 
-    fun encrypt(plain: String, password: String, content: String = "bundle", iterations: Int = PinHasher.ITERATIONS): String {
+    fun encrypt(plain: String, password: String, content: String = "bundle", params: Kdf.Params = Kdf.DEFAULT): String {
         require(password.length >= MIN_PASSWORD) { "Use at least $MIN_PASSWORD characters" }
-        val salt = VaultCrypto.newSalt()
-        val key = VaultCrypto.deriveWrappingKey(password, salt, iterations)
+        val spec = Kdf.newSpec(params)
+        val key = VaultCrypto.deriveWrappingKey(password, spec)
         return JSONObject()
             .put("mykeepEncrypted", VERSION)
-            .put("kdf", "PBKDF2WithHmacSHA256")
-            .put("iterations", iterations)
-            .put("salt", salt)
+            .put("kdf", Kdf.ARGON2ID)
+            .put("memoryKiB", params.memoryKiB)
+            .put("iterations", params.iterations)
+            .put("parallelism", params.parallelism)
+            .put("salt", spec.substringAfterLast('$'))
             .put("content", content)
             .put("data", VaultCrypto.seal(plain.ifEmpty { "{}" }, key))
             .toString()
@@ -39,8 +43,20 @@ object SecureExport {
         val j = JSONObject(text)
         val data = j.getString("data")
         if (!VaultCrypto.isSealed(data)) return null
-        val iterations = j.optInt("iterations", PinHasher.ITERATIONS).takeIf { it > 0 } ?: PinHasher.ITERATIONS
-        val key = VaultCrypto.deriveWrappingKey(password, j.getString("salt"), iterations)
+        val salt = j.getString("salt")
+        val key = when (j.optString("kdf", LEGACY_KDF)) {
+            Kdf.ARGON2ID -> {
+                val params = Kdf.Params(j.getInt("memoryKiB"), j.getInt("iterations"), j.getInt("parallelism"))
+                if (!Kdf.valid(params) || salt.contains('$')) return null
+                VaultCrypto.deriveWrappingKey(password, Kdf.format(params, Base64.decode(salt, Base64.NO_WRAP)))
+            }
+            LEGACY_KDF -> {
+                if (salt.contains('$')) return null
+                val iterations = j.optInt("iterations", Kdf.LEGACY_PBKDF2_ITERATIONS).takeIf { it > 0 } ?: Kdf.LEGACY_PBKDF2_ITERATIONS
+                VaultCrypto.deriveWrappingKey(password, salt, iterations)
+            }
+            else -> return null
+        }
         VaultCrypto.open(data, key)
     }.getOrNull()
 }

@@ -175,6 +175,8 @@ dependencies {
   // QR codes for "Show as QR code" (pure Java, no camera needed).
   implementation(libs.zxing.core)
   implementation(libs.androidx.biometric)
+  // Argon2id for PIN- and password-based keys (Bouncy Castle's pure-Java Argon2BytesGenerator).
+  implementation(libs.bouncycastle.prov)
   // On-device OCR for "text from photos". The Latin model is delivered by Google Play services
   // (requested at install time in the manifest) instead of adding ~40 MB to the APK.
   implementation(libs.play.services.mlkit.text.recognition)

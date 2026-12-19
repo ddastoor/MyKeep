@@ -211,7 +211,8 @@ describe('AI note presets', () => {
 
 describe('AI key vault', () => {
   it('encrypts the key with the password and only that password opens it', async () => {
-    const sealed = await vault.seal('AIzaSECRET', 'correct horse', 'gemini', 'm', 1000)
+    const sealed = await vault.seal('AIzaSECRET', 'correct horse', 'gemini', 'm', { memoryKiB: 64, iterations: 1, parallelism: 1 })
+    expect(sealed.kdf).toBe('argon2id')
     expect(JSON.stringify(sealed)).not.toContain('SECRET')
     expect(await vault.unseal(sealed, 'correct horse')).toBe('AIzaSECRET')
     expect(await vault.unseal(sealed, 'wrong')).toBeNull()
@@ -228,5 +229,27 @@ describe('AI key vault', () => {
     vault.deleteKey()
     expect(vault.isConfigured()).toBe(false)
     expect(localStorage.getItem('mykeep-ai-key-v1')).toBeNull()
+  })
+  it('opens a key saved with PBKDF2 and seals it again with Argon2id', async () => {
+    // A key saved by an earlier version: PBKDF2-HMAC-SHA256, no kdf field.
+    const password = 'pw123456'
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey'])
+    const k = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 1000 }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt'])
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode('AIzaOLD'))
+    const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
+    const old = { provider: 'gemini', model: 'm', salt: b64(salt), iv: b64(iv), data: b64(data), iterations: 1000, savedAt: 5 }
+    expect(vault.needsReseal(old as vault.SealedKey)).toBe(true)
+    localStorage.setItem('mykeep-ai-key-v1', JSON.stringify(old))
+    vault.resetForTests()
+    expect(await vault.unlock(password)).toBe(true)
+    expect(vault.config()?.apiKey).toBe('AIzaOLD')
+    const now = JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!) as vault.SealedKey
+    expect(now.kdf).toBe('argon2id')
+    expect(now.savedAt).toBe(5)
+    expect(vault.needsReseal(now)).toBe(false)
+    expect(await vault.unseal(now, password)).toBe('AIzaOLD')
+    vault.deleteKey()
   })
 })

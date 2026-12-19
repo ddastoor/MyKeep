@@ -1,44 +1,61 @@
 package com.example.data.preferences
 
 import java.security.MessageDigest
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
+import com.example.data.vault.Kdf
 
 /**
  * Vault PIN hashing. A 4–6 digit PIN has at most a million values, so a single fast SHA-256 (the
  * original scheme) can be brute-forced from a copied preferences file in well under a second.
- * PBKDF2-HMAC-SHA256 with a per-install salt makes each guess cost ~100k hash rounds.
+ * Argon2id (see [Kdf]) makes each guess cost tens of megabytes of memory and real time, which is
+ * what slows down GPU and ASIC cracking.
  *
- * Stored format: `pbkdf2-sha256$<iterations>$<hex>`. Anything else is the legacy
- * `sha256("<salt>:<pin>")` hex digest, which is still accepted once and then upgraded.
+ * Stored formats, newest first; the older two are still accepted and upgraded after a correct PIN:
+ *  - `argon2id$v=19$m=<KiB>,t=<passes>,p=<lanes>$<hex>` (salt: the per-install hex salt as UTF-8)
+ *  - `pbkdf2-sha256$<iterations>$<hex>`
+ *  - legacy `sha256("<salt>:<pin>")` hex digest
  */
 object PinHasher {
-    const val ITERATIONS = 120_000
-    private const val PREFIX = "pbkdf2-sha256"
-    private const val KEY_BITS = 256
+    /** PBKDF2 iterations of the previous format, still verified. */
+    const val ITERATIONS = Kdf.LEGACY_PBKDF2_ITERATIONS
+    private const val PBKDF2_PREFIX = "pbkdf2-sha256"
+    private const val ARGON2_PREFIX = "${Kdf.ARGON2ID}\$v=19\$"
 
-    fun hash(pin: String, saltHex: String, iterations: Int = ITERATIONS): String {
-        val spec = PBEKeySpec(pin.toCharArray(), saltHex.toByteArray(Charsets.UTF_8), iterations, KEY_BITS)
-        try {
-            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            return "$PREFIX$$iterations$${bytes.toHex()}"
-        } finally {
-            spec.clearPassword()
-        }
+    fun hash(pin: String, saltHex: String, params: Kdf.Params = Kdf.DEFAULT): String {
+        val bytes = Kdf.argon2id(pin.toByteArray(Charsets.UTF_8), saltHex.toByteArray(Charsets.UTF_8), params)
+        return "${ARGON2_PREFIX}m=${params.memoryKiB},t=${params.iterations},p=${params.parallelism}\$${bytes.toHex()}"
     }
 
-    /** Constant-time check of [pin] against a stored hash in either format. */
+    /** The previous PBKDF2 format, kept so stored hashes can be checked (and for tests). */
+    fun hashPbkdf2(pin: String, saltHex: String, iterations: Int = ITERATIONS): String {
+        val bytes = Kdf.pbkdf2(pin, saltHex.toByteArray(Charsets.UTF_8), iterations)
+        return "$PBKDF2_PREFIX\$$iterations\$${bytes.toHex()}"
+    }
+
+    /** Constant-time check of [pin] against a stored hash in any of the formats. */
     fun verify(pin: String, saltHex: String, stored: String): Boolean {
-        val candidate = if (isLegacy(stored)) {
-            legacySha256("$saltHex:$pin")
-        } else {
-            val iterations = stored.split('$').getOrNull(1)?.toIntOrNull() ?: return false
-            hash(pin, saltHex, iterations)
+        val candidate = when {
+            stored.startsWith(ARGON2_PREFIX) -> {
+                val params = Kdf.parseParams(stored.split('$').getOrNull(2) ?: return false) ?: return false
+                hash(pin, saltHex, params)
+            }
+            stored.startsWith("$PBKDF2_PREFIX\$") -> {
+                val iterations = stored.split('$').getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return false
+                hashPbkdf2(pin, saltHex, iterations)
+            }
+            else -> legacySha256("$saltHex:$pin")
         }
         return MessageDigest.isEqual(candidate.toByteArray(Charsets.UTF_8), stored.toByteArray(Charsets.UTF_8))
     }
 
-    fun isLegacy(stored: String): Boolean = !stored.startsWith("$PREFIX$")
+    /** True for the pre-PBKDF2 SHA-256 format. */
+    fun isLegacy(stored: String): Boolean = !stored.startsWith(ARGON2_PREFIX) && !stored.startsWith("$PBKDF2_PREFIX\$")
+
+    /** True when [stored] isn't Argon2id at the current cost, so it's re-hashed after a correct PIN. */
+    fun needsUpgrade(stored: String): Boolean {
+        if (!stored.startsWith(ARGON2_PREFIX)) return true
+        val params = Kdf.parseParams(stored.split('$').getOrNull(2) ?: return true) ?: return true
+        return !params.isAtLeast(Kdf.DEFAULT)
+    }
 
     private fun legacySha256(input: String): String =
         MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)).toHex()
