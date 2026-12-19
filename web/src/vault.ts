@@ -1,9 +1,11 @@
 // Web port of VaultCrypto / SensitiveNotes. Byte-for-byte compatible with the Android app:
-// sealed text is `mkv1:` + Base64(12-byte IV + AES-GCM ciphertext+tag), keys are wrapped with
-// PBKDF2-HMAC-SHA256 (120 000 iterations) derived from the PIN or password.
+// sealed text is `mkv1:` + Base64(12-byte IV + AES-GCM ciphertext+tag), keys are wrapped with a key
+// derived from the PIN or password by Argon2id (kdf.ts), or PBKDF2 for keys wrapped before that.
+import * as kdf from './kdf'
 
 export const PREFIX = 'mkv1:'
-export const ITERATIONS = 120_000
+/** PBKDF2 iterations of keys wrapped before Argon2id. */
+export const ITERATIONS = kdf.LEGACY_PBKDF2_ITERATIONS
 const IV_BYTES = 12
 const KEY_BYTES = 32
 
@@ -40,15 +42,17 @@ export function newSalt(): string {
   return b64encode(crypto.getRandomValues(new Uint8Array(16)))
 }
 
-export async function deriveWrappingKey(pin: string, salt: string, iterations = ITERATIONS): Promise<CryptoKey> {
-  // Java's PBEKeySpec encodes the char[] password as UTF-8 for PBKDF2WithHmacSHA256.
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits'])
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: buf(b64decode(salt)), iterations },
-    base,
-    KEY_BYTES * 8,
-  )
-  return importKey(new Uint8Array(bits), false)
+/**
+ * The key that wraps a vault or note key. [spec] is a kdf.ts spec (Argon2id with its parameters and
+ * salt) or, for keys wrapped before Argon2id, a bare PBKDF2 salt used with [legacyIterations].
+ */
+export async function deriveWrappingKey(pin: string, spec: string, legacyIterations = ITERATIONS): Promise<CryptoKey> {
+  return importKey(await kdf.derive(pin, spec, legacyIterations), false)
+}
+
+/** A new Argon2id spec (with a fresh salt) to wrap a key under. */
+export function newKdfSpec(): string {
+  return kdf.newSpec()
 }
 
 async function encrypt(plain: Uint8Array, key: CryptoKey): Promise<Uint8Array> {
@@ -100,31 +104,49 @@ export async function unwrapKey(wrapped: string, wrappingKey: CryptoKey): Promis
 }
 
 export interface VaultKeyMaterial {
+  /** The KDF spec (kdf.ts); named keySalt because it held only a PBKDF2 salt before Argon2id. */
   keySalt: string
   wrappedKey: string
 }
 
 /** Opens the vault key with the PIN; null when the PIN is wrong. */
 export async function openVault(material: VaultKeyMaterial, pin: string): Promise<CryptoKey | null> {
-  return unwrapKey(material.wrappedKey, await deriveWrappingKey(pin, material.keySalt))
+  try {
+    return await unwrapKey(material.wrappedKey, await deriveWrappingKey(pin, material.keySalt))
+  } catch {
+    return null
+  }
+}
+
+/** True when the vault key was wrapped with an older KDF and should be re-wrapped once opened. */
+export function vaultNeedsRewrap(material: VaultKeyMaterial): boolean {
+  return !kdf.isCurrent(material.keySalt)
+}
+
+/** [key] wrapped under [pin] with the current KDF. */
+export async function wrapVault(key: CryptoKey, pin: string): Promise<VaultKeyMaterial> {
+  const keySalt = newKdfSpec()
+  return { keySalt, wrappedKey: await wrapKey(key, await deriveWrappingKey(pin, keySalt)) }
 }
 
 export async function createVault(pin: string): Promise<{ material: VaultKeyMaterial; key: CryptoKey }> {
   const key = await newVaultKey()
-  const keySalt = newSalt()
-  const wrappedKey = await wrapKey(key, await deriveWrappingKey(pin, keySalt))
-  return { material: { keySalt, wrappedKey }, key }
+  return { material: await wrapVault(key, pin), key }
 }
 
 export const MIN_SENSITIVE_PASSWORD = 4
 
-/** A new key for a sensitive note, stored as `<salt>|<wrapped key>`. */
+/** [key] wrapped under [password], stored on the note as `<kdf spec>|<wrapped key>`. */
+export async function wrapSensitive(key: CryptoKey, password: string): Promise<string> {
+  const spec = newKdfSpec()
+  return `${spec}|${await wrapKey(key, await deriveWrappingKey(password, spec))}`
+}
+
+/** A new key for a sensitive note, stored as `<kdf spec>|<wrapped key>`. */
 export async function protectNote(password: string): Promise<{ stored: string; key: CryptoKey }> {
   if (password.length < MIN_SENSITIVE_PASSWORD) throw new Error('Password too short')
   const key = await newVaultKey()
-  const salt = newSalt()
-  const wrapped = await wrapKey(key, await deriveWrappingKey(password, salt))
-  return { stored: `${salt}|${wrapped}`, key }
+  return { stored: await wrapSensitive(key, password), key }
 }
 
 export async function openSensitive(stored: string, password: string): Promise<CryptoKey | null> {
@@ -135,6 +157,12 @@ export async function openSensitive(stored: string, password: string): Promise<C
   } catch {
     return null
   }
+}
+
+/** True when a sensitive note's key was wrapped with an older KDF and should be re-wrapped once opened. */
+export function sensitiveNeedsRewrap(stored: string): boolean {
+  const i = stored.indexOf('|')
+  return !kdf.isCurrent(i > 0 ? stored.slice(0, i) : '')
 }
 
 export async function sha256Hex(input: string): Promise<string> {

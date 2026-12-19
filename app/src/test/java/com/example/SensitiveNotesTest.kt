@@ -112,6 +112,36 @@ class SensitiveNotesTest {
     }
 
     @Test
+    fun `a note protected with PBKDF2 is re-wrapped with Argon2id when opened, text and edit time untouched`() = runBlocking {
+        val id = phone.note("Old secret", "pbkdf2 era", "item")
+        // Protect it the way versions before Argon2id did: a bare salt and PBKDF2.
+        val key = VaultCrypto.newVaultKey()
+        val salt = VaultCrypto.newSalt()
+        val legacy = SensitiveNotes.Protection("$salt|${VaultCrypto.wrapKey(key, VaultCrypto.deriveWrappingKey("correct horse", salt))}", key)
+        assertTrue(phone.repo.setSensitivePassword(id, legacy))
+        val before = phone.db.dao().getNoteByIdOnce(id)!!
+        assertTrue(SensitiveNotes.needsRewrap(before.note.sensitiveKey!!))
+        val textBefore = phone.storedText(id)
+
+        assertNull(phone.repo.openSensitiveNote(id, "wrong horse"))
+        assertEquals(before.note.sensitiveKey, phone.db.dao().getNoteByIdOnce(id)!!.note.sensitiveKey)
+        val opened = phone.repo.openSensitiveNote(id, "correct horse")!!
+        assertTrue(key.encoded.contentEquals(opened.encoded))
+
+        val after = phone.db.dao().getNoteByIdOnce(id)!!
+        assertTrue(after.note.sensitiveKey!!, after.note.sensitiveKey!!.startsWith("argon2id\$v=19\$m=19456,t=2,p=1\$"))
+        assertFalse(SensitiveNotes.needsRewrap(after.note.sensitiveKey!!))
+        assertEquals("edit time must not move", before.note.updatedAt, after.note.updatedAt)
+        assertEquals(before.note.isDirty, after.note.isDirty)
+        assertEquals("note text is never re-encrypted", textBefore, phone.storedText(id))
+
+        // The new wrapping opens the same note.
+        val again = phone.repo.openSensitiveNote(id, "correct horse")!!
+        phone.openNote(id, again)
+        assertEquals("Old secret", phone.repo.getNoteOnce(id)!!.note.title)
+    }
+
+    @Test
     fun `notes are ordinary by default, and a password encrypts one with its own key`() = runBlocking {
         val id = phone.note("Health record", "blood type O-neg", "allergy penicillin")
         assertFalse(phone.repo.getNoteOnce(id)!!.note.isSensitive)

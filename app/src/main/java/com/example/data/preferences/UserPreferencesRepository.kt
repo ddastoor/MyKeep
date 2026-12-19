@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 import com.example.data.vault.DeviceKeyWrapper
+import com.example.data.vault.Kdf
 import com.example.data.vault.VaultCrypto
 import java.security.SecureRandom
 import javax.crypto.SecretKey
@@ -256,11 +257,17 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             vaultKey = withContext(Dispatchers.Default) {
                 VaultCrypto.unwrapKey(existingWrapped, VaultCrypto.deriveWrappingKey(pin, existingSalt))
             } ?: throw VaultKeyMismatchException()
-            keySalt = existingSalt
-            wrapped = existingWrapped
+            if (Kdf.isCurrent(existingSalt)) {
+                keySalt = existingSalt
+                wrapped = existingWrapped
+            } else {
+                // Wrapped before Argon2id: the same key, wrapped again. Notes are never re-encrypted.
+                keySalt = VaultCrypto.newKdfSpec()
+                wrapped = withContext(Dispatchers.Default) { VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, keySalt)) }
+            }
         } else {
             vaultKey = VaultCrypto.newVaultKey()
-            keySalt = VaultCrypto.newSalt()
+            keySalt = VaultCrypto.newKdfSpec()
             wrapped = withContext(Dispatchers.Default) {
                 VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, keySalt))
             }
@@ -277,26 +284,46 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
      * The vault key, opened with [pin] (call after [verifyVaultPin] succeeds). Creates the key the
      * first time, for vaults set up before notes were encrypted. Null when the stored key was made
      * with a different PIN, i.e. on another device.
+     *
+     * A key still wrapped with PBKDF2 is wrapped again with Argon2id once the PIN opens it. Only
+     * this device's copy changes: other devices keep their own wrapped copy (Drive sync adopts a
+     * vault key only on a device that has none), so older app versions elsewhere keep working.
      */
     suspend fun openVaultKey(pin: String): SecretKey? {
         val prefs = dataStore.data.first()
         val salt = prefs[Keys.VAULT_KEY_SALT]
         val wrapped = prefs[Keys.VAULT_WRAPPED_KEY]
         if (salt != null && wrapped != null) {
-            return withContext(Dispatchers.Default) {
+            val key = withContext(Dispatchers.Default) {
                 VaultCrypto.unwrapKey(wrapped, VaultCrypto.deriveWrappingKey(pin, salt))
-            }
+            } ?: return null
+            if (!Kdf.isCurrent(salt)) rewrapVaultKey(key, pin, expectedWrapped = wrapped)
+            return key
         }
         val vaultKey = VaultCrypto.newVaultKey()
-        val newSalt = VaultCrypto.newSalt()
+        val newSpec = VaultCrypto.newKdfSpec()
         val newWrapped = withContext(Dispatchers.Default) {
-            VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, newSalt))
+            VaultCrypto.wrapKey(vaultKey, VaultCrypto.deriveWrappingKey(pin, newSpec))
         }
         dataStore.edit {
-            it[Keys.VAULT_KEY_SALT] = newSalt
+            it[Keys.VAULT_KEY_SALT] = newSpec
             it[Keys.VAULT_WRAPPED_KEY] = newWrapped
         }
         return vaultKey
+    }
+
+    /** Wraps [key] again under [pin] with Argon2id, unless the stored copy changed meanwhile. */
+    private suspend fun rewrapVaultKey(key: SecretKey, pin: String, expectedWrapped: String) {
+        val spec = VaultCrypto.newKdfSpec()
+        val rewrapped = runCatching {
+            withContext(Dispatchers.Default) { VaultCrypto.wrapKey(key, VaultCrypto.deriveWrappingKey(pin, spec)) }
+        }.getOrNull() ?: return
+        dataStore.edit {
+            if (it[Keys.VAULT_WRAPPED_KEY] == expectedWrapped) {
+                it[Keys.VAULT_KEY_SALT] = spec
+                it[Keys.VAULT_WRAPPED_KEY] = rewrapped
+            }
+        }
     }
 
     /** The PIN-wrapped vault key, as synced through Drive. Null when this device has none yet. */
@@ -399,8 +426,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     /**
      * Checks [pin]. Wrong attempts count towards a lockout (see [PinLockoutPolicy]); while locked
-     * out every attempt fails without being checked. A correct legacy SHA-256 PIN is re-hashed
-     * with PBKDF2 on the spot.
+     * out every attempt fails without being checked. A correct PIN stored in an older format
+     * (SHA-256 or PBKDF2) is re-hashed with Argon2id on the spot.
      */
     suspend fun verifyVaultPin(pin: String, now: Long = System.currentTimeMillis()): Boolean {
         val prefs = dataStore.data.first()
@@ -410,7 +437,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
         val ok = withContext(Dispatchers.Default) { PinHasher.verify(pin, salt, storedHash) }
         if (ok) {
-            val upgraded = if (PinHasher.isLegacy(storedHash)) {
+            val upgraded = if (PinHasher.needsUpgrade(storedHash)) {
                 withContext(Dispatchers.Default) { PinHasher.hash(pin, salt) }
             } else {
                 null

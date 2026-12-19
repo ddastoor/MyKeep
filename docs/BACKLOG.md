@@ -190,7 +190,7 @@ Status: **built on both apps** (Android 1.20.0 and the web app). Platform notes 
 | 8 | **PDF and document attachments:** attach PDF, TXT, Markdown, CSV or other files; text is extracted for search and Ask MyKeep; a preview opens the file | PDF text by rendering pages and ML Kit text recognition (Android has no PDF text API); Word .docx and text files read directly | PDF text via pdf.js; .docx and text files read directly |
 | 9 | **Handwriting and image text recognition:** "Recognise text" on a drawing or image stores the text for search | ML Kit | Tesseract.js (downloads its model on first use) |
 | 10 | **Receipt recognition:** recognised text that looks like a receipt suggests merchant, date and total as the title and a Receipts tag | yes | yes |
-| 11 | **Encrypted backups and password-protected exports:** export all notes (or the current selection) as a file encrypted with a password (AES-GCM, PBKDF2, same scheme as the vault); import it on either app | yes | yes |
+| 11 | **Encrypted backups and password-protected exports:** export all notes (or the current selection) as a file encrypted with a password (AES-GCM with an Argon2id key, same scheme as the vault; older PBKDF2 files still open); import it on either app | yes | yes |
 | 12 | **Biometric app lock:** the whole app asks for fingerprint/face (or the device PIN) when opened | BiometricPrompt (fingerprint, face or screen lock) | passkey (Windows Hello, Touch ID, phone) with the vault PIN as fallback |
 | 13 | **Habit tracking:** habits with a tick per day, streaks and a 12-week grid; each habit is a synced note | yes | yes |
 | 14 | **Daily journal:** one journal entry per day with a prompt, optionally created automatically; Reading journal and Project journal templates | yes | yes |

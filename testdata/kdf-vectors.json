@@ -1,0 +1,94 @@
+{
+  "_about": "Shared by Android (KdfVectorsTest.kt) and web (kdf.test.ts). Generated with the reference Argon2 C library (argon2-cffi) and Python's hashlib/cryptography, independently of both apps. Argon2id v1.3, 32-byte output, UTF-8 passwords.",
+  "argon2id": [
+    {
+      "password": "2468",
+      "salt": "I/XgOF9L8IzG6XlRAapebg==",
+      "memoryKiB": 19456,
+      "iterations": 2,
+      "parallelism": 1,
+      "key": "3533cb3c9340d78e331084cc88289805a40c96d70d36749ceae094270bb6e3b3"
+    },
+    {
+      "password": "correct horse battery staple",
+      "salt": "JM507BsJbuANppG8DPQZDw==",
+      "memoryKiB": 19456,
+      "iterations": 2,
+      "parallelism": 1,
+      "key": "f88bc9d2246417debe9ed7107660c1d6181cd6844d80f9bcac7b4ffbac2ca384"
+    },
+    {
+      "password": "Pässwörd ✓ ₹ 🔐",
+      "salt": "vvJ41y9HM1jcgU4GIKpybg==",
+      "memoryKiB": 19456,
+      "iterations": 2,
+      "parallelism": 1,
+      "key": "249f2db8de75edfc1f3594e0e40fec51d5022cd0ed82a05ea446ce0f6f303849"
+    },
+    {
+      "password": "hunter22",
+      "salt": "Gbu1EE2fX5KDFm3Dv7h81g==",
+      "memoryKiB": 64,
+      "iterations": 3,
+      "parallelism": 4,
+      "key": "762530d4b660ec4e6fa8576fd51754febfcf3e7e194007ed2f1594ee85296dbf"
+    },
+    {
+      "password": "x",
+      "salt": "ZjdT05LciPM0WTh0d4wh9g==",
+      "memoryKiB": 8,
+      "iterations": 1,
+      "parallelism": 1,
+      "key": "747de97cd95ccbd8d04fc3d20d565bb0aaf2fbad1ec13e08d606c20e86206f83"
+    }
+  ],
+  "pbkdf2": [
+    {
+      "password": "2468",
+      "salt": "gU5bEwB6iB7zQtyoIhY5MA==",
+      "iterations": 120000,
+      "key": "cef6509056dc30ea47f4f247853e1737727ab8bd8da0a54971355a7a24225a83"
+    },
+    {
+      "password": "Pässwörd ✓",
+      "salt": "5lhotAyMeZ5rXE2OJXM+9A==",
+      "iterations": 1000,
+      "key": "f87f7c2cb25504f73ce4496c3f13ef4a49a8fe015d24a92396deebb274af79d2"
+    }
+  ],
+  "vault": {
+    "pin": "2468",
+    "keySalt": "argon2id$v=19$m=19456,t=2,p=1$0wjgwCSGsnNhKVBCYT0BKQ==",
+    "wrappedKey": "mkv1:dCn2ZNHk21fRAzeM8VtV//tNxOPJU9wT1787IyFqcpSDnQNSeDmTqH8F0qO7m5x24eMq8jYPcqTTyNG2",
+    "sealed": "mkv1:qPQHMrx/vBAXX+gg4l9gcI1S8MXT2vRnwfzgRVYyr3ekRqWVettS2RiEyNrCSfyK",
+    "plain": "Héllo vault ✓ ₹"
+  },
+  "sensitive": {
+    "password": "hunter22",
+    "stored": "argon2id$v=19$m=19456,t=2,p=1$QJ3O/0DLa5i5gMqvm5WNdw==|mkv1:kihRBZKWnrgkp7FUaNAKM7eozj/7lU8TcgxhvnyqKyyW9WAMlXZ1Rkt1g0qpTFWMM3zBGOo4meJLHWiw",
+    "sealed": "mkv1:ZRTgUjjjdEAoVizd44bSriWGbP+XRRbR7GUdV8mw22/XSDlBJyx0zCMoR7qlJZAh",
+    "plain": "Héllo vault ✓ ₹"
+  },
+  "legacySensitive": {
+    "password": "hunter22",
+    "stored": "D26w3pn9IBwZDtgFmdb0Pg==|mkv1:kx6jIKzBVWGwl+qY6o8D77G1Q6nG1swQe8rMjH9flUdGeDXDg8p60vjCZbm1vnS5iZj3V9PjEFhbMvAF",
+    "sealed": "mkv1:Qvw7H5rCi2m+YeXmZ58ewhebvMnTGlqC1B7n6+VxI5pvv1izujW+cWeHI9dbFudN",
+    "plain": "Héllo vault ✓ ₹"
+  },
+  "secureExport": {
+    "password": "correct horse",
+    "plain": "{\"notes\":[{\"title\":\"Ünïcode ✓\"}]}",
+    "file": "{\"mykeepEncrypted\": 1, \"kdf\": \"argon2id\", \"memoryKiB\": 19456, \"iterations\": 2, \"parallelism\": 1, \"salt\": \"FLLtALAmrJ2blE4yIzpIYQ==\", \"content\": \"bundle\", \"data\": \"mkv1:gipoJ7/uEoVtV1NCcQ6QzfeA1XTZNS6eesIfiruNXbC6Hkym6Jte/iTTSPhBFYrBmRvgr/keJQgA2rC0rAwXIRY=\"}"
+  },
+  "legacySecureExport": {
+    "password": "correct horse",
+    "plain": "{\"notes\":[{\"title\":\"Ünïcode ✓\"}]}",
+    "file": "{\"mykeepEncrypted\": 1, \"kdf\": \"PBKDF2WithHmacSHA256\", \"iterations\": 120000, \"salt\": \"vrSnDkktg0EURysZ3+YSGg==\", \"content\": \"bundle\", \"data\": \"mkv1:HipIh7oN1kWAeHitcU/XmUQ47zC/jeY4DfIXW3T0vXnMIgAZn/7PqFtTmtiVTOUGpJfLKPPdfVleLWhZK7mtiOg=\"}"
+  },
+  "pinHash": {
+    "pin": "135790",
+    "saltHex": "6118b3515f2bec2dbe3ef534fc477b13",
+    "hash": "argon2id$v=19$m=19456,t=2,p=1$e5d555b11e35a985b3557dc28638766e6e5c35b17c64939ff2224957b631789c",
+    "pbkdf2Hash": "pbkdf2-sha256$120000$ee56239cc8edbb3b15cdf9f615cb43ce77a5269b1b98dcf3b1dc44c6bba51c26"
+  }
+}

@@ -1,20 +1,17 @@
 package com.example.data.vault
 
 import android.util.Base64
-import com.example.data.preferences.PinHasher
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * Encryption for locked (vault) notes.
  *
  * Notes are sealed with a random 256-bit AES "vault key". That key is stored only in wrapped form:
- * encrypted with a key derived from the vault PIN (PBKDF2-HMAC-SHA256), so it can be unwrapped on
+ * encrypted with a key derived from the vault PIN (Argon2id, see [Kdf]), so it can be unwrapped on
  * any device where the PIN is entered, including after a Google Drive sync. Changing devices never
  * re-encrypts notes; only the small wrapped key travels with them.
  *
@@ -36,16 +33,22 @@ object VaultCrypto {
 
     fun newSalt(): String = encode(ByteArray(16).also(random::nextBytes))
 
-    /** The key that wraps the vault key, from the PIN. Slow on purpose (see [PinHasher.ITERATIONS]). */
-    fun deriveWrappingKey(pin: String, salt: String, iterations: Int = PinHasher.ITERATIONS): SecretKey {
-        val spec = PBEKeySpec(pin.toCharArray(), decode(salt), iterations, KEY_BYTES * 8)
+    /**
+     * The key that wraps the vault key, from the PIN or password. [spec] is a [Kdf] spec (Argon2id
+     * with its parameters and salt) or, for keys wrapped before Argon2id, a bare PBKDF2 salt used with
+     * [legacyIterations]. Slow on purpose.
+     */
+    fun deriveWrappingKey(pin: String, spec: String, legacyIterations: Int = Kdf.LEGACY_PBKDF2_ITERATIONS): SecretKey {
+        val bytes = Kdf.derive(pin, spec, legacyIterations)
         try {
-            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
             return SecretKeySpec(bytes, "AES")
         } finally {
-            spec.clearPassword()
+            bytes.fill(0)
         }
     }
+
+    /** A new Argon2id spec (with a fresh salt) to wrap a key under. */
+    fun newKdfSpec(): String = Kdf.newSpec()
 
     fun seal(plain: String, key: SecretKey): String {
         if (plain.isEmpty() || isSealed(plain)) return plain

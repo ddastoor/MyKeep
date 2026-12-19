@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.vault.Kdf
 import com.example.data.vault.SecureExport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,8 +14,9 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class SecureExportTest {
     @Test fun roundTripAndWrongPassword() {
-        val file = SecureExport.encrypt("{\"notes\":[]}", "correct horse", iterations = 1000)
+        val file = SecureExport.encrypt("{\"notes\":[]}", "correct horse", params = Kdf.Params(64, 1, 1))
         assertTrue(SecureExport.isSecureExport(file))
+        assertEquals("argon2id", org.json.JSONObject(file).getString("kdf"))
         assertEquals("{\"notes\":[]}", SecureExport.decrypt(file, "correct horse"))
         assertNull(SecureExport.decrypt(file, "wrong password"))
         assertNull(SecureExport.decrypt("not json", "x"))

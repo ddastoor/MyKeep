@@ -160,7 +160,13 @@ class NotesRepository(
     /** The key of a sensitive note if [password] is its password, otherwise null. */
     suspend fun openSensitiveNote(noteId: String, password: String): javax.crypto.SecretKey? {
         val protection = rawDao.getNoteByIdOnce(noteId)?.note?.sensitiveKey ?: return null
-        return SensitiveNotes.open(protection, password)
+        val key = SensitiveNotes.open(protection, password) ?: return null
+        if (SensitiveNotes.needsRewrap(protection)) {
+            // Protected before Argon2id: wrap the same key again; the note's text stays as it is.
+            // The edit date is kept, so this copy only spreads to other devices with the next real edit.
+            runCatching { rawDao.replaceSensitiveKeyKeepingEditDate(noteId, protection, SensitiveNotes.rewrap(key, password)) }
+        }
+        return key
     }
 
     /**

@@ -11,7 +11,7 @@ images, sketches and voice notes made on either side show up on the other.
   The `vX.Y.Z` chip next to the app name links to that version's APK on GitHub Releases.
 - **Sync format:** `mykeep_vault.json` in the Drive appDataFolder (see `src/sync/bundle.ts` and
   `GoogleDriveSyncManager.kt`), plus one `mykeep_media_<attachment id>` file per image, sketch or
-  recording. Locked and sensitive notes stay encrypted with the same AES-GCM/PBKDF2 scheme as
+  recording. Locked and sensitive notes stay encrypted with the same AES-GCM scheme (keys from Argon2id, older PBKDF2 keys still read) as
   `VaultCrypto.kt` (a unit test opens data sealed by Java).
 
 ## Develop
