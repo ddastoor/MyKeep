@@ -42,6 +42,12 @@ data class NoteEntity(
     val calendarEventId: Long? = null,
     val autoSyncCalendar: Boolean = false,
     val sourceFingerprint: String? = null,
+    /** Recurrence rule for notes that reset on a schedule, see [com.example.domain.Recurrence]. Null = not recurring. */
+    val recurrenceRule: String? = null,
+    /** When the recurring note should next be reset (epoch millis). */
+    val nextResetAt: Long? = null,
+    /** When the recurring note was last reset (epoch millis). */
+    val lastResetAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val isDirty: Boolean = true,

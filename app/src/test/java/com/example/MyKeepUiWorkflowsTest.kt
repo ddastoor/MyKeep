@@ -540,4 +540,69 @@ class MyKeepUiWorkflowsTest {
         }
         imageFile.delete()
     }
+
+    @Test
+    fun `smart checklist sorts by aisle, shows ticked items last, and repeats on a schedule`() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Weekly Shop",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(
+                    ChecklistSnapshotItem("Shampoo", isChecked = false),
+                    ChecklistSnapshotItem("Apples", isChecked = true),
+                    ChecklistSnapshotItem("Milk", isChecked = false),
+                    ChecklistSnapshotItem("Spinach", isChecked = false),
+                )
+            )
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("checklist_progress_label")
+
+        // Ticked items are shown under a divider by default.
+        composeRule.onNodeWithTag("checklist_ticked_divider").assertTextContains("1 ticked")
+
+        composeRule.onNodeWithTag("checklist_sort_aisle_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.map { it.text } } ==
+                listOf("Spinach", "Milk", "Shampoo", "Apples")
+        }
+
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForTag("menu_repeat_note")
+        composeRule.onNodeWithTag("menu_repeat_note").performClick()
+        waitForTag("repeat_choice_daily")
+        composeRule.onNodeWithTag("repeat_choice_daily").performClick()
+        composeRule.onNodeWithTag("repeat_save_button").performClick()
+        waitForTag("recurring_note_banner")
+        composeRule.onNodeWithTag("recurring_note_banner").assertIsDisplayed()
+        assertEquals("DAILY", runBlocking { repository.getNoteOnce(noteId)!!.note.recurrenceRule })
+
+        composeRule.onNodeWithTag("recurring_reset_now_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithText("0 of 4 completed").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun `duplicate finder merges near-identical notes and moves the copy to Trash`() {
+        val (olderId, newerId) = runBlocking {
+            val a = repository.createNote(title = "Gift ideas", body = "Scarf for Mum\nBoard game for Leo")
+            Thread.sleep(5)
+            val b = repository.createNote(title = "Gift ideas", body = "Board game for Leo\nScarf for mum\nBook for Ana")
+            a to b
+        }
+        launchApp()
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_duplicates")
+        composeRule.onNodeWithTag("drawer_duplicates").performClick()
+        waitForTag("duplicate_group_0")
+        composeRule.onNodeWithTag("duplicate_merge_button_0").performClick()
+        waitForTag("duplicates_empty_label")
+
+        val kept = runBlocking { repository.getNoteOnce(newerId)!! }
+        assertTrue(kept.note.body.contains("Book for Ana"))
+        assertTrue(runBlocking { repository.getNoteOnce(olderId)!!.note.isTrashed })
+    }
 }

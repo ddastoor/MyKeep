@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import com.example.ui.components.bleedHorizontally
 import com.example.ui.components.isTextCramped
+import androidx.compose.material.icons.filled.Repeat
+import com.example.domain.Recurrence
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -973,7 +975,9 @@ private fun EditorialNoteCard(
             }
 
             // Metadata pills (Reminder, GPS Location, Voice, Hierarchical Tags)
+            val recurrence = Recurrence.parse(details.note.recurrenceRule)
             val hasMeta = details.note.reminderTimeMillis != null ||
+                recurrence != null ||
                 details.hasLocation ||
                 details.tags.isNotEmpty() ||
                 details.attachments.any { it.type == AttachmentType.VOICE }
@@ -990,6 +994,14 @@ private fun EditorialNoteCard(
                             text = fmt,
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    recurrence?.let {
+                        MetaPill(
+                            icon = Icons.Default.Repeat,
+                            text = it.shortLabel(),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
                     if (details.hasLocation) {

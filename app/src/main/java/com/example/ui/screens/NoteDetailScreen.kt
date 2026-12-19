@@ -132,6 +132,14 @@ import coil.compose.AsyncImage
 import com.example.data.local.AttachmentEntity
 import com.example.data.local.AttachmentType
 import com.example.data.local.ChecklistItemEntity
+import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Repeat
+import com.example.ui.components.RecurrenceDialog
+import com.example.data.repository.NotesRepository
+import com.example.domain.Recurrence
+import com.example.domain.GroceryAisles
 import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
@@ -209,6 +217,7 @@ fun NoteDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     // Index into the note's image attachments shown full screen, or null when closed.
     var fullScreenImageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var showRepeatDialog by remember { mutableStateOf(false) }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
@@ -609,6 +618,15 @@ fun NoteDetailScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text(if (currentDetails.note.recurrenceRule == null) "Repeat…" else "Change repeat…") },
+                                leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showRepeatDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_repeat_note"),
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (currentDetails.note.isArchived) "Unarchive" else "Archive") },
                                 leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
                                 onClick = {
@@ -877,12 +895,38 @@ fun NoteDetailScreen(
                 )
             }
 
+            Recurrence.parse(currentDetails.note.recurrenceRule)?.let { recurrence ->
+                RecurringNoteBanner(
+                    recurrence = recurrence,
+                    nextResetAt = currentDetails.note.nextResetAt,
+                    onEdit = { showRepeatDialog = true },
+                    onResetNow = {
+                        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true)
+                        viewModel.resetRecurringNoteNow(noteId)
+                        initializedFromDb = false
+                        mode = NoteInteractionMode.READ
+                    },
+                )
+            }
+
             // Body OR Checklist
             if (noteTypeDraft == NoteType.CHECKLIST) {
+                val moveCheckedToBottom = homeState.preferences.moveCheckedToBottom
                 ChecklistSection(
                     mode = mode,
                     items = checklistDraft,
                     lockCheckboxesInReadMode = homeState.preferences.lockCheckboxesInReadMode,
+                    moveCheckedToBottom = moveCheckedToBottom,
+                    onToggleMoveCheckedToBottom = { viewModel.setMoveCheckedToBottom(!moveCheckedToBottom) },
+                    onSortByAisle = {
+                        if (mode == NoteInteractionMode.EDIT) {
+                            pushUndoState()
+                            checklistDraft = GroceryAisles.sortByAisle(checklistDraft, { it.text }, { it.isChecked })
+                                .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+                        } else {
+                            viewModel.sortChecklistByAisle(noteId)
+                        }
+                    },
                     newItemInput = newItemInput,
                     onNewItemInputChange = { newItemInput = it },
                     onAddItem = {
@@ -900,14 +944,20 @@ fun NoteDetailScreen(
                     onToggleItem = { itemId ->
                         if (mode == NoteInteractionMode.READ) {
                             if (!homeState.preferences.lockCheckboxesInReadMode) {
-                                scope.launch { viewModel.repository.toggleChecklistItem(noteId, itemId) }
+                                viewModel.toggleChecklistItem(noteId, itemId)
                             } else {
                                 viewModel.emitMessage("Checkboxes are locked in READ mode")
                             }
                         } else {
                             pushUndoState()
-                            checklistDraft = checklistDraft.map {
+                            val toggled = checklistDraft.map {
                                 if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
+                            }
+                            checklistDraft = if (moveCheckedToBottom) {
+                                NotesRepository.moveItemAfterToggle(toggled, itemId)
+                                    .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+                            } else {
+                                toggled
                             }
                         }
                     },
@@ -1166,6 +1216,17 @@ fun NoteDetailScreen(
         )
     }
 
+    if (showRepeatDialog) {
+        RecurrenceDialog(
+            current = Recurrence.parse(currentDetails.note.recurrenceRule),
+            onSave = { recurrence ->
+                viewModel.setRecurrence(noteId, recurrence)
+                showRepeatDialog = false
+            },
+            onDismiss = { showRepeatDialog = false },
+        )
+    }
+
     // Time Reminder Dialog
     if (showReminderDialog) {
         TimeReminderDialog(
@@ -1242,6 +1303,9 @@ private fun ChecklistSection(
     mode: NoteInteractionMode,
     items: List<ChecklistItemEntity>,
     lockCheckboxesInReadMode: Boolean,
+    moveCheckedToBottom: Boolean,
+    onToggleMoveCheckedToBottom: () -> Unit,
+    onSortByAisle: () -> Unit,
     newItemInput: String,
     onNewItemInputChange: (String) -> Unit,
     onAddItem: () -> Unit,
@@ -1316,6 +1380,23 @@ private fun ChecklistSection(
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("checklist_sort_checked_button"),
                     )
+                    AssistChip(
+                        onClick = onSortByAisle,
+                        label = { Text("Sort by Aisle") },
+                        leadingIcon = { Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("checklist_sort_aisle_button"),
+                    )
+                    FilterChip(
+                        selected = moveCheckedToBottom,
+                        onClick = onToggleMoveCheckedToBottom,
+                        label = { Text("Ticked to Bottom") },
+                        leadingIcon = if (moveCheckedToBottom) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.testTag("checklist_move_checked_toggle"),
+                    )
                     if (done > 0) {
                         AssistChip(
                             onClick = onClearChecked,
@@ -1328,7 +1409,25 @@ private fun ChecklistSection(
             }
         }
 
-        items.forEach { item ->
+        // With "ticked to bottom" on, show open items first and ticked ones under a divider,
+        // even for lists saved before the setting was turned on.
+        val displayItems = if (moveCheckedToBottom) {
+            items.filterNot { it.isChecked } + items.filter { it.isChecked }
+        } else {
+            items
+        }
+        val firstCheckedId = if (moveCheckedToBottom && done in 1 until total) displayItems.firstOrNull { it.isChecked }?.id else null
+        displayItems.forEach { item ->
+            if (item.id == firstCheckedId) {
+                Text(
+                    text = "$done ticked",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 6.dp, start = 4.dp)
+                        .testTag("checklist_ticked_divider"),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1393,6 +1492,44 @@ private fun ChecklistSection(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Add item")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecurringNoteBanner(
+    recurrence: Recurrence,
+    nextResetAt: Long?,
+    onEdit: () -> Unit,
+    onResetNow: () -> Unit,
+) {
+    val nextText = nextResetAt?.let {
+        val format = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
+        " · next reset ${format.format(java.util.Date(it))}"
+    }.orEmpty()
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("recurring_note_banner"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(
+                text = recurrence.describe() + nextText,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 8.dp)
+                    .clickable(onClick = onEdit),
+            )
+            TextButton(onClick = onResetNow, modifier = Modifier.testTag("recurring_reset_now_button")) {
+                Text("Reset now")
             }
         }
     }
