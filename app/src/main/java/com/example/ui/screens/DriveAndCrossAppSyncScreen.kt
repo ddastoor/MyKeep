@@ -222,6 +222,14 @@ fun DriveAndCrossAppSyncScreen(
                                 }
                             }
                             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            preferences.signedInEmail?.let { email ->
+                                Text(
+                                    "Signed in as $email",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("signed_in_account"),
+                                )
+                            }
                         }
                     }
 
@@ -335,7 +343,13 @@ fun DriveAndCrossAppSyncScreen(
                                 Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (syncStatus is DriveSyncStatus.Synced) "Sync Now" else "Connect Google Drive")
+                            Text(
+                                when {
+                                    syncStatus is DriveSyncStatus.Synced -> "Sync Now"
+                                    preferences.signedInEmail != null -> "Reconnect"
+                                    else -> "Sign in with Google"
+                                }
+                            )
                         }
 
                         if (syncStatus is DriveSyncStatus.Synced || preferences.driveAccountEmail != null) {
@@ -343,7 +357,7 @@ fun DriveAndCrossAppSyncScreen(
                                 onClick = onDisconnectDrive,
                                 modifier = Modifier.testTag("disconnect_drive_button"),
                             ) {
-                                Text("Disconnect")
+                                Text("Sign out")
                             }
                         }
                     }

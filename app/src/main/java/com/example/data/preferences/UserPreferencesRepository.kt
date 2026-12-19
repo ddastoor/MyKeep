@@ -37,7 +37,15 @@ data class UserPreferences(
     val clipboardCatcherEnabled: Boolean = true,
     val linkPreviewsEnabled: Boolean = true,
     val grabImageTextOnShare: Boolean = true,
-)
+    /** The user has signed in with Google or chosen to use MyKeep without an account. */
+    val signInPromptDone: Boolean = false,
+) {
+    /** The Google account MyKeep is signed in with, when one is known. */
+    val signedInEmail: String? get() = driveAccountEmail?.takeIf { it.contains("@") }
+
+    /** Show the first-launch Google sign-in screen. */
+    val needsSignInPrompt: Boolean get() = !signInPromptDone && driveAccountEmail == null
+}
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.applicationContext.myKeepDataStore)
@@ -63,6 +71,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val GRAB_IMAGE_TEXT = booleanPreferencesKey("grab_image_text_on_share")
         val LAST_CLIP_FINGERPRINT = stringPreferencesKey("last_clip_fingerprint")
         val LAST_CLIP_TIMESTAMP = longPreferencesKey("last_clip_timestamp")
+        val SIGN_IN_PROMPT_DONE = booleanPreferencesKey("sign_in_prompt_done")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -82,6 +91,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             clipboardCatcherEnabled = prefs[Keys.CLIPBOARD_CATCHER] ?: true,
             linkPreviewsEnabled = prefs[Keys.LINK_PREVIEWS] ?: true,
             grabImageTextOnShare = prefs[Keys.GRAB_IMAGE_TEXT] ?: true,
+            signInPromptDone = prefs[Keys.SIGN_IN_PROMPT_DONE] ?: false,
         )
     }
 
@@ -132,6 +142,10 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             it[Keys.LAST_CLIP_FINGERPRINT] = fingerprint
             it[Keys.LAST_CLIP_TIMESTAMP] = timestamp
         }
+    }
+
+    suspend fun setSignInPromptDone(done: Boolean = true) {
+        dataStore.edit { it[Keys.SIGN_IN_PROMPT_DONE] = done }
     }
 
     suspend fun setAutoSyncCalendar(enabled: Boolean) {
