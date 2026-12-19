@@ -1,3 +1,4 @@
+import { ClipperPanel, InstallPanel } from './timeSavers'
 import { useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
@@ -12,6 +13,7 @@ import { TagColorPicker, flattenTags } from './pickers'
 import { freshNotes } from './NoteEditor'
 
 // ---------------- Tags ----------------
+
 export function TagsScreen() {
   const tags = store.useStore((s) => s.tags)
   const stored = store.useStore((s) => s.stored)
@@ -413,6 +415,21 @@ export function SettingsScreen() {
               <option value="grid">Grid</option><option value="list">List</option>
             </select>
           </label>
+        </div>
+        <InstallPanel />
+        <ClipperPanel />
+        <div className="panel">
+          <h3>Saved searches</h3>
+          {settings.savedSearches.length === 0
+            ? <p className="muted small">Set filters on the notes page (type, color, tag, date or words), then press “Save search”.</p>
+            : settings.savedSearches.map((x) => (
+              <p key={x.id} className="row" style={{ justifyContent: 'space-between' }}>
+                <span><Icon name="bookmark" size={16} /> {x.name}</span>
+                <button type="button" className="icon-btn sm" aria-label={`Delete saved search ${x.name}`} onClick={() => void store.updateSettings({ savedSearches: settings.savedSearches.filter((y) => y.id !== x.id) })}><Icon name="delete" size={18} /></button>
+              </p>
+            ))}
+          <h3 style={{ marginTop: 16 }}>Keyboard</h3>
+          <p className="muted small">Press <kbd>?</kbd> anywhere for the list of shortcuts, and <kbd>Ctrl</kbd> + <kbd>K</kbd> to jump to any note.</p>
         </div>
         <div className="panel">
           <h3>Checklists</h3>

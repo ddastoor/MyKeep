@@ -2,6 +2,7 @@
 import * as store from './store'
 import * as db from './db'
 import { isPrivate, type Note } from './model'
+import { snoozeOptions, snoozeTime, type SnoozeId } from './domain/timeSavers'
 
 let fired = new Set<string>()
 let watchId: number | null = null
@@ -13,12 +14,38 @@ function key(n: Note) {
 function notify(n: Note, why: string) {
   const title = isPrivate(n) ? 'MyKeep reminder' : n.title || 'MyKeep reminder'
   const body = isPrivate(n) ? 'A locked note has a reminder.' : why + (n.body ? `\n${n.body.slice(0, 120)}` : '')
-  store.toast(`Reminder: ${title}`, { label: 'Open', run: () => { location.hash = `#/notes?note=${n.id}` } })
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  // In-app card with Open and snooze buttons; stays until it is answered.
+  if (n.reminderTimeMillis != null && why === 'Reminder') store.showAlert(n.id)
+  else store.toast(`${why}: ${title}`, { label: 'Open', run: () => { location.hash = `#/notes?note=${n.id}` } })
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  const icon = `${import.meta.env.BASE_URL}icon-192.png`
+  const plain = () => {
     try {
-      const notif = new Notification(title, { body, icon: `${import.meta.env.BASE_URL}icon-192.png`, tag: n.id })
+      const notif = new Notification(title, { body, icon, tag: n.id })
       notif.onclick = () => { window.focus(); location.hash = `#/notes?note=${n.id}`; notif.close() }
     } catch { /* some browsers only allow notifications from a service worker */ }
+  }
+  // Through the service worker the notification can carry snooze buttons (Chrome, Edge).
+  const reg = 'serviceWorker' in navigator ? navigator.serviceWorker.controller && navigator.serviceWorker.ready : null
+  if (!reg) { plain(); return }
+  void reg.then((r) => r.showNotification(title, {
+    body, icon, tag: n.id,
+    data: { noteId: n.id, url: `${location.origin}${location.pathname}#/notes?note=${n.id}` },
+    // `actions` isn't in every TypeScript DOM version yet.
+    ...({ actions: snoozeOptions().filter((o) => o.id !== 'evening').map((o) => ({ action: `snooze:${o.id}`, title: o.id === '1h' ? 'Snooze 1 hour' : 'Tomorrow' })) } as object),
+  })).catch(plain)
+}
+
+/** Snooze buttons pressed on a system notification arrive here from the service worker. */
+export function handleNotificationAction(noteId: string, action: string) {
+  const m = /^snooze:(1h|evening|tomorrow)$/.exec(action)
+  if (m) {
+    const id = m[1] as SnoozeId
+    const label = snoozeOptions().find((o) => o.id === id)?.label ?? 'In 1 hour'
+    void store.snoozeReminder(noteId, snoozeTime(id), label)
+  } else {
+    store.dismissAlert(noteId)
+    location.hash = `#/notes?note=${noteId}`
   }
 }
 
@@ -70,6 +97,17 @@ function updateGeofences() {
 }
 
 export async function startReminders() {
+  navigator.serviceWorker?.addEventListener('message', (e) => {
+    const d = e.data as { type?: string; noteId?: string; action?: string } | null
+    if (d?.type === 'mykeep-notification' && d.noteId) handleNotificationAction(d.noteId, d.action ?? '')
+  })
+  // Opened from a notification while no MyKeep tab was open: #/notes?note=…&snooze=1h
+  const hashQuery = new URLSearchParams(location.hash.split('?')[1] ?? '')
+  const snoozeParam = hashQuery.get('snooze')
+  if (snoozeParam && hashQuery.get('note')) {
+    handleNotificationAction(hashQuery.get('note')!, `snooze:${snoozeParam}`)
+    history.replaceState(null, '', location.pathname + '#/notes')
+  }
   fired = new Set((await db.kvGet<string[]>('firedReminders')) ?? [])
   // Reminders that were already overdue when the app opened are not re-announced.
   const now = Date.now()

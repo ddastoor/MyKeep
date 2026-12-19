@@ -12,6 +12,7 @@ import { combine } from './domain/mergeSuggestions'
 import { noteContentHash } from './domain/contentHash'
 import * as gemini from './domain/gemini'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
+import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -25,9 +26,11 @@ export interface Settings {
   vaultAutoLockMinutes: number
   /** The first-launch sign-in screen was answered (signed in, or "Use without an account"). */
   signInPromptDone: boolean
+  /** Searches saved from the filter bar; kept on this device only. */
+  savedSearches: SavedSearch[]
 }
 export const DEFAULT_SETTINGS: Settings = {
-  theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false,
+  theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false, savedSearches: [],
 }
 
 export type SyncStatus =
@@ -58,6 +61,8 @@ export interface State {
   blobRevision: number
   account: { email: string | null; lastSyncedAt: number | null }
   toasts: Toast[]
+  /** Notes whose reminder is showing as an in-app alert (with snooze buttons). */
+  alerts: string[]
   /** Bumped on every local change, so the sync scheduler knows there is something to upload. */
   revision: number
 }
@@ -65,7 +70,7 @@ export interface State {
 let state: State = {
   ready: false, stored: [], opened: {}, tags: [], templates: [], settings: DEFAULT_SETTINGS, tombstones: [],
   vaultMaterial: null, vaultKey: null, vaultUnlocked: false, noteKeys: {}, sync: { kind: 'disconnected' }, blobRevision: 0,
-  account: { email: null, lastSyncedAt: null }, toasts: [], revision: 0,
+  account: { email: null, lastSyncedAt: null }, toasts: [], alerts: [], revision: 0,
 }
 const listeners = new Set<() => void>()
 
@@ -194,6 +199,13 @@ export function toast(message: string, action?: Toast['action']) {
   set({ toasts: [...state.toasts.slice(-2), t] })
   setTimeout(() => dismissToast(t.id), action ? 7000 : 4000)
 }
+export function showAlert(noteId: string) {
+  set({ alerts: [...state.alerts.filter((a) => a !== noteId), noteId].slice(-4) })
+}
+export function dismissAlert(noteId: string) {
+  set({ alerts: state.alerts.filter((a) => a !== noteId) })
+}
+
 export function dismissToast(id: number) {
   set({ toasts: state.toasts.filter((t) => t.id !== id) })
 }
@@ -300,6 +312,36 @@ export async function createNote(partial: Partial<Note> = {}, label = 'Created')
   return n
 }
 
+/** Sets (or clears, with null) the same reminder on several notes. */
+export async function setReminders(ids: string[], at: number | null) {
+  await setFlags(ids, { reminderTimeMillis: at })
+  const n = ids.length
+  toast(at == null ? (n === 1 ? 'Reminder removed' : `Reminders removed from ${n} notes`) : (n === 1 ? 'Reminder set' : `Reminder set on ${n} notes`))
+}
+
+/** Moves a note's reminder to a later time. */
+export async function snoozeReminder(id: string, at: number, label: string) {
+  dismissAlert(id)
+  await setFlags([id], { reminderTimeMillis: at })
+  toast(`Snoozed: ${label.toLowerCase()}`)
+}
+
+/**
+ * Opens today's daily note, creating it when needed: a checklist titled with the date that
+ * starts with the unticked items of the latest earlier daily note.
+ */
+export async function openOrCreateDailyNote(now = Date.now()): Promise<{ note: Note; created: boolean; carried: number }> {
+  const all = displayNotes()
+  const today = findTodaysDaily(all, now)
+  if (today) return { note: today, created: false, carried: 0 }
+  const checklist = carryOverItems(previousDaily(all, now))
+  const note = await createNote({
+    title: dailyTitle(now), noteType: 'CHECKLIST', sourceFingerprint: dailyKey(now),
+    checklist: checklist.length ? checklist : [newChecklistItem('', { sortOrder: 0 })],
+  }, 'Daily note')
+  return { note, created: true, carried: checklist.length }
+}
+
 export async function markOpened(id: string) {
   const s = state.stored.find((n) => n.id === id)
   if (!s) return
@@ -309,7 +351,7 @@ export async function markOpened(id: string) {
 }
 
 /** Changes flags without touching the (possibly sealed) text. */
-export async function setFlags(ids: string[], flags: Partial<Pick<Note, 'isPinned' | 'isArchived' | 'isTrashed' | 'colorKey'>>) {
+export async function setFlags(ids: string[], flags: Partial<Pick<Note, 'isPinned' | 'isArchived' | 'isTrashed' | 'colorKey' | 'reminderTimeMillis'>>) {
   const now = Date.now()
   const list = state.stored.filter((n) => ids.includes(n.id)).map((n) => ({
     ...n, ...flags,
@@ -859,6 +901,20 @@ export async function changeVaultPin(oldPin: string, newPin: string): Promise<bo
   return true
 }
 /** Moves a note into (or out of) the vault. The vault must be unlocked. */
+/** Moves many notes into (or out of) the vault at once. */
+export async function setNotesLocked(ids: string[], locked: boolean): Promise<number> {
+  if (!state.vaultUnlocked || !state.vaultKey) { toast('Unlock the vault first (Vault screen)'); return 0 }
+  let done = 0
+  for (const id of ids) {
+    const n = noteById(id)
+    if (!n || n.sensitiveKey || n.isLocked === locked) continue
+    await saveNote({ ...n, isLocked: locked, isPinned: locked ? false : n.isPinned })
+    done++
+  }
+  toast(locked ? `${done} note${done === 1 ? '' : 's'} moved to the vault` : `${done} note${done === 1 ? '' : 's'} removed from the vault`)
+  return done
+}
+
 export async function setNoteLocked(id: string, locked: boolean) {
   if (!state.vaultUnlocked || !state.vaultKey) { toast('Unlock the vault first'); return false }
   const n = noteById(id)

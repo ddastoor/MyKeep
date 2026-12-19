@@ -1,3 +1,6 @@
+import { ReadAloudBar, readAloudSupported, useReadAloud } from './timeSavers'
+import { parsePastedChecklist } from '../domain/timeSavers'
+import { shareNoteAs } from '../noteImage'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
@@ -19,6 +22,7 @@ type Panel = null | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'loc
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
+
 
 export function NoteEditor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () => void }) {
   const stored = store.useStore((s) => s.stored.find((n) => n.id === id))
@@ -79,6 +83,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const draftRef = useRef(draft)
   draftRef.current = draft
   const menu = useMenu()
+  const speech = useReadAloud()
   const allNotes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
   const vaultUnlocked = store.useStore((s) => s.vaultUnlocked)
@@ -204,7 +209,15 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save({ recordVersion: true }) }
-      else if (!typing && mode === 'read' && (e.key === 'i' || e.key === 'e')) { e.preventDefault(); setMode('edit') }
+      else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (mode === 'edit') void toRead(); else if (!draft.isTrashed) setMode('edit') }
+      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Digit8' && target.dataset.itemId) { e.preventDefault(); toggleItem(target.dataset.itemId) }
+      else if (!typing && mode === 'read' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'i' || e.key === 'e') { e.preventDefault(); setMode('edit') }
+        else if (e.key === 'p' && !draft.isTrashed && !draft.isLocked) { e.preventDefault(); void commit({ isPinned: !draft.isPinned, isArchived: false }) }
+        else if (e.key === 'a' && !draft.isTrashed) { e.preventDefault(); void (async () => { await save(); await store.archiveNotes([id], !draft.isArchived); onClose() })() }
+        else if (e.key === '#' && !draft.isTrashed) { e.preventDefault(); void (async () => { await save(); await store.trashNotes([id]); onClose() })() }
+        else if (e.key === 's') { e.preventDefault(); if (speech.state === 'idle') speech.start(draftRef.current); else speech.stop() }
+      }
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
@@ -338,7 +351,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
     { label: 'Download as Markdown', icon: 'download', onClick: () => downloadMarkdown(draft) },
-    { label: 'Print or save as PDF', icon: 'download', onClick: () => window.print() },
+    { label: 'Share as image', icon: 'picture', testId: 'menu-share-image', onClick: () => void shareNoteAs(draftRef.current, 'image') },
+    { label: 'Share as PDF', icon: 'pdf', testId: 'menu-share-pdf', onClick: () => void shareNoteAs(draftRef.current, 'pdf') },
+    { label: 'Print', icon: 'download', onClick: () => window.print() },
+    ...(readAloudSupported() ? [{ label: speech.state === 'idle' ? 'Read aloud' : 'Stop reading aloud', icon: 'volume', testId: 'menu-read-aloud', onClick: () => (speech.state === 'idle' ? speech.start(draftRef.current) : speech.stop()) }] : []),
     ...(typeof navigator.share === 'function' ? [{ label: 'Share…', icon: 'share', onClick: () => navigator.share({ title: draft.title || 'Note', text: noteAsPlainText(draft) }).catch(() => undefined) }] : []),
     { label: 'Version history', icon: 'history', divider: true, onClick: () => setPanel('history') },
     { label: rec ? `Repeat: ${recurrenceShortLabel(rec)}` : 'Repeat (reset ticks)', icon: 'refresh', onClick: () => setPanel('recurrence') },
@@ -396,6 +412,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
         </div></div>
         {mode === 'edit' && <div className="insert-banner">INSERT · saves on READ or Back</div>}
+        {speech.state !== 'idle' && <div style={{ padding: '0 16px' }}><ReadAloudBar speech={speech} note={draft} /></div>}
 
         <div className="editor-scroll" onDoubleClick={() => { if (mode === 'read' && !draft.isTrashed) setMode('edit') }}>
           {mode === 'edit' ? (
@@ -697,6 +714,26 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
           {editing ? (
             <AutoTextarea id={it.id} value={it.text}
               onChange={(v) => replace(it.id, { text: v })}
+              onPaste={(e) => {
+                // Several pasted lines (a list from WhatsApp, email, a web page) become one item each.
+                const parsed = parsePastedChecklist(e.clipboardData.getData('text/plain'))
+                if (!parsed?.length) return
+                e.preventDefault()
+                e.stopPropagation()
+                const el = e.currentTarget
+                const before = it.text.slice(0, el.selectionStart)
+                const after = it.text.slice(el.selectionEnd)
+                const [first, ...rest] = parsed
+                const head = { ...it, text: before + first.text, isChecked: before.trim() ? it.isChecked : first.checked, indentLevel: before.trim() ? it.indentLevel : Math.min(2, it.indentLevel + first.indent) }
+                const added = rest.map((p) => newChecklistItem(p.text, { isChecked: p.checked, indentLevel: Math.min(2, it.indentLevel + p.indent) }))
+                const last = added.length ? added[added.length - 1] : head
+                last.text += after
+                const l = all.map((c) => (c.id === it.id ? head : c))
+                l.splice(l.findIndex((c) => c.id === it.id) + 1, 0, ...added)
+                focusItem(last.id, last.text.length - after.length)
+                onChange(l, false)
+                store.toast(`Pasted ${parsed.length} list items`)
+              }}
               onKeyDown={(e) => {
                 const el = e.currentTarget
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -746,7 +783,7 @@ function focusItem(id: string, pos = 0) {
   pendingFocus = { id, pos }
 }
 
-function AutoTextarea({ id, value, onChange, onKeyDown }: { id: string; value: string; onChange: (v: string) => void; onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void }) {
+function AutoTextarea({ id, value, onChange, onKeyDown, onPaste }: { id: string; value: string; onChange: (v: string) => void; onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void; onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   useAutoGrow(ref, value)
   useLayoutEffect(() => {
@@ -757,7 +794,7 @@ function AutoTextarea({ id, value, onChange, onKeyDown }: { id: string; value: s
       ref.current.setSelectionRange(p, p)
     }
   })
-  return <textarea ref={ref} rows={1} value={value} data-item-id={id} aria-label="Checklist item" placeholder="List item" onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown} />
+  return <textarea ref={ref} rows={1} value={value} data-item-id={id} aria-label="Checklist item" placeholder="List item" onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
 }
 
 /** The first date phrase on any one line (phrases never span lines). */

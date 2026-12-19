@@ -1,6 +1,12 @@
 // Offline support: the app shell and its assets are cached; everything else goes to the network.
+// The build (vite.config.ts) fills in the version and the list of files to cache on install, so
+// the installed app opens offline on first launch, not only after each file was fetched once.
 const CACHE = 'mykeep-v1'
-self.addEventListener('install', (e) => { self.skipWaiting() })
+const PRECACHE = []
+self.addEventListener('install', (e) => {
+  self.skipWaiting()
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', ...PRECACHE])).catch(() => undefined))
+})
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()))
 })
@@ -19,4 +25,23 @@ self.addEventListener('fetch', (e) => {
     }
     return res
   })))
+})
+
+// Reminder notifications: tapping opens the note; Snooze buttons go to an open MyKeep tab, or open
+// one that applies the snooze when it starts.
+self.addEventListener('notificationclick', (e) => {
+  const n = e.notification
+  const data = n.data || {}
+  n.close()
+  if (!data.noteId) return
+  const action = e.action || 'open'
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+    const client = clients[0]
+    if (client) {
+      client.postMessage({ type: 'mykeep-notification', noteId: data.noteId, action })
+      return action === 'open' && 'focus' in client ? client.focus() : undefined
+    }
+    const snooze = action.startsWith('snooze:') ? '&snooze=' + action.slice(7) : ''
+    return self.clients.openWindow((data.url || './') + snooze)
+  }))
 })

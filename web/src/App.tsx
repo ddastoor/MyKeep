@@ -8,6 +8,8 @@ import { VaultScreen } from './ui/VaultScreens'
 import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
 import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
+import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
+import { ReminderAlerts } from './ui/ReminderAlerts'
 import { GeminiScreen } from './ui/GeminiScreen'
 import { DrawingDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
@@ -50,6 +52,8 @@ export function App() {
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
   const [capture, setCapture] = useState<null | 'drawing' | 'voice'>(null)
+  const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
+  const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
   const sync = store.useStore((s) => s.sync)
   const tags = store.useStore((s) => s.tags)
@@ -62,24 +66,48 @@ export function App() {
     document.title = t && view !== 'notes' ? `${t} · MyKeep` : 'MyKeep'
   }, [view])
 
-  // Shared text from the installed web app's share target (?title=&text=&url=).
+  // Shared text from the installed web app's share target and the web clipper
+  // (?title=&text=&url=), and the installed app's shortcuts (?action=new|list|daily).
   useEffect(() => {
     if (!ready) return
     const p = new URLSearchParams(location.search)
-    const text = [p.get('text'), p.get('url')].filter(Boolean).join('\n')
-    if (p.get('title') || text) {
-      history.replaceState(null, '', location.pathname + location.hash)
+    const action = p.get('action')
+    const url = p.get('url')?.trim() || ''
+    const text = p.get('text')?.trim() || ''
+    if (action || p.get('title') || text || url) history.replaceState(null, '', location.pathname + location.hash)
+    if (action === 'new') void newNote('TEXT')
+    else if (action === 'list') void newNote('CHECKLIST')
+    else if (action === 'daily') void openDaily()
+    else if (url && /^https?:/i.test(url)) {
+      // A clipped or shared web page: selected text as the note, the page as its source.
+      let host = url
+      try { host = new URL(url).hostname.replace(/^www\./, '') } catch { /* keep the url */ }
+      const body = text && text !== url ? (p.get('clip') ? text.split('\n').map((l) => `> ${l}`).join('\n') + `\n\n${url}` : `${text}\n${url}`) : url
+      void newNote('TEXT', { title: p.get('title') ?? '', body, sourceUrl: url, sourceLabel: `Web: ${host}` }).then(() => {
+        if (p.get('clip')) store.toast('Clipped to MyKeep')
+      })
+    } else if (p.get('title') || text) {
       void newNote('TEXT', { title: p.get('title') ?? '', body: text })
     }
-  }, [ready])
+  }, [ready]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keyboard shortcuts like Google Keep: c = new note, l = new list, / = search.
+  // Keyboard shortcuts like Google Keep: c = new note, l = new list, t = today's note, / = search,
+  // ? = list of shortcuts, Ctrl/Cmd+K = jump to a note (also from inside a note).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if (document.querySelector('.dialog-wrap:not(:has([data-testid="quick-switcher"]))')) return
+        e.preventDefault()
+        setOverlay((o) => (o === 'switcher' ? null : 'switcher'))
+        return
+      }
       const t = e.target as HTMLElement
-      if (route.note || document.querySelector('[data-testid="note-editor"]') || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.dialog-wrap, .menu')) return
+      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.dialog-wrap, .menu')) return
+      if (e.key === '?') { e.preventDefault(); setOverlay('shortcuts'); return }
+      if (route.note || document.querySelector('[data-testid="note-editor"]')) return
       if (e.key === 'c') { e.preventDefault(); void newNote('TEXT') }
       else if (e.key === 'l') { e.preventDefault(); void newNote('CHECKLIST') }
+      else if (e.key === 't') { e.preventDefault(); void openDaily() }
       else if (e.key === '/') { e.preventDefault(); document.querySelector<HTMLInputElement>('#search')?.focus() }
     }
     window.addEventListener('keydown', k)
@@ -138,6 +166,10 @@ export function App() {
               <a key={tag.id} href={`#/tag/${tag.id}`} className={`drawer-item${tagId === tag.id ? ' active' : ''}`}><Icon name="label" /><span>{tag.name}</span></a>
             ))}
             <hr />
+            <button type="button" className="drawer-item" data-testid="drawer-daily" onClick={() => { setDrawer(false); void openDaily() }}><Icon name="today" /><span>Today's note</span></button>
+            <button type="button" className="drawer-item" onClick={() => { setDrawer(false); setOverlay('switcher') }}><Icon name="jump" /><span>Jump to a note</span></button>
+            {install.canPrompt && !install.installed && <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void install.install() }}><Icon name="install" /><span>Install app</span></button>}
+            <hr />
             {NAV.slice(5).map((n) => navItem(n, 'drawer'))}
           </nav>
         </>
@@ -154,6 +186,9 @@ export function App() {
           </label>
           <div className="actions">
             {!wide && <VersionChip />}
+            {wide && <button type="button" className="icon-btn" aria-label="Jump to a note" title="Jump to a note (Ctrl+K)" data-testid="open-switcher" onClick={() => setOverlay('switcher')}><Icon name="jump" /></button>}
+            {wide && <button type="button" className="icon-btn" aria-label="Today's note" title="Today's daily note (t)" data-testid="open-daily" onClick={() => void openDaily()}><Icon name="today" /></button>}
+            {wide && <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" data-testid="open-shortcuts" onClick={() => setOverlay('shortcuts')}><Icon name="keyboard" /></button>}
             <button type="button" className="icon-btn" aria-label={layout === 'grid' ? 'Switch to list view' : 'Switch to grid view'} title={layout === 'grid' ? 'List view' : 'Grid view'}
               onClick={() => store.updateSettings({ layout: layout === 'grid' ? 'list' : 'grid' })}><Icon name={layout === 'grid' ? 'list' : 'grid'} /></button>
             <button type="button" className={`icon-btn${sync.kind === 'syncing' ? ' spin' : ''}`} aria-label="Google Drive sync status" title={sync.kind === 'error' ? sync.message : sync.kind === 'synced' ? 'Synced' : 'Sync'} data-testid="sync-button"
@@ -165,7 +200,7 @@ export function App() {
           {view === 'archive' && <h1 className="page-title">Archive</h1>}
           {view === 'trash' && <h1 className="page-title">Trash</h1>}
           {view === 'reminders' && <h1 className="page-title">Reminders &amp; locations</h1>}
-          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={query} dark={dark} />}
+          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={query} dark={dark} onQuery={setQuery} />}
           {view === 'vault' && <VaultScreen query={query} dark={dark} />}
           {view === 'tags' && <TagsScreen />}
           {view === 'templates' && <TemplatesScreen dark={dark} />}
@@ -204,6 +239,7 @@ export function App() {
               { label: 'Checklist', icon: 'checkbox', onClick: () => void newNote('CHECKLIST') },
               { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
               { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
+              { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
             ])}><Icon name="add" size={28} /></button>
           </div>
@@ -222,10 +258,20 @@ export function App() {
         setCapture(null)
         await newNote('TEXT', { body: transcript, attachments: [a] }, false)
       }} />}
+      {overlay === 'switcher' && <QuickSwitcher onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
+      {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
+      <ReminderAlerts />
       <Toasts />
       {menu.node}
     </div>
   )
+
+  async function openDaily() {
+    const r = await store.openOrCreateDailyNote()
+    if (r.created) freshNotes.add(r.note.id)
+    openNote(r.note.id)
+    if (r.carried) store.toast(`Carried over ${r.carried} unticked item${r.carried === 1 ? '' : 's'} from your last daily note`)
+  }
 
   async function newNote(type: NoteType, partial: Parameters<typeof store.createNote>[0] = {}, fresh = true) {
     const tagIds = view === 'tag' && tagId ? [tagId] : []

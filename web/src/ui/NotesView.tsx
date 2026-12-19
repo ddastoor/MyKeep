@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as store from '../store'
-import { NOTE_COLORS, hasLocation, isPrivate, noteColor, type Note } from '../model'
+import { NOTE_COLORS, hasLocation, isPrivate, newNote, noteColor, uuid, type Note } from '../model'
+import { DATE_RANGES, inDateRange, suggestSearchName, type DateRange, type SavedSearch } from '../domain/timeSavers'
 import { noteSearchText } from '../domain/notes'
 import { NoteCard } from './NoteCard'
 import { Icon } from './Icon'
 import { askGeminiAbout } from './GeminiScreen'
 import { Dialog, openNote, useMenu } from './common'
-import { ColorPicker, TagPicker } from './pickers'
+import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
 import { MergeNotesDialog } from './screens'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
@@ -32,15 +33,30 @@ function matches(n: Note, f: Filter): boolean {
   }
 }
 
-export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?: string; query: string; dark: boolean }) {
+export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMode; tagId?: string; query: string; dark: boolean; onQuery?: (q: string) => void }) {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
   const [filter, setFilter] = useState<Filter>('all')
   const [color, setColor] = useState<string | null>(null)
+  const [date, setDate] = useState<DateRange>('any')
+  const [tagFilter, setTagFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [dialog, setDialog] = useState<'color' | 'tags' | 'empty' | 'merge' | null>(null)
+  const [dialog, setDialog] = useState<'color' | 'tags' | 'empty' | 'merge' | 'reminder' | 'save-search' | null>(null)
+  const [searchName, setSearchName] = useState('')
   const menu = useMenu()
-  const tagScope = useMemo(() => (tagId ? store.descendantIds(tagId, s.tags) : null), [tagId, s.tags])
+  const scopeTag = tagId ?? tagFilter
+  const tagScope = useMemo(() => (scopeTag ? store.descendantIds(scopeTag, s.tags) : null), [scopeTag, s.tags])
+  const saved = s.settings.savedSearches ?? []
+  const current: Omit<SavedSearch, 'id' | 'name'> = { query: query.trim(), type: filter, color, tagId: tagFilter, date }
+  const filtersOn = !!(current.query || filter !== 'all' || color || tagFilter || date !== 'any')
+  const isActive = (x: SavedSearch) => x.query === current.query && x.type === filter && x.color === color && x.tagId === tagFilter && x.date === date
+  const applySaved = (x: SavedSearch) => {
+    setFilter(FILTERS.some((f) => f.id === x.type) ? x.type as Filter : 'all')
+    setColor(x.color); setDate(x.date)
+    setTagFilter(x.tagId && s.tags.some((t) => t.id === x.tagId) ? x.tagId : null)
+    onQuery?.(x.query)
+  }
+  const clearFilters = () => { setFilter('all'); setColor(null); setDate('any'); setTagFilter(null); onQuery?.('') }
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -51,13 +67,14 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
       if ((mode === 'notes' || mode === 'reminders') && n.isArchived) return false
       if (mode === 'reminders' && n.reminderTimeMillis == null && !hasLocation(n)) return false
       if (mode === 'vault' && !n.isLocked) return false
-      if (mode === 'tag' && !n.tagIds.some((t) => tagScope?.has(t))) return false
+      if (tagScope && !n.tagIds.some((t) => tagScope.has(t))) return false
       if (!matches(n, filter)) return false
+      if (!inDateRange(n, date)) return false
       if (color && noteColor(n.colorKey).key !== color) return false
       if (q && !noteSearchText(n).toLowerCase().includes(q)) return false
       return true
     }).sort((a, b) => (mode === 'reminders' ? (a.reminderTimeMillis ?? Infinity) - (b.reminderTimeMillis ?? Infinity) : b.updatedAt - a.updatedAt))
-  }, [notes, mode, filter, color, query, tagScope])
+  }, [notes, mode, filter, color, query, tagScope, date])
 
   const pinned = mode === 'notes' || mode === 'tag' ? visible.filter((n) => n.isPinned) : []
   const others = visible.filter((n) => !pinned.includes(n))
@@ -72,6 +89,43 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
       selected={selected.has(n.id)} selecting={selecting} onOpen={openFor} onToggleSelect={toggleSelect} />
   )
   const allPinned = ids.length > 0 && ids.every((id) => storedById.get(id)?.isPinned)
+
+  // List shortcuts (Google Keep's): j/k move between notes, x selects, e archives, f pins,
+  // # moves to Trash; each acts on the selection, or on the focused note when nothing is selected.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      if (e.ctrlKey || e.metaKey || e.altKey || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return
+      if (document.querySelector('.dialog-wrap, .menu, [data-testid="note-editor"]')) return
+      const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="note-card"]')]
+      const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-testid="note-card"]') ?? null
+      const targets = selected.size ? [...selected] : focused?.dataset.noteId ? [focused.dataset.noteId] : []
+      if (e.key === 'j' || e.key === 'k') {
+        if (!cards.length) return
+        e.preventDefault()
+        const i = focused ? cards.indexOf(focused) : -1
+        const next = cards[Math.max(0, Math.min(cards.length - 1, i < 0 ? 0 : i + (e.key === 'j' ? 1 : -1)))]
+        next.focus()
+        next.scrollIntoView({ block: 'nearest' })
+      } else if (e.key === 'x' && focused?.dataset.noteId) {
+        e.preventDefault()
+        const n = storedById.get(focused.dataset.noteId)
+        if (n) toggleSelect(n)
+      } else if (e.key === 'Escape' && selected.size) {
+        e.preventDefault(); clear()
+      } else if (!targets.length || mode === 'trash') {
+        return
+      } else if (e.key === 'e') {
+        e.preventDefault(); void store.archiveNotes(targets, mode !== 'archive'); clear()
+      } else if (e.key === 'f') {
+        e.preventDefault(); void store.setFlags(targets, { isPinned: !targets.every((id) => storedById.get(id)?.isPinned) }); clear()
+      } else if (e.key === '#') {
+        e.preventDefault(); void store.trashNotes(targets); clear()
+      }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  })
 
   return (
     <div className={selecting ? 'selecting' : ''}>
@@ -95,6 +149,11 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
               <button type="button" className="icon-btn" aria-label="Move selected to Trash" title="Trash" onClick={() => { store.trashNotes(ids); clear() }}><Icon name="delete" /></button>
               <button type="button" className="icon-btn" aria-label="More bulk actions" onClick={(e) => menu.open(e.currentTarget, [
                 { label: 'Select all', icon: 'checkbox', onClick: () => setSelected(new Set(visible.map((n) => n.id))) },
+                { label: 'Set reminder…', icon: 'alarm', testId: 'bulk-reminder', onClick: () => setDialog('reminder') },
+                ...(ids.some((id) => storedById.get(id)?.reminderTimeMillis != null) ? [{ label: 'Remove reminders', icon: 'alarm', onClick: () => { void store.setReminders(ids, null); clear() } }] : []),
+                ids.every((id) => storedById.get(id)?.isLocked)
+                  ? { label: 'Remove from vault', icon: 'lock_open', onClick: async () => { await store.setNotesLocked(ids, false); clear() } }
+                  : { label: 'Move to vault', icon: 'lock', testId: 'bulk-vault', onClick: async () => { await store.setNotesLocked(ids, true); clear() } },
                 { label: 'Make a copy', icon: 'copy', onClick: async () => { for (const id of ids) await store.duplicateNote(id); clear() } },
                 { label: 'Ask Gemini', icon: 'sparkle', testId: 'bulk-gemini', onClick: () => { askGeminiAbout(ids); clear() } },
                 ...(ids.length > 1 ? [{ label: 'Merge into one note', icon: 'merge', testId: 'bulk-merge', onClick: () => setDialog('merge') }] : []),
@@ -105,6 +164,19 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
       )}
 
       <div className="chips" role="toolbar" aria-label="Filters">
+        {saved.map((x) => (
+          <button key={x.id} type="button" className={`chip${isActive(x) ? ' selected' : ''}`} aria-pressed={isActive(x)} data-testid="saved-search"
+            title={isActive(x) ? 'Saved search (click for options)' : 'Saved search'}
+            onClick={(e) => (isActive(x)
+              ? menu.open(e.currentTarget, [
+                { label: 'Clear filters', icon: 'close', onClick: clearFilters },
+                { label: 'Delete saved search', icon: 'delete', danger: true, onClick: () => void store.updateSettings({ savedSearches: saved.filter((y) => y.id !== x.id) }) },
+              ])
+              : applySaved(x))}
+            onContextMenu={(e) => { e.preventDefault(); menu.open(e.currentTarget, [{ label: `Delete “${x.name}”`, icon: 'delete', danger: true, onClick: () => void store.updateSettings({ savedSearches: saved.filter((y) => y.id !== x.id) }) }]) }}>
+            <Icon name="bookmark" size={16} />{x.name}
+          </button>
+        ))}
         {FILTERS.map((f) => (
           <button key={f.id} type="button" className={`chip${filter === f.id ? ' selected' : ''}`} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
             {filter === f.id && f.id !== 'all' && <Icon name="check" size={16} />}{f.label}
@@ -116,6 +188,26 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
         ])}>
           <Icon name="palette" size={16} />{color ? noteColor(color).name : 'Colors'}
         </button>
+        {!tagId && s.tags.length > 0 && (
+          <button type="button" className={`chip${tagFilter ? ' selected' : ''}`} data-testid="tag-filter" onClick={(e) => menu.open(e.currentTarget, [
+            { label: 'Any tag', onClick: () => setTagFilter(null) },
+            ...flattenTags(s.tags).map(({ tag, depth }) => ({ label: `${'  '.repeat(depth)}${tag.name}`, icon: 'label', onClick: () => setTagFilter(tag.id) })),
+          ])}>
+            <Icon name="label" size={16} />{tagFilter ? (s.tags.find((t) => t.id === tagFilter)?.name ?? 'Tag') : 'Tags'}
+          </button>
+        )}
+        <button type="button" className={`chip${date !== 'any' ? ' selected' : ''}`} data-testid="date-filter" onClick={(e) => menu.open(e.currentTarget,
+          DATE_RANGES.map((r) => ({ label: r.id === 'any' ? 'Any time' : `Created ${r.label.toLowerCase()}`, onClick: () => setDate(r.id) })))}>
+          <Icon name="event" size={16} />{date === 'any' ? 'Date' : DATE_RANGES.find((r) => r.id === date)!.label}
+        </button>
+        {filtersOn && !saved.some(isActive) && (
+          <button type="button" className="chip" data-testid="save-search" title="Save this search" onClick={() => {
+            setSearchName(suggestSearchName(current, FILTERS.find((f) => f.id === filter)!.label, color ? noteColor(color).name : null, tagFilter ? s.tags.find((t) => t.id === tagFilter)?.name ?? null : null))
+            setDialog('save-search')
+          }}>
+            <Icon name="bookmark_add" size={16} />Save search
+          </button>
+        )}
       </div>
 
       {mode === 'trash' && (
@@ -128,8 +220,8 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
       {visible.length === 0 ? (
         <div className="empty" data-testid="empty-state">
           <img src={`${import.meta.env.BASE_URL}empty-notes.jpg`} alt="" />
-          <h2>{query ? 'No matching notes' : mode === 'trash' ? 'Trash is empty' : mode === 'archive' ? 'No archived notes' : mode === 'reminders' ? 'No reminders yet' : mode === 'vault' ? 'The vault is empty' : 'Notes you add appear here'}</h2>
-          <p>{query ? 'Try other words, or clear the filters.' : mode === 'notes' ? 'Take a note, a checklist, a sketch or a voice note.' : ''}</p>
+          <h2>{filtersOn ? 'No matching notes' : mode === 'trash' ? 'Trash is empty' : mode === 'archive' ? 'No archived notes' : mode === 'reminders' ? 'No reminders yet' : mode === 'vault' ? 'The vault is empty' : 'Notes you add appear here'}</h2>
+          <p>{filtersOn ? 'Try other words, or clear the filters.' : mode === 'notes' ? 'Take a note, a checklist, a sketch or a voice note.' : ''}</p>
         </div>
       ) : (
         <>
@@ -140,6 +232,24 @@ export function NotesView({ mode, tagId, query, dark }: { mode: ViewMode; tagId?
         </>
       )}
 
+      {dialog === 'reminder' && (
+        <ReminderDialog note={newNote({ reminderTimeMillis: null })} onClose={() => setDialog(null)}
+          onSave={(ms) => { void store.setReminders(ids, ms); setDialog(null); clear() }} />
+      )}
+      {dialog === 'save-search' && (
+        <Dialog title="Save this search" onClose={() => setDialog(null)} testId="save-search-dialog" footer={<>
+          <button type="button" className="btn text" onClick={() => setDialog(null)}>Cancel</button>
+          <button type="button" className="btn primary" data-testid="save-search-ok" disabled={!searchName.trim()} onClick={() => {
+            void store.updateSettings({ savedSearches: [...saved, { id: uuid(), name: searchName.trim().slice(0, 60), ...current }] })
+            setDialog(null)
+            store.toast('Search saved. It appears first in the filter bar.')
+          }}>Save</button>
+        </>}>
+          <label className="field"><span>Name</span>
+            <input className="input" autoFocus value={searchName} maxLength={60} onChange={(e) => setSearchName(e.target.value)} placeholder="Receipts this month" />
+          </label>
+        </Dialog>
+      )}
       {dialog === 'color' && (
         <Dialog title="Note color" onClose={() => setDialog(null)}>
           <ColorPicker value={null} dark={dark} onPick={(k) => { store.setFlags(ids, { colorKey: k }); setDialog(null); clear() }} />
