@@ -11,7 +11,7 @@ import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
 import { GeminiScreen } from './ui/GeminiScreen'
-import { DrawingDialog, VoiceDialog, prepareImage } from './ui/media'
+import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
@@ -51,7 +51,7 @@ export function App() {
   const wide = useMediaQuery('(min-width: 840px)')
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan'>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
@@ -240,6 +240,7 @@ export function App() {
               { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
               { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
               { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
+              { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
             ])}><Icon name="add" size={28} /></button>
           </div>
@@ -261,6 +262,18 @@ export function App() {
       {overlay === 'switcher' && <QuickSwitcher onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
       <ReminderAlerts />
+      {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
+        const atts: Attachment[] = []
+        for (const [i, b] of pages.entries()) {
+          const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+          await db.putBlob(a.id, b)
+          atts.push(a)
+        }
+        setCapture(null)
+        const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
+        store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
+      }} />}
       <Toasts />
       {menu.node}
     </div>

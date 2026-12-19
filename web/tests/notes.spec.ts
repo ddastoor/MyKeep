@@ -418,3 +418,82 @@ test('Ask Gemini from a bulk selection sends only the selected notes', async ({ 
   await page.getByTestId('bulk-gemini').click()
   await expect(page.getByTestId('gemini-note-count')).toHaveText('1 note selected')
 })
+
+test('scan a document: pages from the webcam go into the note, cleaned up like a scan', async ({ page }) => {
+  await newTextNote(page, 'Lease', 'signed copy')
+  await card(page, 'Lease').click()
+  await page.getByTestId('mode-edit').click()
+  await page.getByTestId('tool-scan').click()
+  await page.waitForFunction(() => (document.querySelector('[data-testid="scan-video"]') as HTMLVideoElement | null)?.videoWidth)
+  await page.getByTestId('scan-capture').click()
+  await expect(page.getByTestId('scan-pages').locator('img')).toHaveCount(1)
+  await page.getByTestId('scan-capture').click()
+  await expect(page.getByTestId('scan-pages').locator('img')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Remove page 1' }).click()
+  await expect(page.getByTestId('scan-pages').locator('img')).toHaveCount(1)
+  await page.getByTestId('scan-save').click()
+  await expect(page.getByTestId('scan-dialog')).toHaveCount(0)
+  await expect(page.locator('.toast', { hasText: 'Added 1 scanned page' })).toBeVisible()
+  await expect(page.getByTestId('attachment-image')).toHaveCount(1)
+})
+
+test('scan a document from the new-note menu makes a Scan note', async ({ page }) => {
+  await page.getByTestId('fab').click()
+  await page.getByTestId('fab-scan').click()
+  await page.waitForFunction(() => (document.querySelector('[data-testid="scan-video"]') as HTMLVideoElement | null)?.videoWidth)
+  await page.getByTestId('scan-capture').click()
+  await page.getByTestId('scan-save').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await expect(page.locator('.toast', { hasText: 'Scanned 1 page' })).toBeVisible()
+  await expect(page.getByTestId('attachment-image')).toHaveCount(1)
+})
+
+test('send a note via Gmail, to Google Docs, or download it as HTML', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { opened: string[] }).opened = []
+    window.open = ((url: string) => { (window as unknown as { opened: string[] }).opened.push(url); return null }) as typeof window.open
+  })
+  const uploads: { method: string; body: string }[] = []
+  await page.route('https://www.googleapis.com/**', (route) => {
+    const req = route.request()
+    const json = (o: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(o) })
+    if (req.url().includes('/userinfo')) return json({ email: 'tester@example.com' })
+    if (req.url().includes('/upload/drive/v3/files') && (req.postData() ?? '').includes('text/html')) {
+      uploads.push({ method: req.method(), body: req.postData() ?? '' })
+      return json({ id: 'doc123' })
+    }
+    // Drive sync of the notes themselves: an empty appDataFolder.
+    if (req.method() === 'GET') return json({ files: [] })
+    return json({ id: 'bundle1' })
+  })
+  await page.reload()
+  await page.evaluate(() => sessionStorage.setItem('mykeep.token', JSON.stringify({
+    value: 'fake-token', expiresAt: Date.now() + 3_600_000,
+    scopes: ['https://www.googleapis.com/auth/drive.appdata', 'https://www.googleapis.com/auth/drive.file'],
+  })))
+  await page.reload()
+  await newTextNote(page, 'Trip plan', '## Day 1\n- **Fly** to Goa')
+  await card(page, 'Trip plan').click()
+
+  await page.getByRole('button', { name: 'More note actions' }).click()
+  await page.getByTestId('menu-send-gmail').click()
+  const opened = await page.evaluate(() => (window as unknown as { opened: string[] }).opened)
+  expect(opened[0]).toContain('https://mail.google.com/mail/?view=cm')
+  expect(decodeURIComponent(opened[0])).toContain('su=Trip plan')
+
+  await page.getByRole('button', { name: 'More note actions' }).click()
+  await page.getByTestId('menu-google-docs').click()
+  await expect(page.locator('.toast', { hasText: 'Google Doc created' })).toBeVisible()
+  expect(uploads[0].method).toBe('POST')
+  expect(uploads[0].body).toContain('"mimeType":"application/vnd.google-apps.document"')
+  expect(uploads[0].body).toContain('<h3>Day 1</h3><ul><li><b>Fly</b> to Goa</li></ul>')
+  await page.getByRole('button', { name: 'More note actions' }).click()
+  await page.getByTestId('menu-google-docs').click()
+  await expect(page.locator('.toast', { hasText: 'Google Doc updated' })).toBeVisible()
+  expect(uploads[1].method).toBe('PATCH')
+
+  await page.getByRole('button', { name: 'More note actions' }).click()
+  const download = page.waitForEvent('download')
+  await page.getByTestId('menu-download-html').click()
+  expect((await download).suggestedFilename()).toBe('Trip plan.html')
+})

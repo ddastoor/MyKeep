@@ -260,16 +260,12 @@ export function useWebcamForPhotos(): boolean {
 }
 
 /** Takes a photo with the computer's webcam. */
-export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave: (photo: Blob) => Promise<void> | void }) {
+/** Starts the webcam (or the chosen camera) while mounted, and lists the cameras. */
+function useWebcam(deviceId: string, paused = false) {
   const video = useRef<HTMLVideoElement>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([])
-  const [deviceId, setDeviceId] = useState<string>('')
-  const [shot, setShot] = useState<Blob | null>(null)
-  const shotUrl = useMemo(() => (shot ? URL.createObjectURL(shot) : null), [shot])
-  useEffect(() => () => { if (shotUrl) URL.revokeObjectURL(shotUrl) }, [shotUrl])
-
   useEffect(() => {
     let live: MediaStream | null = null
     let cancelled = false
@@ -289,17 +285,40 @@ export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave:
       })
     return () => { cancelled = true; live?.getTracks().forEach((t) => t.stop()) }
   }, [deviceId])
-
-  useEffect(() => { if (video.current && stream) { video.current.srcObject = stream; void video.current.play().catch(() => undefined) } }, [stream, shot])
-
-  const capture = () => {
+  useEffect(() => { if (video.current && stream) { video.current.srcObject = stream; void video.current.play().catch(() => undefined) } }, [stream, paused])
+  /** The current frame, drawn on a canvas. */
+  const frame = (): HTMLCanvasElement | null => {
     const v = video.current
-    if (!v || !v.videoWidth) return
+    if (!v || !v.videoWidth) return null
     const canvas = document.createElement('canvas')
     canvas.width = v.videoWidth
     canvas.height = v.videoHeight
     canvas.getContext('2d')!.drawImage(v, 0, 0)
-    canvas.toBlob((b) => { if (b) setShot(b) }, 'image/jpeg', 0.9)
+    return canvas
+  }
+  return { video, stream, error, cameras, frame }
+}
+
+function CameraPicker({ cameras, deviceId, stream, onPick }: { cameras: MediaDeviceInfo[]; deviceId: string; stream: MediaStream | null; onPick: (id: string) => void }) {
+  if (cameras.length < 2) return null
+  return (
+    <label className="field"><span>Camera</span>
+      <select className="input" value={deviceId || stream?.getVideoTracks()[0]?.getSettings().deviceId || ''} onChange={(e) => onPick(e.target.value)}>
+        {cameras.map((c, i) => <option key={c.deviceId} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
+      </select>
+    </label>
+  )
+}
+
+export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave: (photo: Blob) => Promise<void> | void }) {
+  const [deviceId, setDeviceId] = useState<string>('')
+  const [shot, setShot] = useState<Blob | null>(null)
+  const { video, stream, error, cameras, frame } = useWebcam(deviceId, !!shot)
+  const shotUrl = useMemo(() => (shot ? URL.createObjectURL(shot) : null), [shot])
+  useEffect(() => () => { if (shotUrl) URL.revokeObjectURL(shotUrl) }, [shotUrl])
+
+  const capture = () => {
+    frame()?.toBlob((b) => { if (b) setShot(b) }, 'image/jpeg', 0.9)
   }
 
   return (
@@ -316,13 +335,86 @@ export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave:
             : <video ref={video} playsInline muted data-testid="webcam-video" />}
         </div>
       )}
-      {cameras.length > 1 && !shot && (
-        <label className="field"><span>Camera</span>
-          <select className="input" value={deviceId || stream?.getVideoTracks()[0]?.getSettings().deviceId || ''} onChange={(e) => setDeviceId(e.target.value)}>
-            {cameras.map((c, i) => <option key={c.deviceId} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
-          </select>
-        </label>
+      {!shot && <CameraPicker cameras={cameras} deviceId={deviceId} stream={stream} onPick={setDeviceId} />}
+    </Dialog>
+  )
+}
+
+// ---------------- Document scan ----------------
+export const MAX_SCAN_PAGES = 20
+
+/** Makes a photo of a page read like a scan: grey, with the paper stretched to white and the ink to black. */
+export function cleanUpScan(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const ctx = canvas.getContext('2d')!
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  const d = img.data
+  const hist = new Uint32Array(256)
+  for (let i = 0; i < d.length; i += 4) hist[Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])]++
+  const total = d.length / 4
+  let lo = 0, hi = 255, acc = 0
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.02) { lo = v; break } }
+  acc = 0
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= total * 0.10) { hi = v; break } }
+  const range = Math.max(1, hi - lo)
+  for (let i = 0; i < d.length; i += 4) {
+    const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
+    const v = Math.max(0, Math.min(255, ((y - lo) / range) * 255))
+    d[i] = d[i + 1] = d[i + 2] = v
+  }
+  ctx.putImageData(img, 0, 0)
+  return canvas
+}
+
+const toJpeg = (c: HTMLCanvasElement) => new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.9))
+
+/**
+ * Scans pages with the webcam, like Android's document scanner on the phone camera: capture as
+ * many pages as needed (up to 20), cleaned up to look like a scan, or pick page images from files.
+ */
+export function ScanDialog({ onClose, onSave }: { onClose: () => void; onSave: (pages: Blob[]) => Promise<void> | void }) {
+  const [deviceId, setDeviceId] = useState<string>('')
+  const [pages, setPages] = useState<Blob[]>([])
+  const [cleanUp, setCleanUp] = useState(true)
+  const { video, stream, error, cameras, frame } = useWebcam(deviceId)
+  const urls = useMemo(() => pages.map((p) => URL.createObjectURL(p)), [pages])
+  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls])
+  const full = pages.length >= MAX_SCAN_PAGES
+  const capture = async () => {
+    const c = frame()
+    if (!c || full) return
+    const b = await toJpeg(cleanUp ? cleanUpScan(c) : c)
+    if (b) setPages((p) => [...p, b])
+  }
+  const pickFiles = async (files: FileList | null) => {
+    const list = [...(files ?? [])].filter((f) => f.type.startsWith('image/')).slice(0, MAX_SCAN_PAGES - pages.length)
+    const out: Blob[] = []
+    for (const f of list) out.push(await prepareImage(f))
+    setPages((p) => [...p, ...out])
+  }
+  return (
+    <Dialog title="Scan a document" onClose={onClose} wide testId="scan-dialog" footer={<>
+      <label className="btn text" style={{ cursor: 'pointer' }}>From files<input type="file" accept="image/*" multiple hidden data-testid="scan-files" onChange={(e) => { void pickFiles(e.target.files); e.target.value = '' }} /></label>
+      <span style={{ flex: 1 }} />
+      <button type="button" className="btn" data-testid="scan-capture" disabled={!stream || full} onClick={() => void capture()}><Icon name="camera" size={18} /><span>{pages.length ? 'Next page' : 'Capture page'}</span></button>
+      <button type="button" className="btn primary" data-testid="scan-save" disabled={!pages.length} onClick={() => void onSave(pages)}>Save {pages.length || ''} {pages.length === 1 ? 'page' : 'pages'}</button>
+    </>}>
+      {error ? <p className="error-text" role="alert">{error}</p> : (
+        <div className="webcam-stage scan-stage"><video ref={video} playsInline muted data-testid="scan-video" style={cleanUp ? { filter: 'grayscale(1) contrast(1.4) brightness(1.1)' } : undefined} /></div>
       )}
+      <p className="muted small" style={{ margin: '8px 0' }}>Hold the page flat and fill the frame with it. {full ? `That's the most pages (${MAX_SCAN_PAGES}) for one scan.` : ''}</p>
+      <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={cleanUp} onChange={(e) => setCleanUp(e.target.checked)} data-testid="scan-cleanup" />Clean up like a scan (black and white, brighter paper)</label>
+      {pages.length > 0 && (
+        <div className="scan-pages" data-testid="scan-pages">
+          {urls.map((u, i) => (
+            <figure key={u} className="scan-page">
+              <img src={u} alt={`Page ${i + 1}`} />
+              <figcaption>{i + 1}</figcaption>
+              <button type="button" className="icon-btn sm" aria-label={`Remove page ${i + 1}`} onClick={() => setPages((p) => p.filter((_, j) => j !== i))}><Icon name="close" size={16} /></button>
+            </figure>
+          ))}
+        </div>
+      )}
+      <CameraPicker cameras={cameras} deviceId={deviceId} stream={stream} onPick={setDeviceId} />
     </Dialog>
   )
 }
