@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -223,6 +224,14 @@ class MyKeepUiWorkflowsTest {
 
         composeRule.onNodeWithTag("checklist_progress_label").assertTextContains("1 of 3 completed")
 
+        // READ mode is fully read-only: no ticking and no list actions until EDIT.
+        val bread = runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.first { it.text == "Bread" }.id }
+        composeRule.onNodeWithTag("checklist_checkbox_$bread").assertIsNotEnabled()
+        composeRule.onNodeWithTag("checklist_uncheck_all_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("dock_color_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("checklist_uncheck_all_button")
+
         // Sort checked to bottom & Uncheck All
         composeRule.onNodeWithTag("checklist_sort_checked_button").performClick()
         composeRule.waitForIdle()
@@ -232,6 +241,10 @@ class MyKeepUiWorkflowsTest {
             composeRule.onAllNodesWithText("0 of 3 completed").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("checklist_progress_label").assertTextContains("0 of 3 completed")
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)!!.checklistItems.none { it.isChecked } }
+        }
     }
 
     @Test
@@ -279,6 +292,8 @@ class MyKeepUiWorkflowsTest {
         waitForTag("note_card_$noteId")
 
         composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         waitForTag("dock_location_button")
 
         // Attach GPS location reminder
@@ -296,7 +311,9 @@ class MyKeepUiWorkflowsTest {
         composeRule.onNodeWithTag("location_reminder_card").assertIsDisplayed()
         composeRule.onNodeWithTag("open_google_maps_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("open_street_view_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(4_000L) {
+            capturedIntents.any { it.dataString == "google.streetview:cbll=37.7749,-122.4194" }
+        }
 
         assertTrue(capturedIntents.any { it.dataString?.startsWith("geo:37.7749,-122.4194") == true })
         assertTrue(capturedIntents.any { it.dataString == "google.streetview:cbll=37.7749,-122.4194" })
@@ -305,6 +322,7 @@ class MyKeepUiWorkflowsTest {
         composeRule.onNodeWithTag("dock_reminder_button").performClick()
         waitForTag("reminder_preset_0")
         composeRule.onNodeWithTag("reminder_preset_0").performClick()
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
         waitForTag("cross_app_action_card")
 
         composeRule.onNodeWithTag("push_google_calendar_button").performScrollTo().performClick()
@@ -566,7 +584,10 @@ class MyKeepUiWorkflowsTest {
         // Ticked items are shown under a divider by default.
         composeRule.onNodeWithTag("checklist_ticked_divider").assertTextContains("1 ticked")
 
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("checklist_sort_aisle_button")
         composeRule.onNodeWithTag("checklist_sort_aisle_button").performClick()
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
         composeRule.waitUntil(4_000L) {
             runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.map { it.text } } ==
                 listOf("Spinach", "Milk", "Shampoo", "Apples")
@@ -582,6 +603,7 @@ class MyKeepUiWorkflowsTest {
         composeRule.onNodeWithTag("recurring_note_banner").assertIsDisplayed()
         assertEquals("DAILY", runBlocking { repository.getNoteOnce(noteId)!!.note.recurrenceRule })
 
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         composeRule.onNodeWithTag("recurring_reset_now_button").performClick()
         composeRule.waitUntil(4_000L) {
             composeRule.onAllNodesWithText("0 of 4 completed").fetchSemanticsNodes().isNotEmpty()
@@ -616,7 +638,9 @@ class MyKeepUiWorkflowsTest {
         }
 
         val charger = runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.first { it.text == "Charger" }.id }
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         composeRule.onNodeWithTag("checklist_checkbox_$charger").performScrollTo().performClick()
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
         waitForTag("self_destruct_banner")
         composeRule.onNodeWithText("Self-destructs in 24 h", substring = true).assertIsDisplayed()
         assertTrue(runBlocking { repository.getNoteOnce(noteId)!!.note.destructAt } != null)

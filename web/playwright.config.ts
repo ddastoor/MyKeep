@@ -17,7 +17,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:4173/MyKeep/',
     launchOptions,
-    permissions: ['microphone', 'notifications', 'clipboard-read', 'clipboard-write'],
+    permissions: ['microphone', 'camera', 'notifications', 'clipboard-read', 'clipboard-write'],
     trace: 'off',
   },
   webServer: {

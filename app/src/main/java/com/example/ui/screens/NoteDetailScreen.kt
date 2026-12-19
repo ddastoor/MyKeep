@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
@@ -450,6 +451,24 @@ private fun NoteDetailContent(
                     else -> viewModel.emitMessage("Couldn't attach the selected images")
                 }
             }
+        }
+    }
+
+    // Take a photo with the phone camera straight into the note.
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    val takePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        pendingCameraFile?.let { viewModel.attachCameraPhoto(noteId, it, saved) }
+        pendingCameraFile = null
+    }
+    fun launchCamera() {
+        val file = viewModel.newCameraPhotoFile()
+        pendingCameraFile = file
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        runCatching { takePhotoLauncher.launch(uri) }.onFailure {
+            pendingCameraFile = null
+            viewModel.emitMessage("No camera app found")
         }
     }
 
@@ -917,20 +936,6 @@ private fun NoteDetailContent(
                             color = modePillTextColor,
                             modifier = Modifier.padding(end = 12.dp),
                         )
-                        if (mode == NoteInteractionMode.READ && noteTypeDraft == NoteType.CHECKLIST) {
-                            Text(
-                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks locked" else "Checks tappable",
-                                maxLines = 1,
-                                softWrap = false,
-                                style = MonoText.status,
-                                color = modePillTextColor,
-                                modifier = Modifier
-                                    .clickable {
-                                        viewModel.setLockCheckboxesInReadMode(!homeState.preferences.lockCheckboxesInReadMode)
-                                    }
-                                    .testTag("toggle_lock_checkboxes"),
-                            )
-                        }
                     }
                 }
             }
@@ -979,6 +984,8 @@ private fun NoteDetailContent(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // READ mode is fully read-only: the tools that change the note appear in EDIT.
+                        if (mode == NoteInteractionMode.EDIT) {
                         IconButton(
                             onClick = { showReminderDialog = true },
                             modifier = Modifier.testTag("dock_reminder_button"),
@@ -1003,7 +1010,6 @@ private fun NoteDetailContent(
                         ) {
                             Icon(Icons.Default.Palette, contentDescription = "Note color tint")
                         }
-                        if (mode == NoteInteractionMode.EDIT) {
                             IconButton(
                                 onClick = {
                                     pushUndoState()
@@ -1041,6 +1047,15 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("dock_photo_button"),
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add image")
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitEdits(recordVersion = false)
+                                    launchCamera()
+                                },
+                                modifier = Modifier.testTag("dock_camera_button"),
+                            ) {
+                                Icon(Icons.Default.PhotoCamera, contentDescription = "Take a photo")
                             }
                             IconButton(
                                 onClick = {
@@ -1113,6 +1128,10 @@ private fun NoteDetailContent(
                     },
                     onOpenLink = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
                     onGrabText = { att ->
+                        if (mode == NoteInteractionMode.READ) {
+                            viewModel.emitMessage(READ_ONLY_MESSAGE)
+                            return@AttachmentsSection
+                        }
                         scope.launch {
                             val text = viewModel.recognizeAttachmentText(att) ?: return@launch
                             if (mode == NoteInteractionMode.EDIT) {
@@ -1201,7 +1220,11 @@ private fun NoteDetailContent(
                     nextResetAt = currentDetails.note.nextResetAt,
                     onEdit = { showRepeatDialog = true },
                     onResetNow = {
-                        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true)
+                        if (mode == NoteInteractionMode.READ) {
+                            viewModel.emitMessage(READ_ONLY_MESSAGE)
+                            return@RecurringNoteBanner
+                        }
+                        commitEdits(recordVersion = true)
                         viewModel.resetRecurringNoteNow(noteId)
                         initializedFromDb = false
                         mode = NoteInteractionMode.READ
@@ -1215,7 +1238,6 @@ private fun NoteDetailContent(
                 ChecklistSection(
                     mode = mode,
                     items = checklistDraft,
-                    lockCheckboxesInReadMode = homeState.preferences.lockCheckboxesInReadMode,
                     moveCheckedToBottom = moveCheckedToBottom,
                     onToggleMoveCheckedToBottom = { viewModel.setMoveCheckedToBottom(!moveCheckedToBottom) },
                     onSortByAisle = {
@@ -1243,11 +1265,7 @@ private fun NoteDetailContent(
                     },
                     onToggleItem = { itemId ->
                         if (mode == NoteInteractionMode.READ) {
-                            if (!homeState.preferences.lockCheckboxesInReadMode) {
-                                viewModel.toggleChecklistItem(noteId, itemId)
-                            } else {
-                                viewModel.emitMessage("Checkboxes are locked in READ mode")
-                            }
+                            viewModel.emitMessage(READ_ONLY_MESSAGE)
                         } else {
                             pushUndoState()
                             val toggled = checklistDraft.map {
@@ -1739,7 +1757,6 @@ private fun List<AttachmentEntity>.viewableImages(): List<AttachmentEntity> =
 private fun ChecklistSection(
     mode: NoteInteractionMode,
     items: List<ChecklistItemEntity>,
-    lockCheckboxesInReadMode: Boolean,
     moveCheckedToBottom: Boolean,
     onToggleMoveCheckedToBottom: () -> Unit,
     onSortByAisle: () -> Unit,
@@ -1799,7 +1816,7 @@ private fun ChecklistSection(
                         .height(6.dp)
                         .clip(RoundedCornerShape(4.dp)),
                 )
-                Row(
+                if (mode == NoteInteractionMode.EDIT) Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
@@ -1874,7 +1891,7 @@ private fun ChecklistSection(
                 Checkbox(
                     checked = item.isChecked,
                     onCheckedChange = { onToggleItem(item.id) },
-                    enabled = mode == NoteInteractionMode.EDIT || !lockCheckboxesInReadMode,
+                    enabled = mode == NoteInteractionMode.EDIT,
                     modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
                 )
                 if (mode == NoteInteractionMode.READ) {
@@ -2552,3 +2569,6 @@ private fun borderlessFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
 )
+
+/** Shown when something in READ mode would change the note. */
+private const val READ_ONLY_MESSAGE = "Read-only. Tap EDIT to change this note"
