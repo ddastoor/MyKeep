@@ -91,6 +91,8 @@ android {
     compose = true
     buildConfig = true
   }
+  // Message format shared with the Wear OS app in :wear.
+  sourceSets { getByName("main") { kotlin.directories.add("../wear-protocol/src") } }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
@@ -117,6 +119,7 @@ tasks.register("printVersion") {
     println("VERSION_CODE=$code")
     println("RELEASE_TAG=$tag")
     println("APK_NAME=$apk")
+    println("WEAR_APK_NAME=MyKeep-Wear-$tag.apk")
   }
 }
 
@@ -173,6 +176,9 @@ dependencies {
   // On-device OCR for "text from photos". The Latin model is delivered by Google Play services
   // (requested at install time in the manifest) instead of adding ~40 MB to the APK.
   implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.androidx.documentfile)
+  implementation(libs.play.services.wearable)
+  implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

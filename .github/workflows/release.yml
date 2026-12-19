@@ -93,16 +93,21 @@ jobs:
           # so reuse it rather than depending on a second secret that must match exactly.
           KEY_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           APK_NAME: ${{ steps.version.outputs.APK_NAME }}
+          WEAR_APK_NAME: ${{ steps.version.outputs.WEAR_APK_NAME }}
         run: |
+          # The Wear OS app must be signed with the same key as the phone app to talk to it.
           if [ "$HAS_RELEASE_KEY" = "true" ]; then
-            ./gradlew :app:assembleRelease
+            ./gradlew :app:assembleRelease :wear:assembleRelease
             src=app/build/outputs/apk/release/app-release.apk
+            wear_src=wear/build/outputs/apk/release/wear-release.apk
           else
-            ./gradlew :app:assembleDebug
+            ./gradlew :app:assembleDebug :wear:assembleDebug
             src=app/build/outputs/apk/debug/app-debug.apk
+            wear_src=wear/build/outputs/apk/debug/wear-debug.apk
           fi
           mkdir -p dist
           cp "$src" "dist/$APK_NAME"
+          cp "$wear_src" "dist/$WEAR_APK_NAME"
 
       - name: Verify APK version matches the tag
         env:
@@ -125,17 +130,23 @@ jobs:
           name: ${{ steps.version.outputs.APK_NAME }}
           path: dist/${{ steps.version.outputs.APK_NAME }}
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.WEAR_APK_NAME }}
+          path: dist/${{ steps.version.outputs.WEAR_APK_NAME }}
+
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists == 'false' && env.HAS_RELEASE_KEY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.RELEASE_TAG }}
           APK_NAME: ${{ steps.version.outputs.APK_NAME }}
+          WEAR_APK_NAME: ${{ steps.version.outputs.WEAR_APK_NAME }}
           VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
           VERSION_CODE: ${{ steps.version.outputs.VERSION_CODE }}
         run: |
-          notes="MyKeep $VERSION_NAME (versionCode $VERSION_CODE), signed with the MyKeep release key."
-          gh release create "$TAG" "dist/$APK_NAME" \
+          notes="MyKeep $VERSION_NAME (versionCode $VERSION_CODE), signed with the MyKeep release key. $WEAR_APK_NAME is the Wear OS companion: install it on the watch."
+          gh release create "$TAG" "dist/$APK_NAME" "dist/$WEAR_APK_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MyKeep $TAG" \

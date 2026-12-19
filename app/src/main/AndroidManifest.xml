@@ -10,6 +10,10 @@
     <!-- Location-based Reminders & Geofencing -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Lets place arrival alerts fire while MyKeep is closed (asked for separately, Android 10+) -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- Puts geofences back after a restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Notifications for Time & Location Arrival Reminders -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -166,6 +170,43 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Tasker, Home Assistant and other automation apps. Requires the token from Connected apps. -->
+        <receiver
+            android:name=".connect.automation.AutomationReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.mykeep.action.CREATE_NOTE" />
+                <action android:name="com.mykeep.action.APPEND_TO_NOTE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".connect.places.PlaceArrivalReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".connect.places.GeofenceRestoreReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Wear OS companion: ticks, new items and dictated notes from the watch -->
+        <service
+            android:name=".connect.wear.MyKeepWearListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+                <data
+                    android:host="*"
+                    android:pathPrefix="/mykeep/cmd"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
 
     </application>
 

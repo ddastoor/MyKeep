@@ -43,6 +43,9 @@ googleid = "1.1.1"
 playServicesAuth = "21.3.0"
 biometric = "1.1.0"
 playServicesMlkitTextRecognition = "19.0.2"
+documentfile = "1.1.0"
+playServicesWearable = "19.0.0"
+wearCompose = "1.7.2"
 roborazzi = "1.82.0"
 accessibilityTestFramework = "2.1"
 mlkitDocumentScanner = "16.0.0"
@@ -109,6 +112,13 @@ roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "robora
 roborazzi-accessibility-check = { group = "io.github.takahirom.roborazzi", name = "roborazzi-accessibility-check", version.ref = "roborazzi" }
 
 play-services-mlkit-text-recognition = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version.ref = "playServicesMlkitTextRecognition" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
+play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
+kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "kotlinxCoroutinesCore" }
+androidx-wear-compose-material = { group = "androidx.wear.compose", name = "compose-material", version.ref = "wearCompose" }
+androidx-wear-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
+androidx-wear-compose-navigation = { group = "androidx.wear.compose", name = "compose-navigation", version.ref = "wearCompose" }
+
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
