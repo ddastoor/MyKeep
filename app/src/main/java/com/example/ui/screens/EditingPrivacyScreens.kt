@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.SyncProblem
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -74,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.data.remote.DriveSyncStatus
+import com.example.domain.AutoSync
 import com.example.domain.EditingTools
 import com.example.domain.NoteSyncState
 import com.example.domain.SyncConflict
@@ -112,6 +116,23 @@ fun NoteSyncState.icon(): ImageVector = when (this) {
     NoteSyncState.SYNCED -> Icons.Default.CloudDone
     NoteSyncState.PENDING -> Icons.Default.CloudQueue
     NoteSyncState.FAILED -> Icons.Default.ErrorOutline
+}
+
+/** The app-wide Drive sync state as an icon: synced, syncing, waiting, offline, failed or off. */
+fun AutoSync.Overview.icon(): ImageVector = when (state) {
+    AutoSync.State.SYNCED -> Icons.Default.CloudDone
+    AutoSync.State.SYNCING -> Icons.Default.CloudSync
+    AutoSync.State.PENDING -> Icons.Default.CloudUpload
+    AutoSync.State.OFFLINE, AutoSync.State.OFF -> Icons.Default.CloudOff
+    AutoSync.State.FAILED, AutoSync.State.SIGN_IN -> Icons.Default.SyncProblem
+}
+
+@Composable
+fun AutoSync.Overview.tint(): androidx.compose.ui.graphics.Color = when (state) {
+    AutoSync.State.SYNCED -> MaterialTheme.colorScheme.secondary
+    AutoSync.State.SYNCING, AutoSync.State.PENDING -> MaterialTheme.colorScheme.primary
+    AutoSync.State.FAILED, AutoSync.State.SIGN_IN -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 /** A small cloud icon that says whether the note has reached Google Drive. */

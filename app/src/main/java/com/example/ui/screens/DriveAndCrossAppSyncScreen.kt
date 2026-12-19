@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.CrossAppSyncLogEntity
 import com.example.data.preferences.UserPreferences
 import com.example.data.remote.DriveSyncStatus
+import com.example.domain.AutoSync
 import com.example.integrations.CrossAppSyncModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,6 +80,7 @@ import java.util.Locale
 fun DriveAndCrossAppSyncScreen(
     preferences: UserPreferences,
     syncStatus: DriveSyncStatus,
+    syncOverview: AutoSync.Overview? = null,
     dirtyNotesCount: Int,
     syncLogs: List<CrossAppSyncLogEntity>,
     onBack: () -> Unit,
@@ -223,6 +225,26 @@ fun DriveAndCrossAppSyncScreen(
                                 }
                             }
                             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (syncOverview != null && syncOverview.state != AutoSync.State.OFF) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    Icon(syncOverview.icon(), contentDescription = null, tint = syncOverview.tint(), modifier = Modifier.size(16.dp))
+                                    Text(
+                                        syncOverview.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = syncOverview.tint(),
+                                        modifier = Modifier.testTag("sync_overview"),
+                                    )
+                                }
+                                Text(
+                                    "Syncs on its own a few seconds after each change, when you open MyKeep, every few minutes while it's open, and in the background.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             preferences.signedInEmail?.let { email ->
                                 Text(
                                     "Signed in as $email",

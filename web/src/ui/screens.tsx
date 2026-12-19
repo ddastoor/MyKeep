@@ -411,6 +411,8 @@ function DriveTakeoutPicker({ onPick, onClose }: { onPick: (f: DriveZip) => void
 export function SyncScreen() {
   const sync = store.useStore((s) => s.sync)
   const account = store.useStore((s) => s.account)
+  const overviewState = store.useStore((s) => drive.overviewOf(s).state)
+  const overviewLabel = store.useStore((s) => drive.overviewOf(s).label)
   const [err, setErr] = useState('')
   const [cid, setCid] = useState(drive.clientId())
   const signedIn = drive.hasValidToken()
@@ -440,9 +442,14 @@ export function SyncScreen() {
         </div>
         {account.email && <p className="muted small">Account: {account.email}{account.lastSyncedAt ? ` · last synced ${formatWhen(account.lastSyncedAt)}` : ''}</p>}
         {sync.kind === 'synced' && <p className="muted small">{sync.downloaded} change{sync.downloaded === 1 ? '' : 's'} pulled from Drive, {sync.uploaded} notes saved to Drive.</p>}
+        {overviewState !== 'off' && (
+          <p className={`sync-overview ${overviewState}`} data-testid="sync-overview" data-state={overviewState}>
+            <Icon name={drive.OVERVIEW_ICON[overviewState]} size={18} /><span>{overviewLabel}</span>
+          </p>
+        )}
         {sync.kind === 'error' && <p className="error-text">{sync.message}</p>}
         {err && <p className="error-text">{err}</p>}
-        <p className="muted small">Use the same Google account as the phone app. Sync runs a few seconds after each change, every two minutes, and when you come back to the tab. Google asks you to sign in again after about an hour.</p>
+        <p className="muted small">Use the same Google account as the phone app. Sync runs on its own a few seconds after each change, when you come back to the tab or window, every two minutes while it's open, and as soon as you're back online. A failed sync is retried with growing waits. Changes are always saved in this browser first, so nothing is lost while offline. Google asks you to sign in again after about an hour; the sync button then shows “Sign in again to sync” and one click picks up where it left off.</p>
       </div>
       {!configured && (
         <div className="panel">

@@ -150,6 +150,7 @@ import com.example.data.local.AttachmentType
 import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.remote.DriveSyncStatus
+import com.example.domain.AutoSync
 import com.example.ui.HomeUiState
 import com.example.ui.NavSection
 import com.example.ui.NoteTypeFilter
@@ -276,6 +277,7 @@ fun HomeScreen(
                         sectionTitle = uiState.filter.section.label,
                         isGridLayout = uiState.preferences.isGridLayout,
                         syncStatus = uiState.driveSyncStatus,
+                        syncOverview = uiState.syncOverview,
                         showMenuButton = showMenuButton,
                         onOpenDrawer = onOpenDrawer,
                         onQueryChange = onSearchChange,
@@ -934,6 +936,7 @@ private fun EditorialSearchBar(
     sectionTitle: String,
     isGridLayout: Boolean,
     syncStatus: DriveSyncStatus,
+    syncOverview: AutoSync.Overview? = null,
     showMenuButton: Boolean,
     onOpenDrawer: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -1023,12 +1026,18 @@ private fun EditorialSearchBar(
                 onClick = onOpenDriveSync,
                 modifier = Modifier.testTag("home_sync_status_button"),
             ) {
-                val (icon, tint) = when (syncStatus) {
+                val (icon, tint) = if (syncOverview != null) {
+                    syncOverview.icon() to syncOverview.tint()
+                } else when (syncStatus) {
                     is DriveSyncStatus.Synced -> Icons.Default.CloudDone to MaterialTheme.colorScheme.secondary
                     is DriveSyncStatus.Syncing -> Icons.Default.CloudSync to MaterialTheme.colorScheme.primary
                     else -> Icons.Default.CloudOff to MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                Icon(icon, contentDescription = "Google Drive sync status", tint = tint)
+                Icon(
+                    icon,
+                    contentDescription = "Google Drive sync status" + (syncOverview?.let { ": ${it.label}" } ?: ""),
+                    tint = tint,
+                )
             }
         }
     }

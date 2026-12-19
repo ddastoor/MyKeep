@@ -142,6 +142,35 @@ export const SYNC_STATE_LABEL: Record<NoteSyncState, string> = {
   off: 'Not synced (sync is off)', synced: 'Synced with Google Drive', pending: 'Waiting to sync', failed: 'Sync failed; will retry',
 }
 
+// ---------------- Automatic sync ----------------
+/** Same timings as Android (com.example.domain.AutoSync). */
+export const AUTO_SYNC = {
+  /** Quiet time after the last edit before the change goes to Drive. */
+  editDelayMs: 3_000,
+  /** How often other devices' changes are pulled while the app is open. */
+  foregroundPullMs: 120_000,
+}
+
+/** Wait before retry number [failures] (1 = first retry): 5s, 10s, 20s… up to 5 minutes. */
+export function retryDelayMs(failures: number): number {
+  if (failures <= 0) return 0
+  return Math.min(5_000 * 2 ** Math.min(failures - 1, 16), 300_000)
+}
+
+export type SyncOverviewState = 'off' | 'synced' | 'syncing' | 'pending' | 'offline' | 'failed' | 'signin'
+
+/** One line for the sync button and the sync screen; same wording as Android's AutoSync.overview. */
+export function syncOverview(o: { connected: boolean; syncing: boolean; online: boolean; pending: number; failed: boolean; needsSignIn?: boolean }): { state: SyncOverviewState; label: string } {
+  const waiting = o.pending === 1 ? '1 change waiting' : `${o.pending} changes waiting`
+  if (!o.connected) return { state: 'off', label: 'Sync is off' }
+  if (o.needsSignIn) return { state: 'signin', label: 'Sign in again to sync' + (o.pending > 0 ? ` (${waiting})` : '') }
+  if (!o.online) return { state: 'offline', label: o.pending > 0 ? `Offline: ${waiting}, syncs when you're back online` : 'Offline' }
+  if (o.syncing) return { state: 'syncing', label: 'Syncing…' }
+  if (o.failed) return { state: 'failed', label: 'Sync failed, retrying' + (o.pending > 0 ? ` (${waiting})` : '') }
+  if (o.pending > 0) return { state: 'pending', label: `${waiting} to sync` }
+  return { state: 'synced', label: 'Synced' }
+}
+
 // ---------------- Scheduled backups ----------------
 export const BACKUP_KEEP = 8
 export const WEEK_MS = 7 * 86_400_000

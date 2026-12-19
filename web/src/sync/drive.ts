@@ -1,5 +1,6 @@
 // Google sign-in (Google Identity Services token flow) and two-way sync with the Android app
 // through the same files in the Google Drive appDataFolder.
+import { AUTO_SYNC, retryDelayMs, syncOverview } from '../domain/reliability'
 import * as db from '../db'
 import * as store from '../store'
 import * as sharedLists from './sharedLists'
@@ -197,18 +198,28 @@ async function download(id: string): Promise<Response> {
 }
 
 let running: Promise<void> | null = null
+/** A change arrived while a sync was running: run once more when it ends. */
+let again = false
 
-/** Full two-way sync. Safe to call often: overlapping calls share one run. */
+/** Full two-way sync. Safe to call often: overlapping calls share one run, and a call during a run adds one more. */
 export function syncNow(): Promise<void> {
-  running ??= doSync().finally(() => { running = null })
+  if (running) { again = true; return running }
+  running = doSync().finally(() => {
+    running = null
+    if (again) { again = false; schedule(0) }
+  })
   return running
 }
 
 async function doSync() {
   if (!hasValidToken()) {
+    // Signed in before: Google's web sign-in lasts about an hour, and a new one needs a click.
+    if (store.getState().account.email) { store.setConnection({ needsSignIn: true }); return }
     store.setSync(clientId() ? { kind: 'error', message: 'Sign in with Google to sync.' } : { kind: 'setup', message: 'Google sign-in for the web app is not set up yet.' })
     return
   }
+  if (!navigator.onLine) { store.setConnection({ online: false }); return }
+  store.setConnection({ needsSignIn: false })
   store.setSync({ kind: 'syncing' })
   try {
     // 1. Pull the shared bundle and merge it (last write wins, deletions win over older edits).
@@ -263,12 +274,17 @@ async function doSync() {
     const at = Date.now()
     await store.markSynced(new Map(after.stored.map((n) => [n.id, n.updatedAt])))
     await store.setAccount({ email: after.account.email, lastSyncedAt: at })
-    store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
     lastSyncedRevision = after.revision
+    failures = 0
+    store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
     void sharedLists.syncAll(false, openNoteId())
     void import('./googleExtras').then((x) => x.backupIfDue())
   } catch (e) {
     store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    if (!hasValidToken()) { store.setConnection({ needsSignIn: !!store.getState().account.email }); return }
+    // Offline, Drive busy or a network hiccup: try again after a growing wait (5s, 10s… 5 min).
+    failures++
+    schedule(retryDelayMs(failures))
   }
 }
 
@@ -276,23 +292,82 @@ async function doSync() {
 const openNoteId = () => new URLSearchParams(location.hash.split('?')[1] ?? '').get('note')
 
 let lastSyncedRevision = -1
+let failures = 0
 let timer: number | undefined
 
-/** Syncs a few seconds after each change, every 2 minutes, and when the tab comes back. */
+/** Runs a sync after [waitMs]; a later call replaces a wait that hasn't ended. */
+function schedule(waitMs: number) {
+  clearTimeout(timer)
+  timer = window.setTimeout(() => { if (hasValidToken()) void syncNow() }, waitMs)
+}
+
+/** Unsynced changes on this device (notes not yet in Drive). */
+export function pendingCount(s: store.State = store.getState()): number {
+  return s.stored.reduce((k, n) => k + (n.dirty ? 1 : 0), 0)
+}
+
+/** Synced, syncing, waiting, offline… for the sync button and the sync screen. */
+export function overviewOf(s: store.State) {
+  return syncOverview({
+    connected: !!s.account.email || hasValidToken(),
+    syncing: s.sync.kind === 'syncing',
+    online: s.online,
+    pending: pendingCount(s),
+    failed: s.sync.kind === 'error',
+    needsSignIn: s.needsSignIn,
+  })
+}
+
+export const OVERVIEW_ICON: Record<ReturnType<typeof syncOverview>['state'], string> = {
+  off: 'cloud', synced: 'cloud_done', syncing: 'sync', pending: 'cloud_upload', offline: 'cloud_off', failed: 'sync_problem', signin: 'sync_problem',
+}
+
+/** Signs in again from a click (Google needs one) and syncs what's waiting. */
+export async function resumeSync(): Promise<void> {
+  await signIn(false)
+  store.setConnection({ needsSignIn: false })
+  await syncNow()
+}
+
+/**
+ * Keeps notes in step with Drive on its own: a few seconds after each change, when the tab comes
+ * back or the window gets focus, every 2 minutes while it's visible, as soon as the browser is back
+ * online, and with growing waits after a failed sync. Same rules as Android's DriveAutoSync.
+ */
 export function startAutoSync() {
   let listTimer: number | undefined
+  let seenRevision = store.getState().revision
   store.subscribe(() => {
+    const s = store.getState()
+    if (s.revision === seenRevision) return
+    seenRevision = s.revision
     // Push edits to live shared lists soon after they're made (not while the note is open).
     clearTimeout(listTimer)
     listTimer = window.setTimeout(() => void sharedLists.syncAll(true, openNoteId()), 1500)
-    const s = store.getState()
-    if (!hasValidToken() || s.revision === lastSyncedRevision || s.sync.kind === 'syncing') return
-    clearTimeout(timer)
-    timer = window.setTimeout(() => void syncNow(), 4000)
+    if (s.revision === lastSyncedRevision) return
+    if (!hasValidToken()) { if (s.account.email) store.setConnection({ needsSignIn: true }); return }
+    if (running) { again = true; return }
+    schedule(AUTO_SYNC.editDelayMs)
   })
-  setInterval(() => { if (hasValidToken() && document.visibilityState === 'visible') void syncNow() }, 120_000)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && hasValidToken()) void syncNow()
+  const pull = () => {
+    store.setConnection({ online: navigator.onLine })
+    if (hasValidToken()) void syncNow()
+    else if (store.getState().account.email) store.setConnection({ needsSignIn: true })
+  }
+  setInterval(() => { if (document.visibilityState === 'visible') pull() }, AUTO_SYNC.foregroundPullMs)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull() })
+  let lastFocusPull = 0
+  window.addEventListener('focus', () => {
+    // Switching back from another window; skip if a pull just ran from the tab becoming visible.
+    if (Date.now() - lastFocusPull < 5_000) return
+    lastFocusPull = Date.now()
+    pull()
   })
-  if (hasValidToken()) void syncNow()
+  window.addEventListener('online', () => {
+    store.setConnection({ online: true })
+    failures = 0
+    pull()
+  })
+  window.addEventListener('offline', () => store.setConnection({ online: false }))
+  pull()
 }
