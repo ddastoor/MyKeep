@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.FormMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import com.example.ui.components.isTextCramped
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.MoreVert
@@ -163,6 +166,8 @@ fun HierarchicalTagsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
                     .padding(32.dp)
                     .testTag("empty_tags_state"),
                 horizontalAlignment = Alignment.CenterHorizontally,

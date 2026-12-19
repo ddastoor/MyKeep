@@ -1,5 +1,10 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import com.example.ui.components.bleedHorizontally
 import com.example.ui.components.isTextCramped
 import androidx.compose.foundation.BorderStroke
@@ -97,6 +102,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AttachmentType
@@ -618,7 +624,10 @@ private fun EditorialSearchBar(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 840.dp),
     ) {
         Row(
             modifier = Modifier
@@ -781,7 +790,7 @@ private fun MultiSelectBar(
 private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = 4.dp, bottom = 2.dp),
     )
@@ -849,7 +858,7 @@ private fun EditorialNoteCard(
                 if (details.note.title.isNotBlank()) {
                     Text(
                         text = details.note.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -995,12 +1004,14 @@ private fun EditorialNoteCard(
                         )
                     }
                     if (details.tags.isNotEmpty()) {
-                        Row(
+                        // Chips wrap inside the card (no nested scrolling in a tappable card). Cards
+                        // show the tag's own name; the full path is in the drawer and the note.
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             details.tags.take(3).forEach { tag ->
-                                val crumb = tagBreadcrumbs[tag.id] ?: tag.name
+                                val crumb = tag.name
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
