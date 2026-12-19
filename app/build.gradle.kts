@@ -187,8 +187,8 @@ dependencies {
   "ksp"(libs.moshi.kotlin.codegen)
 }
 
-// Headless UI checks (see TESTING.md). Pass -PlayoutLintStrict=true to fail tests on layout-lint
-// violations such as one-letter-per-line text, clipped text or squeezed buttons.
+// Headless UI checks (see TESTING.md). Layout-lint violations such as one-letter-per-line text,
+// clipped text or squeezed buttons fail the tests; pass -PlayoutLintStrict=false to only report them.
 tasks.withType<Test>().configureEach {
-  systemProperty("layoutLint.strict", providers.gradleProperty("layoutLintStrict").getOrElse("false"))
+  systemProperty("layoutLint.strict", providers.gradleProperty("layoutLintStrict").getOrElse("true"))
 }

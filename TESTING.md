@@ -5,7 +5,7 @@ All tests run headlessly on the JVM with [Robolectric](https://robolectric.org);
 ```bash
 ./gradlew :app:testDebugUnitTest          # unit, workflow and UI tests
 ./gradlew :app:recordRoborazziDebug       # also write screenshots to app/build/screenshots/
-./gradlew :app:testDebugUnitTest -PlayoutLintStrict=true   # fail on layout-lint violations
+./gradlew :app:testDebugUnitTest -PlayoutLintStrict=false  # report layout-lint violations without failing
 ```
 
 ## Screenshot tour (`app/src/test/java/com/example/visual/ScreenshotTourTest.kt`)
@@ -36,7 +36,7 @@ baselines while several people change the UI:
 - `SQUEEZED_ACTION` – a button crushed to a sliver by its neighbours.
 - `OFFSCREEN_ACTION` – a button pushed outside the window where no scroll container can reach it.
 
-Violations are written to `app/build/screenshots/layout-lint.txt`.
+Violations fail the test (pass `-PlayoutLintStrict=false` to only report them) and are written to `app/build/screenshots/layout-lint.txt`.
 
 ## Local setup notes
 

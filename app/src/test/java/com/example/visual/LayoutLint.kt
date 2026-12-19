@@ -38,7 +38,7 @@ object LayoutLint {
                 if (layout != null) {
                     val longestWord = text.split(Regex("\\s+")).maxOf { it.length }
                     val avgCharsPerLine = text.length.toFloat() / layout.lineCount
-                    if (layout.lineCount >= 3 && longestWord >= 4 && avgCharsPerLine < 3.5f) {
+                    if (layout.lineCount >= 3 && longestWord >= 4 && avgCharsPerLine < 5f) {
                         out += Violation("STACKED_TEXT", "\"${text.take(40)}\" wraps to ${layout.lineCount} lines in ${b.width.toInt()}px")
                     }
                     val ellipsized = (0 until layout.lineCount).any { layout.isLineEllipsized(it) }
@@ -63,8 +63,10 @@ object LayoutLint {
                     out += Violation("OFFSCREEN_ACTION", "$label at x=${b.left.toInt()}..${b.right.toInt()} (window ${window.right.toInt()}px)")
                 }
             }
+            // Items cut by the window edge (e.g. a chip peeking out of a scrolling row) are fine.
+            val touchesEdge = b.right >= window.right - 1f || b.left <= window.left + 1f
             if (cfg.getOrNull(SemanticsActions.OnClick) != null && b.height > 0f && !isHidden(b, window) &&
-                b.width < b.height * 0.4f
+                !touchesEdge && b.width < b.height * 0.4f
             ) {
                 out += Violation("SQUEEZED_ACTION", "${describe(node)} is ${b.width.toInt()}x${b.height.toInt()}px")
             }
