@@ -3,6 +3,8 @@ import { memo } from 'react'
 import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type Note, type Tag } from '../model'
 import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
 import { Markdown } from './Markdown'
+import { usePower } from '../power'
+import { effectiveColor } from '../domain/powerLists'
 import { Icon } from './Icon'
 import { formatDuration, formatWhen, useObjectUrl } from './common'
 import { SyncDot } from './editingTools'
@@ -28,7 +30,9 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   onOpen: (n: Note) => void
   onToggleSelect: (n: Note) => void
 }) {
-  const c = noteColor(note.colorKey)
+  // Note colors by rule: notes left in the default color take the first matching rule's color.
+  const rules = usePower((p) => p.colorRules)
+  const c = noteColor(isPrivate(note) ? note.colorKey : effectiveColor(note, rules))
   const visuals = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const voices = note.attachments.filter((a) => a.type === 'VOICE')
   const items = sortedChecklist(note)

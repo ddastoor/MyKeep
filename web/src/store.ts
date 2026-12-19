@@ -12,6 +12,7 @@ import { combine } from './domain/mergeSuggestions'
 import { noteContentHash } from './domain/contentHash'
 import * as gemini from './domain/gemini'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
+import { toggleItem as toggleWithChildren } from './domain/powerLists'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
 import { webDeviceName, resolveConflict, parseConflict, type Resolution } from './domain/reliability'
 import { replaceInNote, togglePinInTag, type FindOptions } from './domain/editing'
@@ -192,7 +193,6 @@ export async function init() {
   set({
     ready: true, stored: normalized, tags, templates: templates.length ? templates : BUILT_IN_TEMPLATES, settings, tombstones, vaultMaterial, account,
   })
-  await emptyOldTrash()
   await processRecurringResets()
   await sweepWhenDone()
   // Ticking the last item (here or on another device) finishes a note; countdowns run out over time.
@@ -421,11 +421,7 @@ export async function emptyTrash() {
 }
 
 /** Notes stay in Trash for 7 days, like Google Keep. */
-async function emptyOldTrash() {
-  const cutoff = Date.now() - 7 * 86_400_000
-  const old = state.stored.filter((n) => n.isTrashed && (n.trashedAt ?? n.updatedAt) < cutoff).map((n) => n.id)
-  if (old.length) await deleteForever(old)
-}
+// Trash is emptied by power.ts (runTrashAutoEmpty): after 30 days by default, with a heads-up first.
 
 export async function duplicateNote(id: string): Promise<Note | null> {
   const src = state.stored.find((n) => n.id === id)
@@ -503,8 +499,9 @@ export function forgetAttachmentUrl(attId: string) {
 export async function toggleChecklistItem(noteId: string, itemId: string) {
   const n = noteById(noteId)
   if (!n) return
-  let items = sortedChecklist(n).map((c) => (c.id === itemId ? { ...c, isChecked: !c.isChecked } : c))
-  if (state.settings.moveCheckedToBottom) items = [...items.filter((c) => !c.isChecked), ...items.filter((c) => c.isChecked)]
+  // Sub-checklists: ticking a parent ticks its children; the last child ticks its parent.
+  let items = toggleWithChildren(n.checklist, itemId)
+  if (state.settings.moveCheckedToBottom && !items.some((c) => c.indentLevel > 0)) items = [...items.filter((c) => !c.isChecked), ...items.filter((c) => c.isChecked)]
   await saveNote({ ...n, checklist: items })
 }
 export async function uncheckAll(noteId: string) {

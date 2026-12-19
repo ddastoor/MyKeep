@@ -19,6 +19,8 @@ import { useSharedLists } from '../sync/sharedLists'
 import { downloadHtml, sendToGoogleDocs } from '../sync/googleDocs'
 import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
+import { ChecklistTotals, NoteToolsDialog } from './power'
+import { MAX_INDENT, toggleItem as toggleWithChildren } from '../domain/powerLists'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 import { NoteInsights } from './insights'
@@ -106,6 +108,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const [cursor, setCursor] = useState(0)
   const [capPanel, setCapPanel] = useState<CapturePanel>(null)
   const [googlePhotos, setGooglePhotos] = useState(false)
+  const [tools, setTools] = useState(false)
   const slash = useSlashCommands({
     value: draft.body, cursor, enabled: mode === 'edit',
     textarea: () => bodyRef.current,
@@ -292,8 +295,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const items = sortedChecklist(draft)
   const setItems = (list: ChecklistItem[], group = true) => edit({ checklist: list.map((c, i) => ({ ...c, sortOrder: i })) }, group)
   const toggleItem = (itemId: string) => {
-    let list = items.map((c) => (c.id === itemId ? { ...c, isChecked: !c.isChecked } : c))
-    if (store.getState().settings.moveCheckedToBottom) list = [...list.filter((c) => !c.isChecked), ...list.filter((c) => c.isChecked)]
+    // Sub-checklists: ticking a parent ticks its children; the last child ticks its parent.
+    let list = toggleWithChildren(items, itemId)
+    if (store.getState().settings.moveCheckedToBottom && !list.some((c) => c.indentLevel > 0)) list = [...list.filter((c) => !c.isChecked), ...list.filter((c) => c.isChecked)]
     setItems(list, false)
     void Promise.resolve().then(() => save())
   }
@@ -484,6 +488,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     ...(draft.noteType === 'CHECKLIST' && !draft.isTrashed && !isPrivate(draft) ? [{
       label: sharedLink ? 'Live shared list…' : 'Share list live…', icon: 'group', testId: 'menu-share-live', onClick: async () => { await save(); setPanel('sharelive') },
     }] : []),
+    { label: 'List & reminder tools…', icon: 'cart', testId: 'menu-power-tools', onClick: () => setTools(true) },
     { label: 'Send via Gmail', icon: 'mail', testId: 'menu-send-gmail', onClick: () => { window.open(gmailComposeUrl(draft.title.trim() || 'Shared from MyKeep', noteAsPlainText(draft)), '_blank', 'noopener') } },
     { label: 'Send to Google Docs', icon: 'doc', testId: 'menu-google-docs', onClick: async () => {
       await save()
@@ -690,6 +695,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} />}
                 </>
               )}
+              <ChecklistTotals items={items} />
               {items.length > 0 && editable && (
                 <div className="chips" style={{ paddingTop: 10 }}>
                   <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
@@ -791,6 +797,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         setPanel(null)
       }} />}
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
+      {tools && <NoteToolsDialog note={draft} onClose={() => setTools(false)} beforeAction={() => save()} />}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {
@@ -969,7 +976,7 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
                   onChange(all.filter((c) => c.id !== it.id).map((c) => (c.id === prev.id ? { ...c, text: c.text + it.text } : c)), false)
                 } else if (e.key === 'Tab') {
                   e.preventDefault()
-                  replace(it.id, { indentLevel: Math.max(0, Math.min(2, it.indentLevel + (e.shiftKey ? -1 : 1))) }, false)
+                  replace(it.id, { indentLevel: Math.max(0, Math.min(MAX_INDENT, it.indentLevel + (e.shiftKey ? -1 : 1))) }, false)
                 } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
                   e.preventDefault()
                   move(it.id, e.key === 'ArrowUp' ? -1 : 1)
@@ -981,7 +988,7 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
           {editing && (
             <>
               <button type="button" className="icon-btn sm" aria-label="Toggle sub-item indent" title="Indent (Tab)"
-                onClick={() => replace(it.id, { indentLevel: it.indentLevel >= 2 ? 0 : it.indentLevel + 1 }, false)}><Icon name={it.indentLevel >= 2 ? 'outdent' : 'indent'} size={18} /></button>
+                onClick={() => replace(it.id, { indentLevel: it.indentLevel >= MAX_INDENT ? 0 : it.indentLevel + 1 }, false)}><Icon name={it.indentLevel >= MAX_INDENT ? 'outdent' : 'indent'} size={18} /></button>
               <button type="button" className="icon-btn sm" aria-label="Remove checklist item" onClick={() => onChange(all.filter((c) => c.id !== it.id), false)}><Icon name="close" size={18} /></button>
             </>
           )}

@@ -566,3 +566,41 @@ kbd {
 .activity-row .grow { min-width: 0; }
 .activity-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 @media (max-width: 520px) { .hide-narrow { display: none !important; } }
+
+/* ---------------- Organise & lists, note tools (power.tsx) ---------------- */
+.power-tabs { margin-bottom: 16px; }
+.power-totals { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; padding: 8px 12px; margin: 8px 0; border-radius: 12px; background: var(--secondary-container); color: var(--on-secondary-container); }
+.power-rows { display: flex; flex-direction: column; gap: 2px; }
+.power-row { display: flex; align-items: center; gap: 14px; width: 100%; padding: 10px 8px; border: none; border-radius: 12px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.power-row:hover:not(:disabled) { background: var(--surface-variant); }
+.power-row:disabled { opacity: .55; cursor: default; }
+.power-row > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.power-row small { font-size: 13px; }
+.power-preview { margin: 8px 0 0; padding-inline-start: 20px; }
+.power-folder { margin-bottom: 12px; }
+.power-folder .grid { margin-top: 10px; }
+.power-rule { padding: 6px 12px; margin-bottom: 8px; border: 1px solid; border-radius: 12px; }
+.kanban { display: grid; grid-template-columns: repeat(3, minmax(240px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
+.kanban-col { min-height: 240px; padding: 10px; border-radius: 16px; background: var(--surface-variant); transition: background .15s; }
+.kanban-col.over { background: var(--secondary-container); }
+.kanban-col h3 { margin: 4px 4px 10px; font-size: 16px; }
+.kanban-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid; border-radius: 12px; cursor: grab; }
+.kanban-card progress { width: 100%; height: 6px; }
+.kanban-title { justify-content: flex-start; text-align: start; padding: 0; height: auto; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.input.sm { height: 30px; padding: 0 6px; font-size: 13px; width: auto; }
+.week { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 12px 0 20px; }
+.week-day { padding: 10px 12px; border: 1px solid var(--outline-variant, var(--outline)); border-radius: 14px; min-height: 80px; }
+.week-day.today { border: 2px solid var(--primary); }
+.week-day.over { background: var(--secondary-container); }
+.week-day h4 { margin: 0 0 6px; }
+.week-entry { display: flex; gap: 8px; width: 100%; padding: 4px 0; border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.plan-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-note { display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: 12px; background: var(--surface-variant); cursor: grab; max-width: 100%; }
+.plan-note .btn { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.storage-row { gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--outline-variant, var(--outline)); flex-wrap: wrap; }
+.shopping { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg, var(--surface)); padding: max(8px, env(safe-area-inset-top)) 12px 12px; overflow: hidden; }
+.shopping header { display: flex; align-items: center; gap: 8px; }
+.shopping h2 { margin: 0; font-size: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shopping-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0 24px; max-width: 760px; width: 100%; margin: 0 auto; }
+.shopping-item { display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 14px 18px; border: none; border-radius: 16px; background: var(--primary-container, var(--secondary-container)); color: inherit; font: inherit; font-size: 24px; line-height: 1.25; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.shopping-item.done { background: var(--surface-variant); text-decoration: line-through; opacity: .7; }

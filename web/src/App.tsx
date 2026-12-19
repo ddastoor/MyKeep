@@ -12,6 +12,7 @@ import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
 import { GeminiScreen } from './ui/GeminiScreen'
 import { SharedListsScreen } from './ui/SharedLists'
+import { OrganiseScreen } from './ui/power'
 import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
@@ -38,6 +39,7 @@ const NAV = [
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
   { id: 'shared', label: 'Shared lists', icon: 'group' },
+  { id: 'organise', label: 'Organise', icon: 'kanban' },
   { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
   { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'ask', label: 'Ask MyKeep', icon: 'ask' },
@@ -273,6 +275,7 @@ export function App() {
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
           {view === 'gemini' && <GeminiScreen />}
           {view === 'shared' && <SharedListsScreen />}
+          {view === 'organise' && <OrganiseScreen dark={dark} />}
           {view === 'expiry' && <ExpiryScreen />}
           {view === 'qr' && <QrReceiveScreen />}
           {view === 'import' && <ImportScreen />}
