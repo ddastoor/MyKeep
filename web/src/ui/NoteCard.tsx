@@ -4,8 +4,12 @@ import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type N
 import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
 import { parseCover } from '../domain/insights'
 import { Markdown } from './Markdown'
+import { usePower } from '../power'
+import { effectiveColor } from '../domain/powerLists'
 import { Icon } from './Icon'
 import { formatDuration, formatWhen, useObjectUrl } from './common'
+import { SyncDot } from './editingTools'
+import type { NoteSyncState } from '../domain/reliability'
 
 function Thumb({ id, alt }: { id: string; alt: string }) {
   const url = useObjectUrl(id)
@@ -17,10 +21,15 @@ function CoverImage({ id }: { id: string }) {
   return <div className="cover" data-testid="card-cover" style={{ backgroundImage: url ? `url("${url}")` : undefined, background: url ? undefined : 'var(--surface-variant)' }} />
 }
 
-export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, drag }: {
+export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, titleOnly, syncState, pinnedHere, drag }: {
   /** Drag-to-reorder handlers, in Sort: Custom. */
   drag?: React.HTMLAttributes<HTMLDivElement> & { draggable?: boolean }
   note: Note
+  /** Hide previews: only the title shows (for use in public). */
+  titleOnly?: boolean
+  syncState?: NoteSyncState
+  /** Pinned inside the tag being viewed. */
+  pinnedHere?: boolean
   open: boolean
   tags: Tag[]
   dark: boolean
@@ -29,7 +38,9 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   onOpen: (n: Note) => void
   onToggleSelect: (n: Note) => void
 }) {
-  const c = noteColor(note.colorKey)
+  // Note colors by rule: notes left in the default color take the first matching rule's color.
+  const rules = usePower((p) => p.colorRules)
+  const c = noteColor(isPrivate(note) ? note.colorKey : effectiveColor(note, rules))
   const visuals = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const voices = note.attachments.filter((a) => a.type === 'VOICE')
   const items = sortedChecklist(note)
@@ -38,6 +49,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   const rec = parseRecurrence(note.recurrenceRule)
   const masked = isPrivate(note) && !open
   const cover = parseCover(note.coverKey, note)
+  const hidden = !masked && !!titleOnly
   const label = note.title || (masked ? 'Locked note' : note.body.slice(0, 60) || 'Untitled note')
   return (
     <div
@@ -53,21 +65,23 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selecting) onToggleSelect(note); else onOpen(note) } }}
       onContextMenu={(e) => { e.preventDefault(); onToggleSelect(note) }}
     >
-      {!masked && cover?.kind === 'gradient' && <div className="cover" data-testid="card-cover" style={{ backgroundImage: `linear-gradient(135deg, ${cover.colors[0]}, ${cover.colors[1]})` }} />}
-      {!masked && cover?.kind === 'image' && <CoverImage id={cover.attachmentId} />}
-      {!masked && !cover && visuals.length > 0 && (
+      {!masked && !hidden && cover?.kind === 'gradient' && <div className="cover" data-testid="card-cover" style={{ backgroundImage: `linear-gradient(135deg, ${cover.colors[0]}, ${cover.colors[1]})` }} />}
+      {!masked && !hidden && cover?.kind === 'image' && <CoverImage id={cover.attachmentId} />}
+      {!masked && !hidden && !cover && visuals.length > 0 && (
         <div className="card-media">{visuals.slice(0, 3).map((a) => <Thumb key={a.id} id={a.id} alt={a.caption || 'Image'} />)}</div>
       )}
       <button type="button" className="icon-btn sm select-box" aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected}
         onClick={(e) => { e.stopPropagation(); onToggleSelect(note) }}>
         <Icon name={selected ? 'checkbox' : 'checkbox_blank'} size={20} />
       </button>
-      {note.isPinned && <span className="card-pin" aria-label="Pinned"><Icon name="pin" size={18} /></span>}
+      {(note.isPinned || pinnedHere) && <span className="card-pin" aria-label={pinnedHere ? 'Pinned in this tag' : 'Pinned'}><Icon name="pin" size={18} /></span>}
       {masked ? (
         <div className="locked">
           <Icon name={note.sensitiveKey ? 'key' : 'lock'} size={20} />
           <span>{note.sensitiveKey ? 'Sensitive note with its own password' : 'Locked note'}</span>
         </div>
+      ) : hidden ? (
+        <h3 className="card-title" data-testid="card-title-only">{note.title.trim() || 'Untitled note'}</h3>
       ) : (
         <>
           {note.title.trim() && <h3 className="card-title">{note.title}</h3>}
@@ -105,6 +119,8 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
         ))}
         {!masked && note.attachments.some((a) => a.type === 'LINK_PREVIEW') && <span className="badge"><Icon name="link" /><span>Link</span></span>}
         {!masked && note.attachments.some((a) => a.type === 'DOCUMENT') && <span className="badge"><Icon name="attach" /><span>{note.attachments.filter((a) => a.type === 'DOCUMENT').length} file{note.attachments.filter((a) => a.type === 'DOCUMENT').length === 1 ? '' : 's'}</span></span>}
+        {note.conflict && <span className="badge" data-testid="card-conflict"><Icon name="warning" /><span>2 versions</span></span>}
+        {syncState && syncState !== 'synced' && syncState !== 'off' && <SyncDot state={syncState} size={14} />}
       </div>
     </div>
   )

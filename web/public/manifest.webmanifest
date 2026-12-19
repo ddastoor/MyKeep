@@ -21,12 +21,28 @@
     }
   ],
   "share_target": {
-    "action": "./",
-    "method": "GET",
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
     "params": {
       "title": "title",
       "text": "text",
-      "url": "url"
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": [
+            "image/*",
+            "audio/*",
+            "text/plain",
+            "text/markdown",
+            "text/csv",
+            ".txt",
+            ".md",
+            ".csv"
+          ]
+        }
+      ]
     }
   },
   "shortcuts": [
@@ -56,6 +72,28 @@
       "name": "Today's daily note",
       "short_name": "Today",
       "url": "./?action=daily",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Good morning briefing",
+      "short_name": "Briefing",
+      "url": "./?action=briefing",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Today's agenda",
+      "short_name": "Agenda",
+      "url": "./?action=agenda",
       "icons": [
         {
           "src": "icon-192.png",
