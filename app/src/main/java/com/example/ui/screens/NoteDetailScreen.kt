@@ -363,14 +363,19 @@ fun NoteDetailScreen(
         onOpenNote(id, false)
     }
 
-    // Zero-permission Android Photo Picker
+    // Zero-permission Android Photo Picker. Pick as many photos as you like in one go; a note
+    // has no limit on how many attachments it holds.
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri: Uri? ->
-        if (uri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val saved = viewModel.copyUriToAttachment(noteId, uri, AttachmentType.IMAGE)
-                if (saved != null) viewModel.emitMessage("Image attached")
+                val saved = uris.count { viewModel.copyUriToAttachment(noteId, it, AttachmentType.IMAGE) != null }
+                when {
+                    saved == 1 -> viewModel.emitMessage("Image attached")
+                    saved > 1 -> viewModel.emitMessage("$saved images attached")
+                    else -> viewModel.emitMessage("Couldn't attach the selected images")
+                }
             }
         }
     }
