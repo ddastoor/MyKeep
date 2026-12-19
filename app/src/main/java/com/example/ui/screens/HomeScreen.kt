@@ -2,6 +2,9 @@
 
 package com.example.ui.screens
 
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
@@ -162,7 +165,6 @@ fun HomeScreen(
     var showBulkTagDialog by remember { mutableStateOf(false) }
     var showColorFilterStrip by remember { mutableStateOf(false) }
     val inSelectionMode = uiState.selectedNoteIds.isNotEmpty()
-    val crampedCaptureBar = isTextCramped(380)
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
@@ -357,19 +359,34 @@ fun HomeScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (crampedCaptureBar) "" else "Take a note…",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // Room left for the prompt after the capture buttons (about 270dp), in
+                        // font-scaled dp: full prompt, short prompt, or just a pencil icon.
+                        val promptRoom = (LocalConfiguration.current.screenWidthDp - 270) / LocalDensity.current.fontScale
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onCreateTextNote)
                                 .padding(horizontal = 10.dp, vertical = 12.dp)
                                 .testTag("quick_take_note_bar"),
-                        )
+                        ) {
+                            if (promptRoom >= 60f) {
+                                Text(
+                                    text = if (promptRoom >= 110f) "Take a note…" else "Note…",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Take a note",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onCreateChecklistNote,
                             modifier = Modifier.testTag("quick_checklist_button"),
@@ -781,19 +798,24 @@ private fun MultiSelectBar(
             IconButton(onClick = onClear, modifier = Modifier.testTag("clear_selection_button")) {
                 Icon(Icons.Default.Close, contentDescription = "Cancel selection")
             }
+            // One line only: with large text or narrow screens the label shortens to just the
+            // number instead of wrapping a letter per line.
             Text(
-                text = "$count selected",
+                text = if (isTextCramped(440)) "$count" else "$count selected",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 4.dp)
+                    .testTag("multi_select_count"),
             )
             IconButton(onClick = onPin, modifier = Modifier.testTag("bulk_pin_button")) {
                 Icon(Icons.Default.PushPin, contentDescription = "Pin selected")
             }
             IconButton(onClick = onColor, modifier = Modifier.testTag("bulk_color_button")) {
                 Icon(Icons.Default.Palette, contentDescription = "Color selected")
-            }
-            IconButton(onClick = onTag, modifier = Modifier.testTag("bulk_tag_button")) {
-                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Tag selected")
             }
             IconButton(onClick = onArchive, modifier = Modifier.testTag("bulk_archive_button")) {
                 Icon(
@@ -803,9 +825,18 @@ private fun MultiSelectBar(
             }
             Box {
                 IconButton(onClick = { overflowOpen = true }, modifier = Modifier.testTag("bulk_more_button")) {
-                    Icon(Icons.Default.Delete, contentDescription = "More bulk actions")
+                    Icon(Icons.Default.MoreVert, contentDescription = "More bulk actions")
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Add tag") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
+                        onClick = {
+                            overflowOpen = false
+                            onTag()
+                        },
+                        modifier = Modifier.testTag("bulk_tag_button"),
+                    )
                     DropdownMenuItem(
                         text = { Text("Duplicate") },
                         leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
@@ -820,7 +851,8 @@ private fun MultiSelectBar(
                         onClick = {
                             overflowOpen = false
                             onTrash()
-                        }
+                        },
+                        modifier = Modifier.testTag("bulk_trash_button"),
                     )
                 }
             }
