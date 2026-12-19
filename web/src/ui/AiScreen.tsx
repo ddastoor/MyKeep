@@ -1,0 +1,343 @@
+// AI assistant (bring your own key). Without a key this screen is the one place that offers to
+// add one; nothing else in the app shows AI. With a key: a chat that can search, create, change,
+// tag, remind and organise notes in any language, with the notes it used shown as cards and an
+// Undo for everything each answer changed. Same screen on Android (AiAssistantScreen.kt).
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import * as store from '../store'
+import * as vault from '../ai/keyVault'
+import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
+import { runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { undoEffects, type TurnEffects } from '../ai/tools'
+import { storePort } from '../ai/storePort'
+import { isPrivate, sortedChecklist } from '../model'
+import { Icon } from './Icon'
+import { Markdown } from './Markdown'
+import { ConfirmDialog, Dialog, openNote } from './common'
+import { WebcamDialog, prepareImage, useWebcamForPhotos } from './media'
+
+// ---------------- Chat state (memory only; wiped when the key locks) ----------------
+export type ChatEntry =
+  | { id: number; kind: 'user'; text: string; images: number }
+  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean }
+  | { id: number; kind: 'error'; text: string }
+interface Chat { history: AiMessage[]; entries: ChatEntry[]; busy: string | null }
+let chat: Chat = { history: [], entries: [], busy: null }
+const chatListeners = new Set<() => void>()
+let nextId = 1
+function setChat(patch: Partial<Chat>) { chat = { ...chat, ...patch }; chatListeners.forEach((l) => l()) }
+function useChat(): Chat { return useSyncExternalStore((l) => { chatListeners.add(l); return () => chatListeners.delete(l) }, () => chat) }
+export function clearChat() { setChat({ history: [], entries: [], busy: null }) }
+vault.subscribe(() => { if (!vault.isUnlocked() && chat.entries.length) clearChat() })
+
+let controller: AbortController | null = null
+/** Context for "this note" when the assistant is opened from a note. */
+let pendingContext: { noteId: string; title: string } | null = null
+let pendingPrompt = ''
+export function askAiAbout(noteId: string, title: string, prompt = '') {
+  pendingContext = { noteId, title }
+  pendingPrompt = prompt
+  location.hash = '#/ai'
+}
+
+export async function blobToAiImage(blob: Blob): Promise<AiImage> {
+  const small = await prepareImage(blob)
+  const buf = new Uint8Array(await small.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+  return { mimeType: small.type || 'image/jpeg', base64: btoa(bin) }
+}
+
+async function send(text: string, images: AiImage[], context: { noteId: string; title: string } | null) {
+  const cfg = vault.config()
+  if (!cfg || chat.busy) return
+  const userEntry: ChatEntry = { id: nextId++, kind: 'user', text, images: images.length }
+  setChat({ entries: [...chat.entries, userEntry], busy: 'Thinking…' })
+  controller = new AbortController()
+  try {
+    const r = await runTurn(cfg, chat.history, text, storePort, {
+      images, signal: controller.signal, context: context ?? undefined,
+      onStep: (label) => setChat({ busy: label }),
+    })
+    // Keep the conversation short enough to stay cheap: the last 30 messages.
+    const history = [...chat.history, ...r.messages].slice(-30)
+    while (history.length && history[0].role !== 'user') history.shift()
+    const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
+    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects }], busy: null })
+    if (r.effects.open) openNote(r.effects.open)
+  } catch (e) {
+    const err = e as Error
+    setChat({ entries: [...chat.entries, { id: nextId++, kind: 'error', text: err.name === 'AbortError' ? 'Stopped.' : err.message }], busy: null })
+  } finally {
+    controller = null
+  }
+}
+
+// ---------------- Screen ----------------
+export function AiScreen() {
+  const ai = vault.useAiState()
+  const [settings, setSettings] = useState(false)
+  if (!ai.sealed) return <AiSetup />
+  return (
+    <div data-testid="ai-screen" className="ai-screen">
+      <div className="row" style={{ alignItems: 'center', gap: 8 }}>
+        <h1 className="page-title" style={{ flex: 1 }}>AI assistant</h1>
+        {ai.unlocked && <button type="button" className="icon-btn" aria-label="Lock the AI key" title="Lock" data-testid="ai-lock" onClick={() => vault.lock()}><Icon name="lock" /></button>}
+        <button type="button" className="icon-btn" aria-label="AI settings" title="AI settings" data-testid="ai-settings" onClick={() => setSettings(true)}><Icon name="settings" /></button>
+      </div>
+      {ai.unlocked ? <AiChat /> : <AiUnlock />}
+      {settings && <AiSettingsDialog onClose={() => setSettings(false)} />}
+    </div>
+  )
+}
+
+export function AiUnlock({ compact }: { compact?: boolean }) {
+  const ai = vault.useAiState()
+  const [pw, setPw] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    setBusy(true)
+    const ok = await vault.unlock(pw)
+    setBusy(false)
+    if (!ok) { setError('Wrong password.'); return }
+    setPw('')
+  }
+  return (
+    <form className={compact ? '' : 'panel'} style={{ marginTop: compact ? 0 : 16, maxWidth: 520 }} data-testid="ai-unlock" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <p style={{ marginTop: 0 }}><Icon name="lock" size={18} /> Your {ai.sealed ? providerInfo(ai.sealed.provider).name : 'AI'} key is locked. Enter your AI password to use it.</p>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <input className="input" type="password" autoFocus style={{ flex: '1 1 200px' }} value={pw} onChange={(e) => { setPw(e.target.value); setError('') }} aria-label="AI password" data-testid="ai-password" autoComplete="current-password" />
+        <button type="submit" className="btn primary" disabled={!pw || busy} data-testid="ai-unlock-submit">{busy ? 'Unlocking…' : 'Unlock'}</button>
+      </div>
+      {error && <p className="error-text" role="alert">{error}</p>}
+      <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>It locks again after {ai.prefs.idleMinutes} minutes without use. Forgot the password? Delete the key in AI settings and add it again.</p>
+    </form>
+  )
+}
+
+// ---------------- Setup ----------------
+export function AiSetup({ onDone }: { onDone?: () => void }) {
+  const [provider, setProvider] = useState<ProviderId>('gemini')
+  const info = providerInfo(provider)
+  const [key, setKey] = useState('')
+  const [model, setModel] = useState(info.defaultModel)
+  const [models, setModels] = useState<string[]>([])
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [test, setTest] = useState<null | { ok: boolean; text: string }>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { setModel(providerInfo(provider).defaultModel); setModels([]); setTest(null) }, [provider])
+
+  const runTest = async () => {
+    setBusy(true)
+    const r = await testKey(provider, key.trim())
+    setBusy(false)
+    if (r.ok) {
+      setModels(r.models)
+      setTest({ ok: true, text: `The key works.${r.models.length ? ` ${r.models.length} models available.` : ''}` })
+    } else setTest({ ok: false, text: r.reason })
+    return r.ok
+  }
+  const pwError = pw && pw.length < 6 ? 'Use at least 6 characters.' : pw2 && pw !== pw2 ? "The passwords don't match." : ''
+  const canSave = key.trim().length > 10 && pw.length >= 6 && pw === pw2 && !busy
+  const save = async () => {
+    if (!test?.ok && !(await runTest())) return
+    await vault.saveKey(provider, model, key, pw)
+    setKey(''); setPw(''); setPw2('')
+    store.toast('AI key saved and locked with your password')
+    onDone?.()
+  }
+
+  return (
+    <div data-testid="ai-setup" style={{ maxWidth: 640 }}>
+      {!onDone && <>
+        <h1 className="page-title">Add an AI key</h1>
+        <p className="page-sub muted">MyKeep's AI features are optional. Bring your own key from Google, OpenAI or Anthropic and you get an assistant that understands requests in any language: it finds notes, answers questions about them, writes lists, sets reminders, tags and tidies up. Inside a note, ✨ summarises, translates, fixes grammar, pulls out to-dos and reads text from photos.</p>
+      </>}
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (canSave) void save() }}>
+        <label className="field"><span>Service</span>
+          <select className="input" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)} data-testid="ai-provider">
+            {PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <p style={{ margin: '4px 0 12px' }}>
+          <a className="btn tonal" href={info.keyUrl} target="_blank" rel="noopener noreferrer" data-testid="ai-get-key">
+            <Icon name="key" size={18} />{provider === 'gemini' ? 'Get a free key' : 'Get a key'}
+          </a>
+          <span className="muted" style={{ marginLeft: 8, fontSize: 13 }}>{provider === 'gemini' ? 'Sign in to Google AI Studio and tap Create API key. It\'s free.' : 'Paid by use on your own account.'}</span>
+        </p>
+        <label className="field"><span>API key</span>
+          <input className="input" type="password" autoComplete="off" spellCheck={false} placeholder={info.keyHint} value={key} onChange={(e) => { setKey(e.target.value); setTest(null) }} data-testid="ai-key" />
+        </label>
+        <label className="field"><span>Model</span>
+          <input className="input" list="ai-models" value={model} onChange={(e) => setModel(e.target.value)} data-testid="ai-model" />
+          <datalist id="ai-models">{[...new Set([...info.models, ...models])].map((m) => <option key={m} value={m} />)}</datalist>
+        </label>
+        <div className="row ai-setup-test" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button type="button" className="btn" disabled={key.trim().length < 10 || busy} onClick={() => void runTest()} data-testid="ai-test">{busy ? 'Checking…' : 'Test key'}</button>
+          {test && <span className={test.ok ? '' : 'error-text'} role="status" data-testid="ai-test-result">{test.ok ? '✓ ' : ''}{test.text}</span>}
+        </div>
+        <h3 className="section-label">Protect the key</h3>
+        <p className="muted" style={{ marginTop: 0, fontSize: 14 }}>The key is encrypted with this password and kept only in this browser. It's never synced, backed up or exported, and it locks itself after a while without use. On your phone, MyKeep uses your fingerprint or screen lock instead.</p>
+        <label className="field"><span>AI password</span><input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="ai-new-password" /></label>
+        <label className="field"><span>Repeat it</span><input className="input" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} data-testid="ai-new-password2" /></label>
+        {pwError && <p className="error-text">{pwError}</p>}
+        {provider === 'gemini' && (
+          <p className="notice" style={{ fontSize: 13 }}><Icon name="info" size={16} /> With a free Gemini key, Google may use what you send to improve its products. Use a paid (billing-enabled) key if your notes are sensitive. Locked notes are never sent.</p>
+        )}
+        <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+          {onDone && <button type="button" className="btn text" onClick={onDone}>Cancel</button>}
+          <button type="submit" className="btn primary" disabled={!canSave} data-testid="ai-save">Save key</button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+// ---------------- Settings ----------------
+function AiSettingsDialog({ onClose }: { onClose: () => void }) {
+  const ai = vault.useAiState()
+  const [replace, setReplace] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [model, setModel] = useState(ai.sealed?.model ?? '')
+  if (!ai.sealed) return null
+  const info = providerInfo(ai.sealed.provider)
+  if (replace) return <Dialog title="Change AI key" onClose={onClose} wide><AiSetup onDone={onClose} /></Dialog>
+  return (
+    <Dialog title="AI settings" onClose={onClose} testId="ai-settings-dialog" footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
+      <p style={{ marginTop: 0 }}><b>{info.name}</b> key, saved {new Date(ai.sealed.savedAt).toLocaleDateString()}. {ai.unlocked ? 'Unlocked now.' : 'Locked.'}</p>
+      <label className="field"><span>Model</span>
+        <input className="input" list="ai-models-settings" value={model} onChange={(e) => setModel(e.target.value)} onBlur={() => vault.setModel(model)} data-testid="ai-settings-model" />
+        <datalist id="ai-models-settings">{info.models.map((m) => <option key={m} value={m} />)}</datalist>
+      </label>
+      <label className="field"><span>Lock after</span>
+        <select className="input" value={ai.prefs.idleMinutes} onChange={(e) => vault.updatePrefs({ idleMinutes: Number(e.target.value) })} data-testid="ai-idle">
+          {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`} without use</option>)}
+        </select>
+      </label>
+      {ai.prefs.savedPrompts.length > 0 && <>
+        <h3 className="section-label">Saved prompts</h3>
+        <div className="chips" style={{ flexWrap: 'wrap' }}>
+          {ai.prefs.savedPrompts.map((p) => <button key={p} type="button" className="chip" title="Remove" onClick={() => vault.removePrompt(p)}>{p}<Icon name="close" size={16} /></button>)}
+        </div>
+      </>}
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+        <button type="button" className="btn" onClick={() => setReplace(true)} data-testid="ai-change-key">Change key</button>
+        {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
+        <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
+      </div>
+      <p className="muted" style={{ fontSize: 13 }}>Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.</p>
+      {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
+        onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
+    </Dialog>
+  )
+}
+
+// ---------------- Chat ----------------
+function AiChat() {
+  const c = useChat()
+  const ai = vault.useAiState()
+  const [text, setText] = useState(() => { const p = pendingPrompt; pendingPrompt = ''; return p })
+  const [context, setContext] = useState(() => { const x = pendingContext; pendingContext = null; return x })
+  const [images, setImages] = useState<{ img: AiImage; url: string }[]>([])
+  const [webcam, setWebcam] = useState(false)
+  const useWebcam = useWebcamForPhotos()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const end = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
+
+  const addImages = async (files: Iterable<Blob>) => {
+    const out: { img: AiImage; url: string }[] = []
+    for (const f of files) if (f.type.startsWith('image/')) out.push({ img: await blobToAiImage(f), url: URL.createObjectURL(f) })
+    setImages((x) => [...x, ...out].slice(0, 4))
+  }
+  const submit = (t = text) => {
+    const q = t.trim()
+    if (!q && !images.length) return
+    void send(q || 'Read this image and save what matters as a note.', images.map((i) => i.img), context)
+    setText('')
+    images.forEach((i) => URL.revokeObjectURL(i.url))
+    setImages([])
+  }
+
+  return (
+    <div className="ai-chat" data-testid="ai-chat">
+      {context && <div className="chips"><span className="chip selected">About: {context.title}<button type="button" className="icon-btn sm" aria-label="Stop using this note" onClick={() => setContext(null)}><Icon name="close" size={16} /></button></span></div>}
+      {!c.entries.length && (
+        <div className="panel" style={{ marginTop: 8 }}>
+          <p style={{ marginTop: 0 }}>Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.</p>
+          <div className="chips" style={{ flexWrap: 'wrap' }}>
+            {STARTER_PROMPTS.map((p) => <button key={p} type="button" className="chip" onClick={() => submit(p)}>{p}</button>)}
+          </div>
+        </div>
+      )}
+      <div className="ai-messages" aria-live="polite">
+        {c.entries.map((e) => <ChatBubble key={e.id} entry={e} />)}
+        {c.busy && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
+        <div ref={end} />
+      </div>
+      {ai.prefs.savedPrompts.length > 0 && (
+        <div className="chips" aria-label="Saved prompts">
+          {ai.prefs.savedPrompts.map((p) => <button key={p} type="button" className="chip" onClick={() => submit(p)} data-testid="ai-saved-prompt">{p}</button>)}
+        </div>
+      )}
+      {images.length > 0 && <div className="ai-thumbs">{images.map((i, n) => (
+        <span key={i.url} className="ai-thumb"><img src={i.url} alt={`Image ${n + 1}`} /><button type="button" className="icon-btn sm" aria-label="Remove image" onClick={() => setImages((x) => x.filter((y) => y !== i))}><Icon name="close" size={16} /></button></span>
+      ))}</div>}
+      <form className="ai-input" onSubmit={(e) => { e.preventDefault(); submit() }}>
+        <button type="button" className="icon-btn" aria-label="Add a photo" title="Add a photo (receipt, handwriting…)" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
+        <button type="button" className="icon-btn" aria-label="Take a photo" title="Take a photo" data-testid="ai-camera" onClick={() => { if (useWebcam) setWebcam(true); else cameraInput.current?.click() }}><Icon name="camera" /></button>
+        <textarea ref={input} className="input" rows={1} value={text} placeholder="Ask or tell MyKeep anything…" aria-label="Message to the AI" data-testid="ai-input"
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); void addImages(files) } }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
+        <button type="button" className="icon-btn" aria-label="Save this prompt" title="Save this prompt for later" disabled={!text.trim()} onClick={() => { vault.savePrompt(text); store.toast('Prompt saved') }}><Icon name="bookmark_add" /></button>
+        <button type="submit" className="btn primary" disabled={!!c.busy || (!text.trim() && !images.length)} data-testid="ai-send">Send</button>
+      </form>
+      {c.entries.length > 0 && <div style={{ textAlign: 'right' }}><button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button></div>}
+      <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
+      <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
+      {webcam && <WebcamDialog onClose={() => setWebcam(false)} onSave={async (b) => { await addImages([b]); setWebcam(false) }} />}
+    </div>
+  )
+}
+
+function ChatBubble({ entry }: { entry: ChatEntry }) {
+  if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
+  if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}</div>
+  const fx = entry.effects
+  const changed = fx.before.length + fx.created.length > 0
+  return (
+    <div className="ai-bubble ai" data-testid="ai-reply">
+      <Markdown text={entry.text} />
+      {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
+      {fx.sources.length > 0 && <div className="ai-sources">{fx.sources.slice(0, 12).map((id) => <SourceCard key={id} id={id} />)}</div>}
+      {changed && (
+        <div style={{ marginTop: 6 }}>
+          {entry.undone ? <span className="muted">Undone</span> : (
+            <button type="button" className="btn text" data-testid="ai-undo" onClick={async () => {
+              await undoEffects(fx, storePort)
+              setChat({ entries: chat.entries.map((x) => (x.id === entry.id ? { ...x, undone: true } as ChatEntry : x)) })
+              store.toast('AI changes undone')
+            }}><Icon name="undo" size={18} />Undo</button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SourceCard({ id }: { id: string }) {
+  const n = store.useStore((s) => s.stored.find((x) => x.id === id))
+  if (!n || isPrivate(n)) return null
+  const items = sortedChecklist(n)
+  const preview = n.noteType === 'CHECKLIST' ? items.slice(0, 3).map((c) => `${c.isChecked ? '☑' : '☐'} ${c.text}`).join('  ') : n.body.replace(/\s+/g, ' ').slice(0, 90)
+  return (
+    <button type="button" className="ai-source" onClick={() => openNote(id)} data-testid="ai-source">
+      <b>{n.title.trim() || 'Untitled'}</b>
+      <span className="muted">{n.isTrashed ? 'In trash · ' : n.isArchived ? 'Archived · ' : ''}{preview}</span>
+    </button>
+  )
+}

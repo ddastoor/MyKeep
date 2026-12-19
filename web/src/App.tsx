@@ -11,6 +11,8 @@ import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
 import { GeminiScreen } from './ui/GeminiScreen'
+import { AiScreen } from './ui/AiScreen'
+import { useAiState } from './ai/keyVault'
 import { SharedListsScreen } from './ui/SharedLists'
 import { OrganiseScreen } from './ui/power'
 import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
@@ -42,6 +44,7 @@ const NAV = [
   { id: 'shared', label: 'Shared lists', icon: 'group' },
   { id: 'organise', label: 'Organise', icon: 'kanban' },
   { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
+  { id: 'ai', label: 'AI assistant', icon: 'sparkle' },
   { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'ask', label: 'Ask MyKeep', icon: 'ask' },
   { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
@@ -82,6 +85,7 @@ export function App() {
   const tags = store.useStore((s) => s.tags)
   const menu = useMenu()
   const view = route.path[0] ?? 'notes'
+  const aiConfigured = useAiState().sealed != null
 
   useEffect(() => { setDrawer(false) }, [view, route.path[1]])
   useEffect(() => {
@@ -195,7 +199,9 @@ export function App() {
   const notesMode = view === 'reminders' ? 'reminders' : view === 'archive' ? 'archive' : view === 'trash' ? 'trash' : view === 'tag' ? 'tag' : 'notes'
   const isNotesView = ['notes', 'reminders', 'archive', 'trash', 'tag'].includes(view)
 
-  const navItem = (n: (typeof NAV)[number], kind: 'rail' | 'drawer') => {
+  const navItem = (item: (typeof NAV)[number], kind: 'rail' | 'drawer') => {
+    // AI is optional: without a key the only trace of it is this "Add an AI key" entry.
+    const n = item.id === 'ai' && !aiConfigured ? { ...item, label: 'Add an AI key', icon: 'key' } : item
     const active = view === n.id || (n.id === 'tags' && view === 'tag')
     return kind === 'rail' ? (
       <a key={n.id} href={`#/${n.id}`} className={`rail-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined}>
@@ -279,6 +285,7 @@ export function App() {
           {view === 'timeline' && <TimelineScreen dark={dark} />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
           {view === 'gemini' && <GeminiScreen />}
+          {view === 'ai' && <AiScreen />}
           {view === 'shared' && <SharedListsScreen />}
           {view === 'organise' && <OrganiseScreen dark={dark} />}
           {view === 'expiry' && <ExpiryScreen />}

@@ -277,6 +277,11 @@ function contentChanged(a: Note, b: Note) {
   return a.title !== b.title || a.body !== b.body || cl(a) !== cl(b)
 }
 
+/** Saves the note as it is now in its history, e.g. "Before AI", so the change after it can be rolled back. */
+export async function snapshotVersion(note: Note, label: string) {
+  await recordVersion(note, label)
+}
+
 async function recordVersion(note: Note, label: string) {
   const existing = await db.versionsFor(note.id)
   const savedAt = Math.max(Date.now(), (existing[0]?.savedAt ?? 0) + 1)

@@ -1,0 +1,284 @@
+// Bring-your-own-key AI: one small client for each provider the user can pick (Gemini, OpenAI,
+// Claude), all spoken to straight from the browser with the user's own key. The Android app has
+// the same adapters in com.example.ai.AiProviders; keep the two in step.
+//
+// Conversations are kept in a provider-neutral shape (AiMessage). Each adapter turns that into its
+// provider's request and reads the reply back into text plus tool calls. A model turn also keeps
+// its raw reply, because Gemini (thought signatures) and Claude (thinking blocks) need it sent back
+// unchanged on the next request.
+
+export type ProviderId = 'gemini' | 'openai' | 'anthropic'
+
+export interface ProviderInfo {
+  id: ProviderId
+  name: string
+  defaultModel: string
+  models: string[]
+  /** Where to create a key. */
+  keyUrl: string
+  keyHint: string
+}
+
+export const PROVIDERS: ProviderInfo[] = [
+  {
+    id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-flash-latest',
+    models: ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-pro-latest', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+    keyUrl: 'https://aistudio.google.com/apikey', keyHint: 'Starts with AIza',
+  },
+  {
+    id: 'openai', name: 'OpenAI', defaultModel: 'gpt-5.4-mini',
+    models: ['gpt-5.4-mini', 'gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    keyUrl: 'https://platform.openai.com/api-keys', keyHint: 'Starts with sk-',
+  },
+  {
+    id: 'anthropic', name: 'Anthropic Claude', defaultModel: 'claude-opus-5-5',
+    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    keyUrl: 'https://console.anthropic.com/settings/keys', keyHint: 'Starts with sk-ant-',
+  },
+]
+
+export function providerInfo(id: ProviderId): ProviderInfo {
+  return PROVIDERS.find((p) => p.id === id) ?? PROVIDERS[0]
+}
+
+export interface ToolCall { id: string; name: string; args: Record<string, unknown> }
+export interface ToolResult { id: string; name: string; result: unknown }
+export interface AiImage { mimeType: string; base64: string }
+
+export type AiMessage =
+  | { role: 'user'; text: string; images?: AiImage[] }
+  | { role: 'model'; text: string; toolCalls: ToolCall[]; raw?: unknown; provider?: ProviderId }
+  | { role: 'tool'; results: ToolResult[] }
+
+/** JSON Schema subset used for tool parameters: object, string, integer, boolean, array of strings. */
+export interface JsonSchema {
+  type: 'object' | 'string' | 'integer' | 'number' | 'boolean' | 'array'
+  description?: string
+  properties?: Record<string, JsonSchema>
+  required?: string[]
+  items?: JsonSchema
+  enum?: string[]
+}
+export interface ToolSpec { name: string; description: string; parameters: JsonSchema }
+
+export interface AiConfig { provider: ProviderId; model: string; apiKey: string }
+
+export interface ModelReply { text: string; toolCalls: ToolCall[]; raw: unknown }
+
+export class AiError extends Error {
+  constructor(message: string, readonly status = 0, readonly retryAfterMs = 0) { super(message) }
+}
+
+/** fetch, swappable in tests. */
+export let httpFetch: typeof fetch = (...a) => fetch(...a)
+export function setFetchForTests(f: typeof fetch) { httpFetch = f }
+
+const MAX_TOKENS = 16000
+
+// ---------------- Gemini ----------------
+function geminiSchema(s: JsonSchema): Record<string, unknown> {
+  const out: Record<string, unknown> = { type: s.type.toUpperCase() }
+  if (s.description) out.description = s.description
+  if (s.enum) out.enum = s.enum
+  if (s.items) out.items = geminiSchema(s.items)
+  if (s.properties) out.properties = Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, geminiSchema(v)]))
+  if (s.required?.length) out.required = s.required
+  return out
+}
+
+export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+  const contents: unknown[] = []
+  for (const m of messages) {
+    if (m.role === 'user') {
+      contents.push({ role: 'user', parts: [...(m.images ?? []).map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.base64 } })), { text: m.text }] })
+    } else if (m.role === 'model') {
+      const raw = m.provider === 'gemini' ? m.raw as { parts?: unknown[] } | undefined : undefined
+      if (raw?.parts?.length) contents.push({ role: 'model', parts: raw.parts })
+      else contents.push({ role: 'model', parts: [...(m.text ? [{ text: m.text }] : []), ...m.toolCalls.map((c) => ({ functionCall: { name: c.name, args: c.args } }))] })
+    } else {
+      contents.push({ role: 'user', parts: m.results.map((r) => ({ functionResponse: { name: r.name, response: { result: r.result } } })) })
+    }
+  }
+  const body: Record<string, unknown> = { systemInstruction: { parts: [{ text: system }] }, contents }
+  if (tools.length) body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }]
+  if (json) body.generationConfig = { responseMimeType: 'application/json' }
+  return body
+}
+
+export function geminiReply(data: any): ModelReply {
+  const cand = data?.candidates?.[0]
+  if (!cand) {
+    const block = data?.promptFeedback?.blockReason
+    throw new AiError(block ? `Gemini declined this request (${String(block).toLowerCase()}).` : 'Gemini sent back an empty answer.')
+  }
+  const parts: any[] = cand.content?.parts ?? []
+  const text = parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('')
+  const toolCalls = parts.filter((p) => p.functionCall).map((p, i) => ({
+    id: p.functionCall.id ?? `call_${i}`, name: String(p.functionCall.name), args: (p.functionCall.args ?? {}) as Record<string, unknown>,
+  }))
+  if (!text && !toolCalls.length && cand.finishReason && cand.finishReason !== 'STOP') {
+    throw new AiError(`Gemini stopped without an answer (${String(cand.finishReason).toLowerCase()}).`)
+  }
+  return { text, toolCalls, raw: { parts } }
+}
+
+// ---------------- OpenAI ----------------
+export function openaiRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+  const out: unknown[] = [{ role: 'system', content: system }]
+  for (const m of messages) {
+    if (m.role === 'user') {
+      out.push(m.images?.length
+        ? { role: 'user', content: [...m.images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mimeType};base64,${i.base64}` } })), { type: 'text', text: m.text }] }
+        : { role: 'user', content: m.text })
+    } else if (m.role === 'model') {
+      out.push({
+        role: 'assistant', content: m.text || null,
+        ...(m.toolCalls.length ? { tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })) } : {}),
+      })
+    } else {
+      for (const r of m.results) out.push({ role: 'tool', tool_call_id: r.id, content: JSON.stringify(r.result) })
+    }
+  }
+  const body: Record<string, unknown> = { model, messages: out }
+  if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
+  if (json) body.response_format = { type: 'json_object' }
+  return body
+}
+
+export function openaiReply(data: any): ModelReply {
+  const msg = data?.choices?.[0]?.message
+  if (!msg) throw new AiError('OpenAI sent back an empty answer.')
+  if (msg.refusal) throw new AiError(String(msg.refusal))
+  const toolCalls = (msg.tool_calls ?? []).map((c: any) => {
+    let args: Record<string, unknown> = {}
+    try { args = JSON.parse(c.function?.arguments || '{}') } catch { /* leave empty */ }
+    return { id: String(c.id), name: String(c.function?.name), args }
+  })
+  return { text: typeof msg.content === 'string' ? msg.content : '', toolCalls, raw: msg }
+}
+
+// ---------------- Anthropic ----------------
+export function anthropicRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+  const out: { role: string; content: unknown }[] = []
+  const push = (role: string, blocks: unknown[]) => {
+    const last = out[out.length - 1]
+    if (last && last.role === role && Array.isArray(last.content)) (last.content as unknown[]).push(...blocks)
+    else out.push({ role, content: blocks })
+  }
+  for (const m of messages) {
+    if (m.role === 'user') {
+      push('user', [...(m.images ?? []).map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mimeType, data: i.base64 } })), { type: 'text', text: m.text }])
+    } else if (m.role === 'model') {
+      const raw = m.provider === 'anthropic' ? m.raw as unknown[] | undefined : undefined
+      if (Array.isArray(raw) && raw.length) push('assistant', raw)
+      else push('assistant', [...(m.text ? [{ type: 'text', text: m.text }] : []), ...m.toolCalls.map((c) => ({ type: 'tool_use', id: c.id, name: c.name, input: c.args }))])
+    } else {
+      push('user', m.results.map((r) => ({ type: 'tool_result', tool_use_id: r.id, content: JSON.stringify(r.result) })))
+    }
+  }
+  const body: Record<string, unknown> = {
+    model, max_tokens: MAX_TOKENS,
+    system: json ? `${system}\n\nAnswer with one JSON object only, no other text.` : system,
+    messages: out,
+  }
+  // Notes work needs little reasoning; low effort keeps answers quick and cheap.
+  if (/^claude-(opus|sonnet|haiku|fable)-5/.test(model)) body.output_config = { effort: 'low' }
+  if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }))
+  return body
+}
+
+export function anthropicReply(data: any): ModelReply {
+  const content: any[] = data?.content ?? []
+  if (data?.stop_reason === 'refusal') throw new AiError('Claude declined this request.')
+  const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('')
+  const toolCalls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: String(b.id), name: String(b.name), args: (b.input ?? {}) as Record<string, unknown> }))
+  if (!text && !toolCalls.length && data?.stop_reason === 'max_tokens') throw new AiError('The answer was too long and got cut off. Try a smaller request.')
+  return { text, toolCalls, raw: content }
+}
+
+// ---------------- Calls ----------------
+function endpoint(cfg: AiConfig, model: string): { url: string; headers: Record<string, string> } {
+  switch (cfg.provider) {
+    case 'gemini':
+      return { url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, headers: { 'x-goog-api-key': cfg.apiKey } }
+    case 'openai':
+      return { url: 'https://api.openai.com/v1/chat/completions', headers: { Authorization: `Bearer ${cfg.apiKey}` } }
+    case 'anthropic':
+      return {
+        url: 'https://api.anthropic.com/v1/messages',
+        headers: { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      }
+  }
+}
+
+/** Turns an error response into a sentence a person can act on. */
+export function explainError(provider: ProviderId, status: number, body: string): string {
+  let detail = ''
+  try {
+    const j = JSON.parse(body)
+    detail = String(j?.error?.message ?? j?.message ?? '')
+  } catch { detail = body.slice(0, 200) }
+  const name = providerInfo(provider).name
+  if (status === 400 && /api key not valid|invalid api key|API_KEY_INVALID/i.test(detail)) return `${name} says this key isn't valid. Check it and save it again.`
+  if (status === 401 || status === 403) return `${name} refused the key (${status}). Check that it's right and still active.`
+  if (status === 404) return `${name} doesn't know the model you picked. Choose another model in AI settings.`
+  if (status === 429) return `${name} says you've hit your rate limit or quota. Wait a minute and try again${provider === 'gemini' ? ', or use a paid key for more' : ''}.`
+  if (status >= 500) return `${name} is having trouble right now (${status}). Try again shortly.`
+  return `${name} error ${status}${detail ? `: ${detail}` : ''}`
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal): Promise<any> {
+  const { url, headers } = endpoint(cfg, model)
+  // Retries on rate limits and server hiccups, waiting as long as the provider asks.
+  for (let attempt = 0; ; attempt++) {
+    let res: Response
+    try {
+      res = await httpFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal })
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e
+      throw new AiError("Couldn't reach the AI service. Check your connection.")
+    }
+    if (res.ok) return res.json()
+    const text = await res.text()
+    const retryable = res.status === 429 || res.status === 503 || res.status === 529 || res.status === 500
+    if (retryable && attempt < 2) {
+      const after = Number(res.headers.get('retry-after'))
+      await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : 1500 * (attempt + 1))
+      continue
+    }
+    throw new AiError(explainError(cfg.provider, res.status, text), res.status)
+  }
+}
+
+/** One model turn: sends the conversation and returns the reply's text and tool calls. */
+export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
+  const model = cfg.model || providerInfo(cfg.provider).defaultModel
+  const json = !!opts.json
+  switch (cfg.provider) {
+    case 'gemini': return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json), opts.signal))
+    case 'openai': return openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json), opts.signal))
+    case 'anthropic': return anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json), opts.signal))
+  }
+}
+
+/** Checks a key without spending any quota: lists the provider's models. */
+export async function testKey(provider: ProviderId, apiKey: string): Promise<{ ok: true; models: string[] } | { ok: false; reason: string }> {
+  const { url, headers } = provider === 'gemini'
+    ? { url: 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', headers: { 'x-goog-api-key': apiKey } }
+    : provider === 'openai'
+      ? { url: 'https://api.openai.com/v1/models', headers: { Authorization: `Bearer ${apiKey}` } }
+      : { url: 'https://api.anthropic.com/v1/models?limit=100', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } }
+  let res: Response
+  try { res = await httpFetch(url, { headers }) } catch { return { ok: false, reason: "Couldn't reach the AI service. Check your connection." } }
+  const text = await res.text()
+  if (!res.ok) return { ok: false, reason: explainError(provider, res.status, text) }
+  try {
+    const j = JSON.parse(text)
+    const list: string[] = provider === 'gemini'
+      ? (j.models ?? []).filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent')).map((m: any) => String(m.name).replace(/^models\//, ''))
+      : (j.data ?? []).map((m: any) => String(m.id))
+    return { ok: true, models: list }
+  } catch { return { ok: true, models: [] } }
+}

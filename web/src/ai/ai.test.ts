@@ -1,0 +1,232 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { newChecklistItem, newNote, uuid, type Note, type Tag } from '../model'
+import { anthropicRequest, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, setFetchForTests, testKey, type AiMessage } from './providers'
+import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
+import { runTurn, systemPrompt } from './agent'
+import { buildPresetPrompt, noteForPrompt, parsePresetResult, presetById } from './presets'
+import * as vault from './keyVault'
+
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[] } {
+  const p = {
+    notesList: notes, tagList: tags, snapshots: [] as string[],
+    notes: () => p.notesList,
+    tags: () => p.tagList,
+    tagPath: (id: string) => {
+      const parts: string[] = []
+      let t = p.tagList.find((x) => x.id === id)
+      while (t) { parts.unshift(t.name); t = t.parentId ? p.tagList.find((x) => x.id === t!.parentId) : undefined }
+      return parts.join(' › ')
+    },
+    create: async (partial: Partial<Note>) => { const n = newNote(partial); p.notesList = [...p.notesList, n]; return n },
+    save: async (note: Note) => { p.notesList = p.notesList.map((n) => (n.id === note.id ? structuredClone(note) : n)) },
+    ensureTag: async (path: string) => {
+      let parent = null as Tag | null
+      for (const name of path.split('/').map((s) => s.trim()).filter(Boolean)) {
+        let t = p.tagList.find((x) => x.name.toLowerCase() === name.toLowerCase() && x.parentId === (parent?.id ?? null))
+        if (!t) { t = { id: uuid(), name, parentId: parent?.id ?? null, colorHex: 0, createdAt: 0 }; p.tagList = [...p.tagList, t] }
+        parent = t
+      }
+      return parent
+    },
+    snapshot: async (note: Note, label: string) => { p.snapshots.push(`${note.id}:${label}`) },
+  }
+  return p
+}
+
+const call = (name: string, args: Record<string, unknown>) => ({ id: 'c1', name, args })
+
+describe('AI tools', () => {
+  it('search finds notes by words, title first, and never shows locked notes', () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Trip to Goa', body: 'Beach, sunscreen, flights on Friday' }),
+      newNote({ id: 'b', title: 'Groceries', body: 'Milk and bread for the trip' }),
+      newNote({ id: 'c', title: 'Secret trip plans', body: 'trip', isLocked: true }),
+      newNote({ id: 'd', title: 'Old trip', body: 'trip', isArchived: true }),
+    ])
+    const r = searchNotes(port, { query: 'trip' })
+    expect(r.notes.map((n) => n.id)).toEqual(['a', 'b'])
+    expect(r.locked_notes_not_searched).toBe(1)
+    expect(JSON.stringify(r)).not.toContain('Secret')
+    expect(searchNotes(port, { query: 'trip', where: 'archive' }).notes.map((n) => n.id)).toEqual(['d'])
+    expect(searchNotes(port, {}).count).toBe(2)
+  })
+
+  it('search filters by tag including sub-tags', () => {
+    const work: Tag = { id: 't1', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }
+    const proj: Tag = { id: 't2', name: 'Projects', parentId: 't1', colorHex: 0, createdAt: 0 }
+    const port = fakePort([newNote({ id: 'a', title: 'Q4 plan', tagIds: ['t2'] }), newNote({ id: 'b', title: 'Recipe' })], [work, proj])
+    expect(searchNotes(port, { tag: 'work' }).notes.map((n) => n.id)).toEqual(['a'])
+  })
+
+  it('creates a checklist with tags and a reminder, and undo trashes it', async () => {
+    const port = fakePort([])
+    const fx = emptyEffects()
+    const r = await runTool(call('create_note', { title: 'Packing', items: ['Towel', 'Hat'], tags: ['Travel/Beach'], reminder: '2027-01-02T08:30' }), port, fx) as { created: { id: string } }
+    const n = port.notesList[0]
+    expect(n.noteType).toBe('CHECKLIST')
+    expect(n.checklist.map((c) => c.text)).toEqual(['Towel', 'Hat'])
+    expect(port.tagPath(n.tagIds[0])).toBe('Travel › Beach')
+    expect(new Date(n.reminderTimeMillis!).getHours()).toBe(8)
+    expect(r.created.id).toBe(n.id)
+    expect(fx.actions[0]).toContain('Packing')
+    await undoEffects(fx, port)
+    expect(port.notesList[0].isTrashed).toBe(true)
+  })
+
+  it('updates a note, ticks items, and undo restores it', async () => {
+    const n = newNote({ id: 'x', title: 'Shop', noteType: 'CHECKLIST', checklist: [newChecklistItem('Milk', { sortOrder: 0 }), newChecklistItem('Eggs', { sortOrder: 1 })] })
+    const port = fakePort([n])
+    const fx = emptyEffects()
+    await runTool(call('update_note', { id: 'x', add_items: ['Bread'], check_items: ['milk'] }), port, fx)
+    const after = port.notesList[0]
+    expect(after.checklist.map((c) => [c.text, c.isChecked])).toEqual([['Milk', true], ['Eggs', false], ['Bread', false]])
+    expect(port.snapshots).toEqual(['x:Before AI'])
+    await undoEffects(fx, port)
+    expect(port.notesList[0].checklist.map((c) => c.text)).toEqual(['Milk', 'Eggs'])
+  })
+
+  it('refuses to read or change locked notes', async () => {
+    const port = fakePort([newNote({ id: 'p', title: 'Bank', body: 'PIN 1234', isLocked: true })])
+    const fx = emptyEffects()
+    const r = await runTool(call('get_note', { id: 'p' }), port, fx) as { error: string }
+    expect(r.error).toMatch(/locked/)
+    expect(JSON.stringify(r)).not.toContain('1234')
+    await runTool(call('organize_notes', { ids: ['p'], action: 'trash' }), port, fx)
+    expect(port.notesList[0].isTrashed).toBe(false)
+  })
+
+  it('tags, reminds and organises several notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' })])
+    const fx = emptyEffects()
+    await runTool(call('tag_notes', { ids: ['a', 'b'], add: ['Cooking'] }), port, fx)
+    await runTool(call('set_reminder', { ids: ['a'], at: '2027-03-04' }), port, fx)
+    await runTool(call('organize_notes', { ids: ['b'], action: 'archive' }), port, fx)
+    expect(port.notesList.every((n) => n.tagIds.length === 1)).toBe(true)
+    expect(new Date(port.notesList[0].reminderTimeMillis!).getHours()).toBe(9)
+    expect(port.notesList[1].isArchived).toBe(true)
+    await undoEffects(fx, port)
+    expect(port.notesList.map((n) => [n.tagIds.length, n.reminderTimeMillis, n.isArchived])).toEqual([[0, null, false], [0, null, false]])
+  })
+
+  it('parses local times', () => {
+    const t = parseLocalTime('2027-05-06T14:05')!
+    expect([new Date(t).getDate(), new Date(t).getHours(), new Date(t).getMinutes()]).toEqual([6, 14, 5])
+    expect(parseLocalTime('nonsense')).toBeNull()
+  })
+
+  it('every tool has a description and an object schema', () => {
+    for (const t of TOOLS) { expect(t.description.length).toBeGreaterThan(10); expect(t.parameters.type).toBe('object') }
+  })
+})
+
+describe('AI providers', () => {
+  const convo: AiMessage[] = [
+    { role: 'user', text: 'Find Goa', images: [{ mimeType: 'image/png', base64: 'AAA' }] },
+    { role: 'model', text: '', toolCalls: [{ id: 'call_1', name: 'search_notes', args: { query: 'Goa' } }] },
+    { role: 'tool', results: [{ id: 'call_1', name: 'search_notes', result: { count: 0 } }] },
+  ]
+  it('builds Gemini requests with function declarations and responses', () => {
+    const body = geminiRequest('sys', convo, TOOLS, false) as any
+    expect(body.systemInstruction.parts[0].text).toBe('sys')
+    expect(body.contents[0].parts[0].inlineData.mimeType).toBe('image/png')
+    expect(body.contents[1].parts[0].functionCall.name).toBe('search_notes')
+    expect(body.contents[2].parts[0].functionResponse.response.result.count).toBe(0)
+    expect(body.tools[0].functionDeclarations[0].parameters.type).toBe('OBJECT')
+  })
+  it('echoes Gemini parts back unchanged (thought signatures)', () => {
+    const r = geminiReply({ candidates: [{ content: { parts: [{ functionCall: { name: 'get_note', args: { id: 'a' } }, thoughtSignature: 'sig' }] } }] })
+    expect(r.toolCalls[0].name).toBe('get_note')
+    const body = geminiRequest('s', [{ role: 'model', text: '', toolCalls: r.toolCalls, raw: r.raw, provider: 'gemini' }], [], false) as any
+    expect(body.contents[0].parts[0].thoughtSignature).toBe('sig')
+  })
+  it('builds OpenAI and Claude requests', () => {
+    const o = openaiRequest('m', 'sys', convo, TOOLS, false) as any
+    expect(o.messages[0]).toEqual({ role: 'system', content: 'sys' })
+    expect(o.messages[2].tool_calls[0].function.arguments).toBe('{"query":"Goa"}')
+    expect(o.messages[3]).toMatchObject({ role: 'tool', tool_call_id: 'call_1' })
+    expect(openaiReply({ choices: [{ message: { content: null, tool_calls: [{ id: 'x', function: { name: 'list_tags', arguments: '{}' } }] } }] }).toolCalls[0].name).toBe('list_tags')
+    const a = anthropicRequest('claude-opus-5-5', 'sys', convo, TOOLS, false) as any
+    expect(a.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(a.messages[2].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'call_1' })
+    expect(a.output_config).toEqual({ effort: 'low' })
+    expect(a.tools[0].input_schema.type).toBe('object')
+  })
+  it('explains errors in plain words', () => {
+    expect(explainError('gemini', 429, '{}')).toMatch(/rate limit/)
+    expect(explainError('openai', 401, '{}')).toMatch(/refused the key/)
+  })
+})
+
+describe('AI assistant loop', () => {
+  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  it('runs tool calls until the model answers, and records effects', async () => {
+    const port = fakePort([newNote({ id: 'n1', title: 'Wifi', body: 'Password is hunter2' })])
+    const bodies: any[] = []
+    const replies = [
+      { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'wifi' } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: 'show_notes', args: { ids: ['n1'] } } }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'It is hunter2.' }] } }] },
+    ]
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify(replies.shift()), { status: 200 })
+    }) as typeof fetch)
+    const r = await runTurn({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, [], 'wifi password?', port)
+    expect(r.reply).toBe('It is hunter2.')
+    expect(r.effects.sources).toEqual(['n1'])
+    expect(bodies).toHaveLength(3)
+    expect(JSON.stringify(bodies[1])).toContain('hunter2')
+    expect(r.messages[0]).toMatchObject({ role: 'user', text: 'wifi password?' })
+  })
+  it('retries on rate limits and then reports them', async () => {
+    let calls = 0
+    setFetchForTests((async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0.01' } }) }) as unknown as typeof fetch)
+    await expect(runTurn({ provider: 'openai', model: 'm', apiKey: 'k' }, [], 'hi', fakePort([]))).rejects.toThrow(/rate limit/)
+    expect(calls).toBe(3)
+  })
+  it('tests a key by listing models', async () => {
+    setFetchForTests((async () => new Response(JSON.stringify({ models: [{ name: 'models/gemini-x', supportedGenerationMethods: ['generateContent'] }] }), { status: 200 })) as unknown as typeof fetch)
+    expect(await testKey('gemini', 'k')).toEqual({ ok: true, models: ['gemini-x'] })
+  })
+  it('puts the date and the note context in the system prompt', () => {
+    const s = systemPrompt(new Date(2027, 0, 5, 10, 0).getTime(), { noteId: 'z', title: 'Trip' })
+    expect(s).toContain('2027-01-05 10:00')
+    expect(s).toContain('"Trip"')
+  })
+})
+
+describe('AI note presets', () => {
+  it('reads JSON answers, fenced or not, and falls back to plain text', () => {
+    expect(parsePresetResult('```json\n{"text":"Hi","items":null,"tags":["A"]}\n```')).toMatchObject({ text: 'Hi', items: null, tags: ['A'] })
+    expect(parsePresetResult('{"reminders":[{"what":"Dentist","at":"2027-01-02T09:00"}]}')!.reminders).toEqual([{ what: 'Dentist', at: '2027-01-02T09:00' }])
+    expect(parsePresetResult('Just text')!.text).toBe('Just text')
+  })
+  it('sends the note, or only the selection, with the task', () => {
+    const n = newNote({ title: 'T', body: 'Body text', noteType: 'TEXT' })
+    expect(noteForPrompt(n, ['Work'])).toContain('Body text')
+    expect(noteForPrompt(n, [], 'just this')).not.toContain('Body text')
+    expect(buildPresetPrompt(presetById('translate'), 'Hindi', [])).toContain('into Hindi')
+  })
+})
+
+describe('AI key vault', () => {
+  it('encrypts the key with the password and only that password opens it', async () => {
+    const sealed = await vault.seal('AIzaSECRET', 'correct horse', 'gemini', 'm', 1000)
+    expect(JSON.stringify(sealed)).not.toContain('SECRET')
+    expect(await vault.unseal(sealed, 'correct horse')).toBe('AIzaSECRET')
+    expect(await vault.unseal(sealed, 'wrong')).toBeNull()
+  })
+  it('saves, locks, unlocks and deletes', async () => {
+    await vault.saveKey('gemini', '', 'AIzaKEY123456', 'pw123456')
+    expect(vault.isConfigured()).toBe(true)
+    expect(vault.config()?.apiKey).toBe('AIzaKEY123456')
+    expect(vault.config()?.model).toBe('gemini-flash-latest')
+    vault.lock()
+    expect(vault.config()).toBeNull()
+    expect(await vault.unlock('nope')).toBe(false)
+    expect(await vault.unlock('pw123456')).toBe(true)
+    vault.deleteKey()
+    expect(vault.isConfigured()).toBe(false)
+    expect(localStorage.getItem('mykeep-ai-key-v1')).toBeNull()
+  })
+})

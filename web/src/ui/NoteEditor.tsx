@@ -31,6 +31,8 @@ import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
 import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, useNoteSyncState } from './editingTools'
 import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
 import { downloadCsv, exportToSheets } from '../sync/googleExtras'
+import { AiNoteDialog } from './AiNoteDialog'
+import { useAiState } from '../ai/keyVault'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
 type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover'
@@ -119,6 +121,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     onChange: (text, pos) => { edit({ body: text }, false); setCursor(pos) },
   })
   const [findOpen, setFindOpen] = useState(false)
+  const aiReady = useAiState().sealed != null
+  const [aiOpen, setAiOpen] = useState<null | { selection: { start: number; end: number; text: string } | null }>(null)
   const [tableEdit, setTableEdit] = useState<null | { index: number | null; rows: string[][] }>(null)
   const settings = store.useStore((s) => s.settings)
   const syncState = useNoteSyncState(live)
@@ -582,6 +586,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               onClick={() => void commit({ isPinned: !draft.isPinned, isArchived: false })}><Icon name={draft.isPinned ? 'pin' : 'pin_outline'} /></button>
           )}
           {headings.length > 1 && <button type="button" className="icon-btn hide-narrow" aria-label="Outline" title="Outline (jump to a heading)" data-testid="editor-outline" onClick={() => setPanel('outline')}><Icon name="toc" /></button>}
+          {aiReady && !draft.isTrashed && !isPrivate(draft) && (
+            <button type="button" className="icon-btn" aria-label="AI actions for this note" title="AI: summarise, translate, checklist…" data-testid="editor-ai"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={async () => {
+                const b = bodyRef.current
+                const sel = mode === 'edit' && b && document.activeElement === b && b.selectionEnd > b.selectionStart
+                  ? { start: b.selectionStart, end: b.selectionEnd, text: b.value.slice(b.selectionStart, b.selectionEnd) } : null
+                await save()
+                setAiOpen({ selection: sel })
+              }}><Icon name="sparkle" /></button>
+          )}
           <button type="button" className="icon-btn hide-narrow" aria-label="Find and replace" title="Find and replace (Ctrl+F)" data-testid="editor-find" onClick={() => setFindOpen((f) => !f)}><Icon name="search" /></button>
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
         </div></div>
@@ -818,6 +833,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       }} />}
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {tools && <NoteToolsDialog note={draft} onClose={() => setTools(false)} beforeAction={() => save()} />}
+      {aiOpen && <AiNoteDialog note={draft} selection={aiOpen.selection} onClose={() => setAiOpen(null)}
+        onApply={async ({ patch, label }) => {
+          await save()
+          await store.snapshotVersion(draftRef.current, 'Before AI')
+          await commit(patch, { recordVersion: true, label })
+        }} />}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {

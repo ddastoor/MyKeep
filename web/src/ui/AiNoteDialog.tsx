@@ -1,0 +1,179 @@
+// ✨ in a note: one-tap AI actions (summarise, checklist, grammar, translate, to-dos, dates, title
+// and tags, text from images) or your own prompt, on the whole note or the selected text. The
+// answer is shown first; nothing changes until you pick Replace, Insert below or New note.
+// Same dialog on Android (AiNoteSheet.kt).
+import { useMemo, useRef, useState } from 'react'
+import * as store from '../store'
+import * as db from '../db'
+import * as vault from '../ai/keyVault'
+import { PRESETS, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
+import { localIso, parseLocalTime } from '../ai/tools'
+import { newChecklistItem, sortedChecklist, type Note } from '../model'
+import { Icon } from './Icon'
+import { Markdown } from './Markdown'
+import { Dialog } from './common'
+import { AiUnlock, askAiAbout, blobToAiImage } from './AiScreen'
+
+export interface AiApply {
+  /** Changes to the note, applied and saved as one version. */
+  patch: Partial<Note>
+  label: string
+}
+
+export function AiNoteDialog({ note, selection, onApply, onClose }: {
+  note: Note
+  /** The selected part of the text, when the user selected some before tapping ✨. */
+  selection: { start: number; end: number; text: string } | null
+  onApply: (a: AiApply) => Promise<void>
+  onClose: () => void
+}) {
+  const ai = vault.useAiState()
+  const [preset, setPreset] = useState<PresetId | null>(null)
+  const [input, setInput] = useState('')
+  const [result, setResult] = useState<PresetResult | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [useTitle, setUseTitle] = useState(true)
+  const controller = useRef<AbortController | null>(null)
+  const images = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
+  const tagNames = useMemo(() => [...new Set(store.getState().tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort(), [])
+  const presets = PRESETS.filter((p) => (p.id === 'images' ? images.length > 0 && !selection : true) && !(selection && (p.id === 'title_tags' || p.id === 'dates')))
+  const chosen = preset ? presetById(preset) : null
+
+  const run = async (id: PresetId) => {
+    const p = presetById(id)
+    setPreset(id)
+    setResult(null)
+    setError('')
+    if (p.needsInput && !input.trim()) return
+    const cfg = vault.config()
+    if (!cfg) return
+    setBusy(true)
+    controller.current = new AbortController()
+    try {
+      const imgs = id === 'images' ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
+      const r = await runPreset(cfg, p, input, noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text), tagNames, imgs.filter((x) => x != null))
+      setResult(r)
+      setUseTitle(id === 'title_tags' || id === 'images' || (id === 'translate' && !selection))
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setError((e as Error).message)
+    } finally {
+      setBusy(false)
+      controller.current = null
+    }
+  }
+
+  const label = `AI: ${chosen?.label ?? 'edit'}`
+  const asText = (r: PresetResult) => r.text ?? (r.items ? r.items.map((i) => `- ${i}`).join('\n') : '')
+
+  const apply = async (how: 'replace' | 'insert' | 'new') => {
+    if (!result) return
+    const r = result
+    if (how === 'new') {
+      const n = await store.createNote({
+        title: r.title ?? (note.title ? `${note.title} (${chosen?.label.toLowerCase()})` : ''),
+        body: r.items ? '' : asText(r),
+        noteType: r.items ? 'CHECKLIST' : 'TEXT',
+        checklist: (r.items ?? []).map((t, i) => newChecklistItem(t, { sortOrder: i })),
+        tagIds: note.tagIds,
+      }, label)
+      store.toast('Saved as a new note', { label: 'Open', run: () => { location.hash = `#/notes?note=${encodeURIComponent(n.id)}` } })
+      onClose()
+      return
+    }
+    const patch: Partial<Note> = {}
+    if (r.title && useTitle) patch.title = r.title
+    if (selection) {
+      const text = asText(r)
+      patch.body = how === 'replace'
+        ? note.body.slice(0, selection.start) + text + note.body.slice(selection.end)
+        : note.body.slice(0, selection.end) + '\n\n' + text + note.body.slice(selection.end)
+    } else if (r.items) {
+      const keep = how === 'insert' ? sortedChecklist(note) : []
+      patch.noteType = 'CHECKLIST'
+      patch.checklist = [...keep, ...r.items.map((t, i) => newChecklistItem(t, { sortOrder: keep.length + i }))]
+      // A text note turned into a list keeps its text above the list on Insert, and drops it on Replace.
+      if (how === 'replace' && note.noteType !== 'CHECKLIST') patch.body = ''
+    } else if (r.text) {
+      patch.body = how === 'replace' ? r.text : `${note.body.replace(/\s+$/, '')}${note.body.trim() ? '\n\n' : ''}${r.text}`
+    }
+    if (r.tags) {
+      const ids = [...note.tagIds]
+      for (const t of r.tags) { const tag = await store.ensureTagPath(t); if (tag && !ids.includes(tag.id)) ids.push(tag.id) }
+      patch.tagIds = ids
+    }
+    await onApply({ patch, label })
+    store.toast('Done. Undo it from History if you change your mind.')
+    onClose()
+  }
+
+  const setReminder = async (at: string) => {
+    const ms = parseLocalTime(at)
+    if (ms == null) return
+    await onApply({ patch: { reminderTimeMillis: ms }, label: 'Reminder set by AI' })
+    store.toast(`Reminder set for ${new Date(ms).toLocaleString()}`)
+  }
+
+  const hasEdit = !!result && !!(result.text || result.items || result.title || result.tags)
+  const footer = result && hasEdit ? <>
+    <button type="button" className="btn text" onClick={() => { setResult(null); setPreset(null) }}>Discard</button>
+    <button type="button" className="btn" onClick={() => void apply('new')} data-testid="ai-apply-new">New note</button>
+    {(result.text || result.items) && <button type="button" className="btn" onClick={() => void apply('insert')} data-testid="ai-apply-insert">Insert below</button>}
+    <button type="button" className="btn primary" onClick={() => void apply('replace')} data-testid="ai-apply-replace">{result.text || result.items ? 'Replace' : 'Apply'}</button>
+  </> : undefined
+
+  return (
+    <Dialog title={<span className="ai-title"><Icon name="sparkle" /> AI{selection ? ' · selected text' : ''}</span>} onClose={() => { controller.current?.abort(); onClose() }} wide testId="ai-note-dialog" footer={footer}>
+      {!ai.unlocked ? <AiUnlock compact /> : !result ? <>
+        <div className="ai-presets">
+          {presets.map((p) => (
+            <button key={p.id} type="button" className={`ai-preset${preset === p.id ? ' selected' : ''}`} disabled={busy} onClick={() => void run(p.id)} data-testid={`ai-preset-${p.id}`}>
+              <b>{p.label}</b><span>{p.hint}</span>
+            </button>
+          ))}
+        </div>
+        {chosen?.needsInput && (
+          <form className="row" style={{ gap: 8, marginTop: 12, flexWrap: 'wrap' }} onSubmit={(e) => { e.preventDefault(); void run(chosen.id) }}>
+            {chosen.needsInput === 'language'
+              ? <input className="input" autoFocus style={{ flex: '1 1 200px' }} list="ai-langs" placeholder="Language, e.g. Hindi" value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />
+              : <textarea className="input" autoFocus rows={2} style={{ flex: '1 1 260px' }} placeholder="e.g. Turn this into an email to my landlord" value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />}
+            <datalist id="ai-langs">{['English', 'Hindi', 'Gujarati', 'Marathi', 'Spanish', 'French', 'German', 'Arabic', 'Chinese', 'Japanese'].map((l) => <option key={l} value={l} />)}</datalist>
+            <button type="submit" className="btn primary" disabled={!input.trim() || busy} data-testid="ai-preset-run">Go</button>
+            {chosen.needsInput === 'prompt' && <button type="button" className="btn text" disabled={!input.trim()} onClick={() => { vault.savePrompt(input); store.toast('Prompt saved') }}>Save prompt</button>}
+          </form>
+        )}
+        {chosen?.needsInput === 'prompt' && ai.prefs.savedPrompts.length > 0 && (
+          <div className="chips" style={{ flexWrap: 'wrap' }}>{ai.prefs.savedPrompts.map((p) => <button key={p} type="button" className="chip" onClick={() => setInput(p)}>{p}</button>)}</div>
+        )}
+        {busy && <p role="status" data-testid="ai-note-busy"><span className="ai-dots" aria-hidden="true" /> Working… <button type="button" className="btn text" onClick={() => controller.current?.abort()}>Stop</button></p>}
+        {error && <p className="error-text" role="alert" data-testid="ai-note-error">{error}</p>}
+        <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>
+          Want more? <button type="button" className="btn text" style={{ padding: '2px 4px' }} onClick={() => { onClose(); askAiAbout(note.id, note.title.trim() || 'this note') }}>Ask the assistant about this note</button>
+        </p>
+      </> : (
+        <div data-testid="ai-note-result">
+          {result.message && <p className="notice">{result.message}</p>}
+          {result.title && <label className="row" style={{ gap: 8, alignItems: 'center' }}><input type="checkbox" checked={useTitle} onChange={(e) => setUseTitle(e.target.checked)} /> Title: <b>{result.title}</b></label>}
+          {(result.text || result.items) && <div className="ai-result">
+            {result.text && <Markdown text={result.text} />}
+            {result.items && <ul style={{ margin: 0, paddingLeft: 20 }}>{result.items.map((i, n) => <li key={n}>{i}</li>)}</ul>}
+          </div>}
+          {result.tags && <p>Tags: {result.tags.map((t) => <span key={t} className="chip" style={{ marginRight: 6 }}>{t}</span>)}</p>}
+          {result.reminders && <div>
+            <h3 className="section-label">Dates found</h3>
+            {result.reminders.map((r, i) => {
+              const ms = parseLocalTime(r.at)
+              return (
+                <div key={i} className="row" style={{ gap: 8, alignItems: 'center', margin: '6px 0' }}>
+                  <span style={{ flex: 1 }}><b>{r.what || 'Reminder'}</b> · {ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : r.at}</span>
+                  {ms && ms > Date.now() && <button type="button" className="btn tonal" onClick={() => void setReminder(localIso(ms))} data-testid="ai-set-reminder"><Icon name="alarm" size={18} />Set reminder</button>}
+                </div>
+              )
+            })}
+          </div>}
+          {!hasEdit && <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={() => { setResult(null); setPreset(null) }}>Back</button></div>}
+        </div>
+      )}
+    </Dialog>
+  )
+}

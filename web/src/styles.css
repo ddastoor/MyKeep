@@ -604,3 +604,37 @@ kbd {
 .shopping-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0 24px; max-width: 760px; width: 100%; margin: 0 auto; }
 .shopping-item { display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 14px 18px; border: none; border-radius: 16px; background: var(--primary-container, var(--secondary-container)); color: inherit; font: inherit; font-size: 24px; line-height: 1.25; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
 .shopping-item.done { background: var(--surface-variant); text-decoration: line-through; opacity: .7; }
+
+/* ---------------- AI assistant (bring your own key) ---------------- */
+.notice { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-variant); border-radius: 12px; padding: 10px 12px; color: var(--ink-2); }
+.ai-screen { max-width: 820px; }
+.ai-chat { display: flex; flex-direction: column; gap: 8px; }
+.ai-messages { display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
+.ai-bubble { padding: 10px 14px; border-radius: 18px; max-width: min(100%, 680px); overflow-wrap: anywhere; line-height: 1.45; }
+.ai-bubble.user { align-self: flex-end; background: var(--secondary-container); color: var(--on-secondary-container); white-space: pre-wrap; border-bottom-right-radius: 6px; }
+.ai-bubble.ai { align-self: flex-start; background: var(--surface); border: 1px solid var(--outline); border-bottom-left-radius: 6px; }
+.ai-bubble.ai .md p:first-child { margin-top: 0; }
+.ai-bubble.ai .md p:last-child { margin-bottom: 0; }
+.ai-bubble.error { align-self: flex-start; color: var(--error); border: 1px solid color-mix(in srgb, var(--error) 40%, transparent); }
+.ai-actions { list-style: none; padding: 0; margin: 8px 0 0; font-size: 14px; color: var(--ink-2); }
+.ai-actions li { display: flex; gap: 6px; align-items: flex-start; margin: 2px 0; }
+.ai-sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px; margin-top: 10px; }
+.ai-source { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--outline); background: var(--bg, transparent); color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+.ai-source:hover { background: var(--surface-variant); }
+.ai-source b, .ai-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-source span { font-size: 13px; }
+.ai-input { display: flex; gap: 6px; align-items: flex-end; position: sticky; bottom: 0; background: var(--bg, var(--surface)); padding: 8px 0; }
+.ai-input textarea { flex: 1; width: auto; min-width: 0; resize: none; max-height: 180px; field-sizing: content; }
+.ai-thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+.ai-thumb { position: relative; }
+.ai-thumb img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; display: block; }
+.ai-thumb .icon-btn { position: absolute; top: -8px; right: -8px; background: var(--surface); border: 1px solid var(--outline); }
+.ai-dots { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); animation: ai-pulse 1s ease-in-out infinite; margin-right: 4px; }
+@keyframes ai-pulse { 50% { opacity: 0.25; } }
+.ai-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 8px; }
+.ai-preset { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--outline); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.ai-preset:hover, .ai-preset.selected { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
+.ai-preset span { font-size: 13px; color: var(--ink-muted); }
+.ai-result { border: 1px solid var(--outline); border-radius: 12px; padding: 12px 14px; max-height: 50vh; overflow: auto; overflow-wrap: anywhere; }
+.ai-title { display: inline-flex; align-items: center; gap: 8px; }
+.ai-setup-test { margin-bottom: 8px; }
