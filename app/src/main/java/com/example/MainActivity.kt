@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
@@ -18,6 +19,10 @@ import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.NotesRepository
 import com.example.domain.TakeoutImportEngine
 import com.example.integrations.LocationReminderManager
+import com.example.capture.ClipboardCatcher
+import com.example.capture.QuickCapture
+import com.example.data.local.NoteType
+import com.example.ui.OpenNoteRequest
 import com.example.integrations.NotificationChannels
 import com.example.ui.MyKeepApp
 import com.example.ui.MyKeepViewModel
@@ -28,6 +33,9 @@ class MainActivity : FragmentActivity() {
 
     private lateinit var viewModel: MyKeepViewModel
     private var deepLinkNoteId by mutableStateOf<String?>(null)
+    private var openRequest by mutableStateOf<OpenNoteRequest?>(null)
+    private var photoTextRequests by mutableIntStateOf(0)
+    private val clipboardCatcher by lazy { ClipboardCatcher(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,12 +64,26 @@ class MainActivity : FragmentActivity() {
             )
         )[MyKeepViewModel::class.java]
 
-        handleIncomingIntent(intent)
+        // On recreation (rotation, process restore) the launch intent was already handled.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             MyKeepApp(
                 viewModel = viewModel,
                 initialOpenNoteId = deepLinkNoteId,
+                openRequest = openRequest,
+                photoTextRequests = photoTextRequests,
+            )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android only lets the focused app read the clipboard, so check for a new copy here.
+        if (hasFocus && ::viewModel.isInitialized) {
+            viewModel.checkClipboard(
+                readClip = clipboardCatcher::readNewClip,
+                onSaved = { id -> openRequest = OpenNoteRequest(id, startInEditMode = false) },
             )
         }
     }
@@ -85,6 +107,25 @@ class MainActivity : FragmentActivity() {
         if (!notifNoteId.isNullOrBlank()) {
             deepLinkNoteId = notifNoteId
             return
+        }
+
+        // Quick Settings tile, home-screen widget and launcher shortcuts
+        when (intent.action) {
+            QuickCapture.ACTION_NEW_NOTE, QuickCapture.ACTION_NEW_CHECKLIST -> {
+                val type = if (intent.action == QuickCapture.ACTION_NEW_CHECKLIST) NoteType.CHECKLIST else NoteType.TEXT
+                // Consume the action so a configuration change or relaunch doesn't create another note.
+                intent.action = Intent.ACTION_MAIN
+                lifecycleScope.launch {
+                    val id = viewModel.createNewNote(noteType = type)
+                    openRequest = OpenNoteRequest(id, startInEditMode = true)
+                }
+                return
+            }
+            QuickCapture.ACTION_TEXT_FROM_PHOTO -> {
+                intent.action = Intent.ACTION_MAIN
+                photoTextRequests += 1
+                return
+            }
         }
 
         // Incoming Share from Chrome, Gmail, YouTube, Photos, etc.

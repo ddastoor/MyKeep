@@ -94,6 +94,9 @@ fun DriveAndCrossAppSyncScreen(
     onClearSyncLogs: () -> Unit,
     onSetThemeMode: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    onSetClipboardCatcher: (Boolean) -> Unit = {},
+    onSetLinkPreviews: (Boolean) -> Unit = {},
+    onSetGrabImageText: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -471,6 +474,13 @@ fun DriveAndCrossAppSyncScreen(
                     }
                 }
             }
+
+            QuickCaptureSettingsCard(
+                preferences = preferences,
+                onSetClipboardCatcher = onSetClipboardCatcher,
+                onSetLinkPreviews = onSetLinkPreviews,
+                onSetGrabImageText = onSetGrabImageText,
+            )
 
             // 4. Recent Cross-App Sync Activity Log
             Surface(

@@ -2,6 +2,7 @@
 
 package com.example.ui.screens
 
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -140,6 +142,7 @@ fun HomeScreen(
     onCreateDrawingNote: () -> Unit,
     onCreateVoiceNote: () -> Unit,
     onScanDocument: (() -> Unit)? = null,
+    onCreatePhotoTextNote: (() -> Unit)? = null,
     onOpenDriveSync: () -> Unit,
     onOpenTakeoutImport: () -> Unit,
     onClearSelection: () -> Unit,
@@ -385,12 +388,39 @@ fun HomeScreen(
                         ) {
                             Icon(Icons.Default.Mic, contentDescription = "New voice note")
                         }
-                        if (onScanDocument != null) {
-                            IconButton(
-                                onClick = onScanDocument,
-                                modifier = Modifier.testTag("quick_scan_button"),
-                            ) {
-                                Icon(Icons.Default.DocumentScanner, contentDescription = "Scan a document")
+                        // Scan and text-from-photo share one "more" button so the capture bar
+                        // keeps room for "Take a note…" on small phones and with large text.
+                        val extraCaptures = listOfNotNull(
+                            onScanDocument?.let { Triple("Scan a document", Icons.Default.DocumentScanner, it) to "quick_scan_button" },
+                            onCreatePhotoTextNote?.let { Triple("Text from photo", Icons.Default.TextFields, it) to "quick_photo_text_button" },
+                        )
+                        if (extraCaptures.size == 1) {
+                            val (action, tag) = extraCaptures.single()
+                            IconButton(onClick = action.third, modifier = Modifier.testTag(tag)) {
+                                Icon(action.second, contentDescription = action.first)
+                            }
+                        } else if (extraCaptures.isNotEmpty()) {
+                            var showMoreCaptures by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { showMoreCaptures = true },
+                                    modifier = Modifier.testTag("quick_more_capture_button"),
+                                ) {
+                                    Icon(Icons.Default.AddCircleOutline, contentDescription = "More ways to capture")
+                                }
+                                DropdownMenu(expanded = showMoreCaptures, onDismissRequest = { showMoreCaptures = false }) {
+                                    extraCaptures.forEach { (action, tag) ->
+                                        DropdownMenuItem(
+                                            text = { Text(action.first) },
+                                            leadingIcon = { Icon(action.second, contentDescription = null) },
+                                            onClick = {
+                                                showMoreCaptures = false
+                                                action.third()
+                                            },
+                                            modifier = Modifier.testTag(tag),
+                                        )
+                                    }
+                                }
                             }
                         }
                         // Keep-style: the create button sits in the capture bar instead of floating

@@ -8,7 +8,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -35,6 +34,9 @@ data class UserPreferences(
     val autoArchiveLastRunAt: Long = 0L,
     /** Ticking a checklist item moves it below the open items. */
     val moveCheckedToBottom: Boolean = true,
+    val clipboardCatcherEnabled: Boolean = true,
+    val linkPreviewsEnabled: Boolean = true,
+    val grabImageTextOnShare: Boolean = true,
 )
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
@@ -56,6 +58,11 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val AUTO_ARCHIVE_MONTHS = intPreferencesKey("auto_archive_months")
         val AUTO_ARCHIVE_LAST_RUN = longPreferencesKey("auto_archive_last_run")
         val MOVE_CHECKED_TO_BOTTOM = booleanPreferencesKey("move_checked_to_bottom")
+        val CLIPBOARD_CATCHER = booleanPreferencesKey("clipboard_catcher_enabled")
+        val LINK_PREVIEWS = booleanPreferencesKey("link_previews_enabled")
+        val GRAB_IMAGE_TEXT = booleanPreferencesKey("grab_image_text_on_share")
+        val LAST_CLIP_FINGERPRINT = stringPreferencesKey("last_clip_fingerprint")
+        val LAST_CLIP_TIMESTAMP = longPreferencesKey("last_clip_timestamp")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -72,6 +79,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             autoArchiveMonths = prefs[Keys.AUTO_ARCHIVE_MONTHS] ?: 0,
             autoArchiveLastRunAt = prefs[Keys.AUTO_ARCHIVE_LAST_RUN] ?: 0L,
             moveCheckedToBottom = prefs[Keys.MOVE_CHECKED_TO_BOTTOM] ?: true,
+            clipboardCatcherEnabled = prefs[Keys.CLIPBOARD_CATCHER] ?: true,
+            linkPreviewsEnabled = prefs[Keys.LINK_PREVIEWS] ?: true,
+            grabImageTextOnShare = prefs[Keys.GRAB_IMAGE_TEXT] ?: true,
         )
     }
 
@@ -97,6 +107,31 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setMoveCheckedToBottom(enabled: Boolean) {
         dataStore.edit { it[Keys.MOVE_CHECKED_TO_BOTTOM] = enabled }
+    }
+
+    suspend fun setClipboardCatcherEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CLIPBOARD_CATCHER] = enabled }
+    }
+
+    suspend fun setLinkPreviewsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LINK_PREVIEWS] = enabled }
+    }
+
+    suspend fun setGrabImageTextOnShare(enabled: Boolean) {
+        dataStore.edit { it[Keys.GRAB_IMAGE_TEXT] = enabled }
+    }
+
+    /** The clip the clipboard catcher last looked at, so each copy is offered at most once. */
+    suspend fun lastClipboardSeen(): Pair<String?, Long> {
+        val prefs = dataStore.data.first()
+        return prefs[Keys.LAST_CLIP_FINGERPRINT] to (prefs[Keys.LAST_CLIP_TIMESTAMP] ?: 0L)
+    }
+
+    suspend fun markClipboardSeen(fingerprint: String, timestamp: Long) {
+        dataStore.edit {
+            it[Keys.LAST_CLIP_FINGERPRINT] = fingerprint
+            it[Keys.LAST_CLIP_TIMESTAMP] = timestamp
+        }
     }
 
     suspend fun setAutoSyncCalendar(enabled: Boolean) {

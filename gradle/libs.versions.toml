@@ -42,6 +42,7 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 playServicesAuth = "21.3.0"
 biometric = "1.1.0"
+playServicesMlkitTextRecognition = "19.0.2"
 roborazzi = "1.82.0"
 accessibilityTestFramework = "2.1"
 mlkitDocumentScanner = "16.0.0"
@@ -107,6 +108,7 @@ roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi
 roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
 roborazzi-accessibility-check = { group = "io.github.takahirom.roborazzi", name = "roborazzi-accessibility-check", version.ref = "roborazzi" }
 
+play-services-mlkit-text-recognition = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version.ref = "playServicesMlkitTextRecognition" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

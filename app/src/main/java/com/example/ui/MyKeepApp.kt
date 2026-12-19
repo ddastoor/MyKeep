@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.flow.first
 import android.content.Intent
@@ -126,11 +129,20 @@ object Routes {
     fun voice(noteId: String): String = "voice/$noteId"
 }
 
+/** Asks the app to open a note, e.g. one just made from the Quick Settings tile or widget. */
+data class OpenNoteRequest(
+    val noteId: String,
+    val startInEditMode: Boolean,
+    val nonce: Long = System.nanoTime(),
+)
+
 @Composable
 fun MyKeepApp(
     viewModel: MyKeepViewModel,
     initialOpenNoteId: String? = null,
     onLaunchExternalIntent: (Intent) -> Unit = {},
+    openRequest: OpenNoteRequest? = null,
+    photoTextRequests: Int = 0,
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -180,6 +192,35 @@ fun MyKeepApp(
             navController.currentBackStackEntryFlow.first()
             navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
         }
+    }
+
+    LaunchedEffect(openRequest) {
+        val request = openRequest ?: return@LaunchedEffect
+        navController.navigate(Routes.noteDetail(request.noteId, request.startInEditMode)) {
+            popUpTo(Routes.HOME)
+        }
+    }
+
+    // Text from photos: pick an image, read its text on the device, and open the new note.
+    val pickPhotoForText = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val id = viewModel.captureTextFromPhoto(uri)
+                withContext(Dispatchers.Main.immediate) {
+                    navController.navigate(Routes.noteDetail(id, startInEditMode = false)) {
+                        popUpTo(Routes.HOME)
+                    }
+                }
+            }
+        }
+    }
+    val launchPhotoTextPicker: () -> Unit = {
+        runCatching {
+            pickPhotoForText.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure { viewModel.emitMessage("No photo picker found on this device.") }
+    }
+    LaunchedEffect(photoTextRequests) {
+        if (photoTextRequests > 0) launchPhotoTextPicker()
     }
 
     /**
@@ -292,6 +333,7 @@ fun MyKeepApp(
                                     }
                                 },
                                 onScanDocument = launchHomeScanner,
+                                onCreatePhotoTextNote = launchPhotoTextPicker,
                                 onOpenDriveSync = { navController.navigate(Routes.SYNC) },
                                 onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
                                 onClearSelection = viewModel::clearSelection,
@@ -439,6 +481,9 @@ fun MyKeepApp(
                                 onRunCalendarBatchSync = viewModel::runAutoCrossAppSyncBatch,
                                 onClearSyncLogs = { scope.launch { viewModel.repository.clearSyncLogs() } },
                                 onSetThemeMode = viewModel::setThemeMode,
+                                onSetClipboardCatcher = viewModel::setClipboardCatcherEnabled,
+                                onSetLinkPreviews = viewModel::setLinkPreviewsEnabled,
+                                onSetGrabImageText = viewModel::setGrabImageTextOnShare,
                                 onShowMessage = { msg -> viewModel.emitMessage(msg) },
                             )
                         }
