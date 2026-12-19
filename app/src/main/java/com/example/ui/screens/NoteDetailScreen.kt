@@ -248,6 +248,8 @@ fun NoteDetailScreen(
     modifier: Modifier = Modifier,
     /** Opens another note, e.g. from a `[[link]]` or a backlink; the Boolean starts it in EDIT mode. */
     onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit = { _, _ -> },
+    /** Opens the AI assistant (after ✨ "Ask the assistant about this note"). */
+    onOpenAiAssistant: () -> Unit = {},
 ) {
     val details by viewModel.repository.observeNote(noteId).collectAsStateWithLifecycle(initialValue = null)
     val vault by VaultSession.state.collectAsStateWithLifecycle()
@@ -272,6 +274,7 @@ fun NoteDetailScreen(
         onLaunchExternalIntent = onLaunchExternalIntent,
         modifier = modifier,
         onOpenNote = onOpenNote,
+        onOpenAiAssistant = onOpenAiAssistant,
     )
 }
 
@@ -287,6 +290,7 @@ private fun NoteDetailContent(
     onLaunchExternalIntent: (Intent) -> Unit,
     modifier: Modifier,
     onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit,
+    onOpenAiAssistant: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -360,6 +364,12 @@ private fun NoteDetailContent(
     // The table being edited: its index in the body (null for a new one) and its cells.
     var tableEditing by remember { mutableStateOf<Pair<Int?, List<List<String>>>?>(null) }
     var showConflict by remember { mutableStateOf(false) }
+    // ✨ AI (only when the user has saved an AI key): the sheet, and the selected part of the text.
+    val aiKeyState by viewModel.aiKeys.state.collectAsStateWithLifecycle()
+    val allTagsForAi by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var aiSheet by remember { mutableStateOf<IntRange?>(null) }
+    var showAiSheet by remember { mutableStateOf(false) }
+    var bodySelection by remember(noteId) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
     val bodyScroll = rememberScrollState()
 
     val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
@@ -807,6 +817,19 @@ private fun NoteDetailContent(
                             contentDescription = if (currentDetails.note.isPinned) "Unpin note" else "Pin note",
                             tint = if (currentDetails.note.isPinned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    if (aiKeyState.configured && !currentDetails.note.isPrivate && !currentDetails.note.isTrashed) {
+                        IconButton(
+                            onClick = {
+                                val sel = bodySelection
+                                aiSheet = if (mode == NoteInteractionMode.EDIT && !sel.collapsed && sel.max <= bodyDraft.length) sel.min until sel.max else null
+                                showAiSheet = true
+                            },
+                            modifier = Modifier.testTag("note_ai_button"),
+                        ) {
+                            Icon(com.example.ai.AiIcon, contentDescription = "AI actions for this note")
+                        }
                     }
 
                     Box {
@@ -1654,6 +1677,7 @@ private fun NoteDetailContent(
                         colors = borderlessFieldColors(),
                         keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck),
                         modifier = Modifier.fillMaxWidth(),
+                        onSelectionChange = { bodySelection = it },
                         slashTemplates = slashTemplates.map { t ->
                             t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
                                 .filter { it.isNotBlank() }.joinToString("\n")
@@ -2000,6 +2024,46 @@ private fun NoteDetailContent(
     }
 
     // Version History Dialog
+    if (showAiSheet) {
+        details?.let { d ->
+            val tagPath = { id: String -> com.example.ai.AiTools.tagPath(id, allTagsForAi) }
+            com.example.ai.AiNoteSheet(
+                keys = viewModel.aiKeys,
+                details = d.copy(note = d.note.copy(title = titleDraft, noteType = noteTypeDraft), checklistItems = checklistDraft),
+                body = bodyDraft,
+                selection = aiSheet,
+                allTags = allTagsForAi.map { tagPath(it.id) }.distinct().sorted(),
+                noteTags = d.tags.map { tagPath(it.id) },
+                onApply = { edit ->
+                    scope.launch {
+                        // Save what's being typed, keep it in the history as "Before AI", then apply.
+                        viewModel.repository.saveNoteEdits(d.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft), checklistDraft, recordVersion = false)
+                        viewModel.snapshotBeforeAi(noteId)
+                        pushUndoState()
+                        edit.title?.let { titleDraft = it }
+                        edit.body?.let { bodyDraft = it }
+                        if (edit.clearBody) bodyDraft = ""
+                        edit.items?.let { items ->
+                            val keep = if (edit.keepItems) checklistDraft else emptyList()
+                            checklistDraft = keep + items.mapIndexed { i, t -> ChecklistItemEntity(noteId = noteId, text = t, sortOrder = keep.size + i) }
+                            noteTypeDraft = NoteType.CHECKLIST
+                        }
+                        commitEdits(recordVersion = true, label = edit.label)
+                        if (edit.tagPaths.isNotEmpty()) viewModel.addTagPathsToNote(noteId, edit.tagPaths)
+                        viewModel.emitMessage("Done. Undo it from History if you change your mind.")
+                    }
+                },
+                onSetReminder = { at -> viewModel.setAiReminder(noteId, at) },
+                onNewNote = { title, body, items -> viewModel.createNoteFromAi(title, body, items, d.tags.map { it.id }) },
+                onAskAssistant = {
+                    viewModel.askAiAbout(noteId, titleDraft)
+                    onOpenAiAssistant()
+                },
+                onDismiss = { showAiSheet = false },
+            )
+        }
+    }
+
     if (showVersionSheet) {
         val draftText = remember(bodyDraft, checklistDraft) {
             versionComparableText(bodyDraft, checklistDraft.map { it.text to it.isChecked })

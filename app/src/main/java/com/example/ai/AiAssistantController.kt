@@ -1,0 +1,162 @@
+package com.example.ai
+
+import com.example.data.local.ChecklistItemEntity
+import com.example.data.local.NoteType
+import com.example.data.local.NoteWithDetails
+import com.example.data.local.TagEntity
+import com.example.data.repository.ChecklistSnapshotItem
+import com.example.data.repository.NotesRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** The AI tools' view of the notes database. Reminders go through [scheduleReminder] so alarms are set too. */
+class RepositoryAiPort(
+    private val repository: NotesRepository,
+    private val scheduleReminder: suspend (noteId: String, at: Long?) -> Unit,
+) : AiNotesPort {
+    override suspend fun notes(): List<NoteWithDetails> = repository.getAllNotesOnce()
+    override suspend fun tags(): List<TagEntity> = repository.getAllTagsOnce()
+    override suspend fun ensureTag(path: String): TagEntity? = repository.ensureTagPath(path)
+
+    override suspend fun create(title: String, body: String, items: List<String>, tagIds: List<String>, colorKey: String, pinned: Boolean, reminderAt: Long?): String {
+        val id = repository.createNote(
+            title = title,
+            body = body,
+            noteType = if (items.isNotEmpty()) NoteType.CHECKLIST else NoteType.TEXT,
+            colorKey = colorKey,
+            checklistItems = items.map { ChecklistSnapshotItem(it, false) },
+            tagIds = tagIds,
+        )
+        repository.recordSnapshot(id, "Created by AI")
+        if (pinned) repository.updateNoteFlags(listOf(id), isPinned = true)
+        if (reminderAt != null) setReminder(id, reminderAt)
+        return id
+    }
+
+    override suspend fun saveContent(before: NoteWithDetails, title: String, body: String, noteType: String, items: List<ChecklistItemEntity>, colorKey: String, label: String) {
+        val current = repository.getNoteOnce(before.note.id)?.note ?: before.note
+        repository.saveNoteEdits(
+            note = current.copy(title = title, body = body, noteType = noteType, colorKey = colorKey),
+            checklistItems = items.map { it.copy(noteId = current.id) },
+            recordVersion = true,
+            versionLabel = label,
+        )
+    }
+
+    override suspend fun setTags(noteId: String, tagIds: List<String>) {
+        val current = repository.getNoteOnce(noteId)?.tags?.map { it.id }?.toSet() ?: return
+        (current - tagIds.toSet()).forEach { repository.toggleTagOnNote(noteId, it, attach = false) }
+        (tagIds.toSet() - current).forEach { repository.toggleTagOnNote(noteId, it, attach = true) }
+    }
+
+    override suspend fun setReminder(noteId: String, at: Long?) {
+        repository.setReminderTime(listOf(noteId), at)
+        scheduleReminder(noteId, at)
+    }
+
+    override suspend fun setFlags(noteId: String, pinned: Boolean?, archived: Boolean?, trashed: Boolean?) {
+        repository.updateNoteFlags(listOf(noteId), isPinned = pinned, isArchived = archived, isTrashed = trashed)
+    }
+
+    override suspend fun snapshot(noteId: String, label: String) = repository.recordSnapshot(noteId, label)
+
+    override suspend fun restore(before: NoteWithDetails) {
+        val current = repository.getNoteOnce(before.note.id) ?: return
+        repository.saveNoteEdits(before.note, before.sortedChecklist, recordVersion = true, versionLabel = "Undid AI change")
+        setTags(before.note.id, before.tags.map { it.id })
+        if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
+    }
+}
+
+sealed interface ChatEntry {
+    val id: Long
+    data class User(override val id: Long, val text: String, val images: Int) : ChatEntry
+    data class Ai(override val id: Long, val text: String, val effects: TurnEffects, val undone: Boolean = false) : ChatEntry
+    data class Error(override val id: Long, val text: String) : ChatEntry
+}
+
+data class ChatState(
+    val entries: List<ChatEntry> = emptyList(),
+    /** What the assistant is doing right now, e.g. "Searching your notes…"; null when idle. */
+    val busy: String? = null,
+    /** Note the chat is about ("this note"), when opened from a note. */
+    val context: AiAgent.Context? = null,
+    /** Text to put in the prompt box when the screen opens. */
+    val draft: String = "",
+)
+
+/**
+ * The assistant chat, kept in the view model so it survives leaving the screen. It lives in
+ * memory only and is wiped whenever the key locks.
+ */
+class AiAssistantController(
+    private val keys: AiKeyStore,
+    private val port: AiNotesPort,
+    private val scope: CoroutineScope,
+    private val openNote: (String) -> Unit,
+) {
+    private val _state = MutableStateFlow(ChatState())
+    val state: StateFlow<ChatState> = _state.asStateFlow()
+    private var history: List<AiMessage> = emptyList()
+    private var nextId = 1L
+    private var job: Job? = null
+
+    init {
+        scope.launch { keys.state.collect { if (!it.unlocked && (_state.value.entries.isNotEmpty() || history.isNotEmpty())) clear() } }
+    }
+
+    fun clear() {
+        job?.cancel()
+        history = emptyList()
+        _state.value = ChatState(context = _state.value.context)
+    }
+
+    fun setContext(context: AiAgent.Context?, draft: String = "") = _state.update { it.copy(context = context, draft = draft) }
+    fun takeDraft(): String = _state.value.draft.also { d -> if (d.isNotEmpty()) _state.update { it.copy(draft = "") } }
+
+    fun stop() {
+        job?.cancel()
+    }
+
+    fun send(text: String, images: List<AiImage> = emptyList()) {
+        val cfg = keys.config() ?: return
+        if (_state.value.busy != null) return
+        val q = text.trim().ifEmpty { if (images.isNotEmpty()) "Read this image and save what matters as a note." else return }
+        _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
+        job = scope.launch {
+            try {
+                val r = AiAgent.runTurn(cfg, history, q, port, images, _state.value.context) { step -> _state.update { it.copy(busy = step) } }
+                // Keep the conversation short enough to stay cheap: the last 30 messages.
+                val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
+                history = kept
+                val reply = r.reply.ifEmpty {
+                    when {
+                        r.effects.actions.isNotEmpty() -> "Done."
+                        r.effects.sources.isNotEmpty() -> "Here they are."
+                        else -> "…"
+                    }
+                }
+                _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects), busy = null) }
+                r.effects.open?.let(openNote)
+            } catch (e: CancellationException) {
+                _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
+            } catch (e: Exception) {
+                _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, e.message ?: "Something went wrong."), busy = null) }
+            }
+        }
+    }
+
+    fun undo(entry: ChatEntry.Ai, onDone: () -> Unit = {}) {
+        scope.launch {
+            AiTools.undo(entry.effects, port)
+            _state.update { s -> s.copy(entries = s.entries.map { if (it.id == entry.id) entry.copy(undone = true) else it }) }
+            onDone()
+        }
+    }
+}

@@ -1,0 +1,385 @@
+package com.example.ai
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * Bring-your-own-key AI: one small client for each provider the user can pick (Gemini, OpenAI,
+ * Claude), called straight from the phone with the user's own key. Kept in step with
+ * web/src/ai/providers.ts: same models, request shapes and error messages.
+ *
+ * Conversations are kept in a provider-neutral shape ([AiMessage]). A model turn keeps its raw
+ * reply, because Gemini (thought signatures) and Claude (thinking blocks) need it sent back
+ * unchanged on the next request.
+ */
+enum class AiProvider(
+    val id: String,
+    val label: String,
+    val defaultModel: String,
+    val models: List<String>,
+    val keyUrl: String,
+    val keyHint: String,
+) {
+    GEMINI(
+        "gemini", "Google Gemini", "gemini-flash-latest",
+        listOf("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+        "https://aistudio.google.com/apikey", "Starts with AIza",
+    ),
+    OPENAI(
+        "openai", "OpenAI", "gpt-5.4-mini",
+        listOf("gpt-5.4-mini", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"),
+        "https://platform.openai.com/api-keys", "Starts with sk-",
+    ),
+    ANTHROPIC(
+        "anthropic", "Anthropic Claude", "claude-opus-5-5",
+        listOf("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+        "https://console.anthropic.com/settings/keys", "Starts with sk-ant-",
+    );
+
+    companion object {
+        fun fromId(id: String?): AiProvider = entries.firstOrNull { it.id == id } ?: GEMINI
+    }
+}
+
+data class AiConfig(val provider: AiProvider, val model: String, val apiKey: String)
+data class ToolCall(val id: String, val name: String, val args: JSONObject)
+data class ToolResult(val id: String, val name: String, val result: JSONObject)
+data class AiImage(val mimeType: String, val base64: String)
+
+sealed interface AiMessage {
+    data class User(val text: String, val images: List<AiImage> = emptyList()) : AiMessage
+    data class Model(val text: String, val toolCalls: List<ToolCall>, val raw: Any? = null, val provider: AiProvider? = null) : AiMessage
+    data class Tool(val results: List<ToolResult>) : AiMessage
+}
+
+/** A tool the model may call; [parameters] is a JSON Schema object (object/string/integer/boolean/array). */
+data class ToolSpec(val name: String, val description: String, val parameters: JSONObject)
+
+data class ModelReply(val text: String, val toolCalls: List<ToolCall>, val raw: Any?)
+
+class AiException(message: String, val status: Int = 0) : Exception(message)
+
+/** The HTTP call, swappable in tests. Returns status, body and the Retry-After seconds (if any). */
+fun interface AiHttp {
+    suspend fun send(method: String, url: String, headers: Map<String, String>, body: String?): HttpReply
+}
+
+data class HttpReply(val status: Int, val body: String, val retryAfterSeconds: Double? = null)
+
+object OkHttpAi : AiHttp {
+    private val client by lazy {
+        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
+    }
+
+    override suspend fun send(method: String, url: String, headers: Map<String, String>, body: String?): HttpReply =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder().url(url)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            if (method == "POST") builder.post((body ?: "").toRequestBody("application/json".toMediaType()))
+            try {
+                client.newCall(builder.build()).execute().use { res ->
+                    HttpReply(res.code, res.body?.string().orEmpty(), res.header("retry-after")?.toDoubleOrNull())
+                }
+            } catch (e: IOException) {
+                throw AiException("Couldn't reach the AI service. Check your connection.")
+            }
+        }
+}
+
+object AiProviders {
+    private const val MAX_TOKENS = 16000
+    var http: AiHttp = OkHttpAi
+
+    // ---------------- Gemini ----------------
+    private fun geminiSchema(s: JSONObject): JSONObject {
+        val out = JSONObject().put("type", s.getString("type").uppercase())
+        s.optString("description").takeIf { it.isNotEmpty() }?.let { out.put("description", it) }
+        s.optJSONArray("enum")?.let { out.put("enum", it) }
+        s.optJSONObject("items")?.let { out.put("items", geminiSchema(it)) }
+        s.optJSONObject("properties")?.let { props ->
+            val p = JSONObject()
+            props.keys().forEach { k -> p.put(k, geminiSchema(props.getJSONObject(k))) }
+            out.put("properties", p)
+        }
+        s.optJSONArray("required")?.takeIf { it.length() > 0 }?.let { out.put("required", it) }
+        return out
+    }
+
+    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+        val contents = JSONArray()
+        for (m in messages) when (m) {
+            is AiMessage.User -> {
+                val parts = JSONArray()
+                m.images.forEach { parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", it.mimeType).put("data", it.base64))) }
+                parts.put(JSONObject().put("text", m.text))
+                contents.put(JSONObject().put("role", "user").put("parts", parts))
+            }
+            is AiMessage.Model -> {
+                val raw = if (m.provider == AiProvider.GEMINI) m.raw as? JSONArray else null
+                val parts = if (raw != null && raw.length() > 0) raw else JSONArray().apply {
+                    if (m.text.isNotEmpty()) put(JSONObject().put("text", m.text))
+                    m.toolCalls.forEach { put(JSONObject().put("functionCall", JSONObject().put("name", it.name).put("args", it.args))) }
+                }
+                contents.put(JSONObject().put("role", "model").put("parts", parts))
+            }
+            is AiMessage.Tool -> {
+                val parts = JSONArray()
+                m.results.forEach {
+                    parts.put(JSONObject().put("functionResponse", JSONObject().put("name", it.name).put("response", JSONObject().put("result", it.result))))
+                }
+                contents.put(JSONObject().put("role", "user").put("parts", parts))
+            }
+        }
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", contents)
+        if (tools.isNotEmpty()) {
+            val decls = JSONArray()
+            tools.forEach { decls.put(JSONObject().put("name", it.name).put("description", it.description).put("parameters", geminiSchema(it.parameters))) }
+            body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
+        }
+        if (json) body.put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        return body
+    }
+
+    fun geminiReply(data: JSONObject): ModelReply {
+        val cand = data.optJSONArray("candidates")?.optJSONObject(0)
+        if (cand == null) {
+            val block = data.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+            throw AiException(if (block.isNotEmpty()) "Gemini declined this request (${block.lowercase()})." else "Gemini sent back an empty answer.")
+        }
+        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+        val text = StringBuilder()
+        val calls = mutableListOf<ToolCall>()
+        for (i in 0 until parts.length()) {
+            val p = parts.getJSONObject(i)
+            if (p.has("text") && !p.optBoolean("thought")) text.append(p.getString("text"))
+            p.optJSONObject("functionCall")?.let { fc ->
+                calls += ToolCall(fc.optString("id").ifEmpty { "call_$i" }, fc.getString("name"), fc.optJSONObject("args") ?: JSONObject())
+            }
+        }
+        val finish = cand.optString("finishReason")
+        if (text.isEmpty() && calls.isEmpty() && finish.isNotEmpty() && finish != "STOP") {
+            throw AiException("Gemini stopped without an answer (${finish.lowercase()}).")
+        }
+        return ModelReply(text.toString(), calls, parts)
+    }
+
+    // ---------------- OpenAI ----------------
+    fun openaiRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+        val out = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+        for (m in messages) when (m) {
+            is AiMessage.User -> if (m.images.isEmpty()) {
+                out.put(JSONObject().put("role", "user").put("content", m.text))
+            } else {
+                val content = JSONArray()
+                m.images.forEach {
+                    content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${it.mimeType};base64,${it.base64}")))
+                }
+                content.put(JSONObject().put("type", "text").put("text", m.text))
+                out.put(JSONObject().put("role", "user").put("content", content))
+            }
+            is AiMessage.Model -> {
+                val msg = JSONObject().put("role", "assistant").put("content", if (m.text.isEmpty()) JSONObject.NULL else m.text)
+                if (m.toolCalls.isNotEmpty()) {
+                    val calls = JSONArray()
+                    m.toolCalls.forEach {
+                        calls.put(JSONObject().put("id", it.id).put("type", "function")
+                            .put("function", JSONObject().put("name", it.name).put("arguments", it.args.toString())))
+                    }
+                    msg.put("tool_calls", calls)
+                }
+                out.put(msg)
+            }
+            is AiMessage.Tool -> m.results.forEach {
+                out.put(JSONObject().put("role", "tool").put("tool_call_id", it.id).put("content", it.result.toString()))
+            }
+        }
+        val body = JSONObject().put("model", model).put("messages", out)
+        if (tools.isNotEmpty()) {
+            val list = JSONArray()
+            tools.forEach {
+                list.put(JSONObject().put("type", "function")
+                    .put("function", JSONObject().put("name", it.name).put("description", it.description).put("parameters", it.parameters)))
+            }
+            body.put("tools", list)
+        }
+        if (json) body.put("response_format", JSONObject().put("type", "json_object"))
+        return body
+    }
+
+    fun openaiReply(data: JSONObject): ModelReply {
+        val msg = data.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            ?: throw AiException("OpenAI sent back an empty answer.")
+        if (!msg.isNull("refusal") && msg.optString("refusal").isNotEmpty()) throw AiException(msg.getString("refusal"))
+        val calls = mutableListOf<ToolCall>()
+        msg.optJSONArray("tool_calls")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val c = arr.getJSONObject(i)
+                val fn = c.optJSONObject("function") ?: continue
+                val args = runCatching { JSONObject(fn.optString("arguments").ifEmpty { "{}" }) }.getOrDefault(JSONObject())
+                calls += ToolCall(c.optString("id"), fn.optString("name"), args)
+            }
+        }
+        val text = if (msg.isNull("content")) "" else msg.optString("content")
+        return ModelReply(text, calls, msg)
+    }
+
+    // ---------------- Anthropic ----------------
+    fun anthropicRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+        val out = JSONArray()
+        fun push(role: String, blocks: JSONArray) {
+            val last = if (out.length() > 0) out.getJSONObject(out.length() - 1) else null
+            if (last != null && last.getString("role") == role) {
+                val content = last.getJSONArray("content")
+                for (i in 0 until blocks.length()) content.put(blocks.get(i))
+            } else out.put(JSONObject().put("role", role).put("content", blocks))
+        }
+        for (m in messages) when (m) {
+            is AiMessage.User -> push("user", JSONArray().apply {
+                m.images.forEach {
+                    put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", it.mimeType).put("data", it.base64)))
+                }
+                put(JSONObject().put("type", "text").put("text", m.text))
+            })
+            is AiMessage.Model -> {
+                val raw = if (m.provider == AiProvider.ANTHROPIC) m.raw as? JSONArray else null
+                // Copy, so merging later blocks never changes the stored reply.
+                push("assistant", if (raw != null && raw.length() > 0) JSONArray(raw.toString()) else JSONArray().apply {
+                    if (m.text.isNotEmpty()) put(JSONObject().put("type", "text").put("text", m.text))
+                    m.toolCalls.forEach { put(JSONObject().put("type", "tool_use").put("id", it.id).put("name", it.name).put("input", it.args)) }
+                })
+            }
+            is AiMessage.Tool -> push("user", JSONArray().apply {
+                m.results.forEach { put(JSONObject().put("type", "tool_result").put("tool_use_id", it.id).put("content", it.result.toString())) }
+            })
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put("max_tokens", MAX_TOKENS)
+            .put("system", if (json) "$system\n\nAnswer with one JSON object only, no other text." else system)
+            .put("messages", out)
+        // Notes work needs little reasoning; low effort keeps answers quick and cheap.
+        if (Regex("^claude-(opus|sonnet|haiku|fable)-5").containsMatchIn(model)) body.put("output_config", JSONObject().put("effort", "low"))
+        if (tools.isNotEmpty()) {
+            val list = JSONArray()
+            tools.forEach { list.put(JSONObject().put("name", it.name).put("description", it.description).put("input_schema", it.parameters)) }
+            body.put("tools", list)
+        }
+        return body
+    }
+
+    fun anthropicReply(data: JSONObject): ModelReply {
+        if (data.optString("stop_reason") == "refusal") throw AiException("Claude declined this request.")
+        val content = data.optJSONArray("content") ?: JSONArray()
+        val text = StringBuilder()
+        val calls = mutableListOf<ToolCall>()
+        for (i in 0 until content.length()) {
+            val b = content.getJSONObject(i)
+            when (b.optString("type")) {
+                "text" -> text.append(b.optString("text"))
+                "tool_use" -> calls += ToolCall(b.optString("id"), b.optString("name"), b.optJSONObject("input") ?: JSONObject())
+            }
+        }
+        if (text.isEmpty() && calls.isEmpty() && data.optString("stop_reason") == "max_tokens") {
+            throw AiException("The answer was too long and got cut off. Try a smaller request.")
+        }
+        return ModelReply(text.toString(), calls, content)
+    }
+
+    // ---------------- Calls ----------------
+    private fun endpoint(cfg: AiConfig, model: String): Pair<String, Map<String, String>> = when (cfg.provider) {
+        AiProvider.GEMINI -> "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent" to
+            mapOf("x-goog-api-key" to cfg.apiKey)
+        AiProvider.OPENAI -> "https://api.openai.com/v1/chat/completions" to mapOf("Authorization" to "Bearer ${cfg.apiKey}")
+        AiProvider.ANTHROPIC -> "https://api.anthropic.com/v1/messages" to mapOf("x-api-key" to cfg.apiKey, "anthropic-version" to "2023-06-01")
+    }
+
+    /** Turns an error response into a sentence a person can act on. */
+    fun explainError(provider: AiProvider, status: Int, body: String): String {
+        val detail = runCatching {
+            val j = JSONObject(body)
+            j.optJSONObject("error")?.optString("message")?.takeIf { it.isNotEmpty() } ?: j.optString("message")
+        }.getOrNull() ?: body.take(200)
+        val name = provider.label
+        return when {
+            status == 400 && Regex("api key not valid|invalid api key|API_KEY_INVALID", RegexOption.IGNORE_CASE).containsMatchIn(detail) ->
+                "$name says this key isn't valid. Check it and save it again."
+            status == 401 || status == 403 -> "$name refused the key ($status). Check that it's right and still active."
+            status == 404 -> "$name doesn't know the model you picked. Choose another model in AI settings."
+            status == 429 -> "$name says you've hit your rate limit or quota. Wait a minute and try again" +
+                (if (provider == AiProvider.GEMINI) ", or use a paid key for more" else "") + "."
+            status >= 500 -> "$name is having trouble right now ($status). Try again shortly."
+            else -> "$name error $status" + (if (detail.isNotEmpty()) ": $detail" else "")
+        }
+    }
+
+    private suspend fun post(cfg: AiConfig, model: String, body: JSONObject): JSONObject {
+        val (url, headers) = endpoint(cfg, model)
+        var attempt = 0
+        // Retries on rate limits and server hiccups, waiting as long as the provider asks.
+        while (true) {
+            val res = http.send("POST", url, headers + ("content-type" to "application/json"), body.toString())
+            if (res.status in 200..299) {
+                return runCatching { JSONObject(res.body) }.getOrElse { throw AiException("The AI service sent back something unreadable.") }
+            }
+            val retryable = res.status == 429 || res.status == 500 || res.status == 503 || res.status == 529
+            if (retryable && attempt < 2) {
+                val after = res.retryAfterSeconds
+                delay(if (after != null && after > 0) (minOf(after, 20.0) * 1000).toLong() else 1500L * (attempt + 1))
+                attempt++
+                continue
+            }
+            throw AiException(explainError(cfg.provider, res.status, res.body), res.status)
+        }
+    }
+
+    /** One model turn: sends the conversation and returns the reply's text and tool calls. */
+    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
+        val model = cfg.model.ifBlank { cfg.provider.defaultModel }
+        return when (cfg.provider) {
+            AiProvider.GEMINI -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json)))
+            AiProvider.OPENAI -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json)))
+            AiProvider.ANTHROPIC -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json)))
+        }
+    }
+
+    sealed interface KeyTest {
+        data class Ok(val models: List<String>) : KeyTest
+        data class Failed(val reason: String) : KeyTest
+    }
+
+    /** Checks a key without spending any quota: lists the provider's models. */
+    suspend fun testKey(provider: AiProvider, apiKey: String): KeyTest {
+        val (url, headers) = when (provider) {
+            AiProvider.GEMINI -> "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" to mapOf("x-goog-api-key" to apiKey)
+            AiProvider.OPENAI -> "https://api.openai.com/v1/models" to mapOf("Authorization" to "Bearer $apiKey")
+            AiProvider.ANTHROPIC -> "https://api.anthropic.com/v1/models?limit=100" to mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01")
+        }
+        val res = try { http.send("GET", url, headers, null) } catch (e: AiException) { return KeyTest.Failed(e.message.orEmpty()) }
+        if (res.status !in 200..299) return KeyTest.Failed(explainError(provider, res.status, res.body))
+        val models = runCatching {
+            val j = JSONObject(res.body)
+            if (provider == AiProvider.GEMINI) {
+                val arr = j.optJSONArray("models") ?: JSONArray()
+                (0 until arr.length()).map { arr.getJSONObject(it) }
+                    .filter { m -> m.optJSONArray("supportedGenerationMethods")?.let { a -> (0 until a.length()).any { a.optString(it) == "generateContent" } } == true }
+                    .map { it.optString("name").removePrefix("models/") }
+            } else {
+                val arr = j.optJSONArray("data") ?: JSONArray()
+                (0 until arr.length()).map { arr.getJSONObject(it).optString("id") }
+            }
+        }.getOrDefault(emptyList())
+        return KeyTest.Ok(models)
+    }
+}

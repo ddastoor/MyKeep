@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hub
@@ -146,6 +147,7 @@ object Routes {
     const val TIMELINE = "timeline"
     const val SHARED_LISTS = "shared_lists"
     const val GEMINI = "gemini"
+    const val AI = "ai"
     const val CAPTURE = "capture"
     const val ORGANISE = "organise?tab={tab}"
     const val ASK = "ask"
@@ -200,6 +202,7 @@ fun MyKeepApp(
     val scope = rememberCoroutineScope()
 
     val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+    val aiKeyState by viewModel.aiKeys.state.collectAsStateWithLifecycle()
     val launchHomeScanner = rememberDocumentScanner(
         onPages = { pages ->
             scope.launch {
@@ -564,6 +567,7 @@ fun MyKeepApp(
                                 onOpenDrawingCanvas = { id -> navController.navigate(Routes.drawing(id)) },
                                 onOpenVoiceRecorder = { id -> navController.navigate(Routes.voice(id)) },
                                 onLaunchExternalIntent = safeLaunchIntent,
+                                onOpenAiAssistant = { navController.navigate(Routes.AI) },
                                 onOpenNote = { id, edit ->
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val target = viewModel.repository.getNoteOnce(id)
@@ -762,6 +766,17 @@ fun MyKeepApp(
                             )
                         }
 
+                        composable(Routes.AI) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            com.example.ai.AiAssistantScreen(
+                                keys = viewModel.aiKeys,
+                                controller = viewModel.aiAssistant,
+                                notes = allNotes,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                onMessage = { viewModel.emitMessage(it) },
+                            )
+                        }
                         composable(Routes.GEMINI) {
                             GeminiBridgeScreen(
                                 viewModel = viewModel,
@@ -989,6 +1004,13 @@ fun MyKeepApp(
                             )
                             NavigationRailItem(
                                 selected = false,
+                                onClick = { navController.navigate(Routes.AI) },
+                                icon = { Icon(if (aiKeyState.configured) Icons.Default.AutoAwesome else Icons.Default.Key, contentDescription = if (aiKeyState.configured) "AI assistant" else "Add an AI key") },
+                                label = { Text(if (aiKeyState.configured) "AI" else "AI key") },
+                                modifier = Modifier.testTag("rail_ai"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
                                 onClick = {
                                     viewModel.openGeminiFromMenu()
                                     navController.navigate(Routes.GEMINI)
@@ -1035,6 +1057,7 @@ fun MyKeepApp(
                     drawerContent = {
                         MyKeepDrawerSheet(
                             homeState = homeState,
+                            aiConfigured = aiKeyState.configured,
                             onSelectSection = { section ->
                                 viewModel.setSection(section)
                                 scope.launch { drawerState.close() }
@@ -1126,6 +1149,7 @@ private fun MyKeepDrawerSheet(
     onOpenDailyNote: () -> Unit = {},
     onOpenSwitcher: () -> Unit = {},
     onOpenWebApp: () -> Unit = {},
+    aiConfigured: Boolean = false,
 ) {
     val flatTagTree = remember(homeState.tagTree) { NotesRepository.flattenTagTree(homeState.tagTree) }
 
@@ -1346,6 +1370,14 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.MEETING_NOTES) },
                 modifier = Modifier.testTag("drawer_meeting_notes"),
+            )
+            // AI is optional: without a key the only trace of it is this "Add an AI key" entry.
+            NavigationDrawerItem(
+                label = { Text(if (aiConfigured) "AI assistant" else "Add an AI key") },
+                icon = { Icon(if (aiConfigured) Icons.Default.AutoAwesome else Icons.Default.Key, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.AI) },
+                modifier = Modifier.testTag("drawer_ai"),
             )
             NavigationDrawerItem(
                 label = { Text("Ask Gemini") },

@@ -1590,6 +1590,57 @@ class MyKeepViewModel(
 
     fun closeSensitiveNote(noteId: String) = VaultSession.closeNote(noteId)
 
+    // AI assistant, bring your own key (see com.example.ai). Optional: nothing shows until a key is saved.
+    val aiKeys: com.example.ai.AiKeyStore = com.example.ai.AiKeyStore.get(appContext)
+    private val aiPort = com.example.ai.RepositoryAiPort(repository) { noteId, at -> scheduleAiReminder(noteId, at) }
+    val aiAssistant = com.example.ai.AiAssistantController(aiKeys, aiPort, viewModelScope) { requestOpenNote(it) }
+
+    private suspend fun scheduleAiReminder(noteId: String, at: Long?) {
+        if (at == null) {
+            locationManager.cancelTimeReminder(noteId)
+            return
+        }
+        val n = repository.getNoteOnce(noteId)?.note ?: return
+        locationManager.scheduleTimeReminder(noteId = noteId, noteTitle = n.title, bodyPreview = n.body.take(120), triggerAtMillis = at)
+    }
+
+    /** Opens the assistant about one note ("this note"), with an optional prompt ready to send. */
+    fun askAiAbout(noteId: String, title: String, prompt: String = "") =
+        aiAssistant.setContext(com.example.ai.AiAgent.Context(noteId, title.ifBlank { "this note" }), prompt)
+
+    /** Keeps the note as it is now in its history, before ✨ changes it. */
+    suspend fun snapshotBeforeAi(noteId: String) = repository.recordSnapshot(noteId, "Before AI")
+
+    /** Adds tags (Parent/Child paths, created when new) to a note, for ✨ "Suggest title & tags". */
+    suspend fun addTagPathsToNote(noteId: String, paths: List<String>) {
+        val existing = repository.getNoteOnce(noteId)?.tags?.map { it.id }?.toSet() ?: return
+        paths.mapNotNull { repository.ensureTagPath(it)?.id }.distinct().filter { it !in existing }
+            .forEach { repository.toggleTagOnNote(noteId, it, attach = true) }
+    }
+
+    /** Saves a ✨ result as a new note with the same tags as the one it came from. */
+    fun createNoteFromAi(title: String, body: String, items: List<String>, tagIds: List<String>) {
+        viewModelScope.launch {
+            val id = repository.createNote(
+                title = title,
+                body = body,
+                noteType = if (items.isNotEmpty()) NoteType.CHECKLIST else NoteType.TEXT,
+                checklistItems = items.map { com.example.data.repository.ChecklistSnapshotItem(it, false) },
+                tagIds = tagIds,
+            )
+            repository.recordSnapshot(id, "Created by AI")
+            emitMessage("Saved as a new note", actionLabel = "Open") { requestOpenNote(id) }
+        }
+    }
+
+    fun setAiReminder(noteId: String, at: Long) {
+        viewModelScope.launch {
+            repository.setReminderTime(listOf(noteId), at)
+            scheduleAiReminder(noteId, at)
+            emitMessage("Reminder set")
+        }
+    }
+
     // Gemini bridge (see com.example.gemini)
     val gemini = GeminiBridgeController(repository)
 

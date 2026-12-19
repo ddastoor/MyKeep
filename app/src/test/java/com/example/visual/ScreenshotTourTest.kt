@@ -20,8 +20,20 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import com.example.data.local.MyKeepDatabase
+import com.example.ai.AiHttp
+import com.example.ai.AiKeyCipher
+import com.example.ai.AiKeyStore
+import com.example.ai.AiProvider
+import com.example.ai.AiProviders
+import com.example.ai.HttpReply
+import com.example.ai.OkHttpAi
+import androidx.compose.ui.test.onNodeWithContentDescription
+import org.json.JSONArray
+import org.json.JSONObject
 import com.example.data.local.NoteType
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.GoogleDriveSyncManager
@@ -97,11 +109,22 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private lateinit var checklistNoteId: String
     private lateinit var sensitiveNoteId: String
 
+    private lateinit var aiKeys: AiKeyStore
+
+    /** Stands in for the Android keystore, which Robolectric does not have. */
+    private class TourCipher : AiKeyCipher {
+        override fun encrypt(plain: ByteArray) = byteArrayOf(1) to plain.reversedArray()
+        override fun decrypt(iv: ByteArray, data: ByteArray) = data.reversedArray()
+        override fun reset() {}
+    }
+
     @Before
     fun setup() {
         RuntimeEnvironment.setQualifiers(device.qualifiers)
         RuntimeEnvironment.setFontScale(device.fontScale)
         context = ApplicationProvider.getApplicationContext()
+        aiKeys = AiKeyStore(context.getSharedPreferences("ai_tour_${UUID.randomUUID()}", Context.MODE_PRIVATE), TourCipher())
+        AiKeyStore.setForTests(aiKeys)
         db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
             .allowMainThreadQueries()
             .setQueryExecutor(Runnable::run)
@@ -136,6 +159,8 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     @After
     fun teardown() {
         composeRule.waitForIdle()
+        AiKeyStore.setForTests(null)
+        AiProviders.http = OkHttpAi
         viewModelStore.clear()
         dataStoreScope.cancel()
         runCatching { db.close() }
@@ -205,6 +230,19 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         }
     }
 
+    /** Like [shot], but for a dialog: captures the whole screen and lints every window. */
+    private fun dialogShot(name: String) {
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        captureScreenRoboImage("build/screenshots/${device.name}/$name.png")
+        val violations = composeRule.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { LayoutLint.check(it) }
+        if (violations.isNotEmpty()) {
+            val report = File("build/screenshots/layout-lint.txt").apply { parentFile?.mkdirs() }
+            report.appendText(violations.joinToString("") { "${device.name}/$name  $it\n" })
+            lintFailures += violations.map { "$name: $it" }
+        }
+    }
+
     private val lintFailures = mutableListOf<String>()
 
     /** Fail the test on layout-lint violations when -PlayoutLintStrict (or the system property) is set. */
@@ -230,7 +268,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private val railLabels = mapOf(
         "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import Keep",
         "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
-        "drawer_gemini" to "Gemini", "drawer_organise" to "Organise", "drawer_tools" to "Tools",
+        "drawer_gemini" to "Gemini", "drawer_ai" to "AI key", "drawer_organise" to "Organise", "drawer_tools" to "Tools",
     )
 
     /** Phones use the modal drawer; wide layouts (>= 840dp) use a navigation rail instead. */
@@ -430,6 +468,34 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         )
         waitForTag("gemini_review_list")
         shot("71_gemini_review")
+    }
+
+    @Test
+    fun aiAssistant() {
+        fun gemini(part: JSONObject) = JSONObject().put("candidates", JSONArray().put(
+            JSONObject().put("content", JSONObject().put("parts", JSONArray().put(part)))))
+        val replies = ArrayDeque(listOf(
+            gemini(JSONObject().put("functionCall", JSONObject().put("name", "search_notes").put("args", JSONObject().put("query", "groceries")))),
+            gemini(JSONObject().put("text", "Your **Groceries** list still needs sourdough bread, lemons and Parmigiano-Reggiano. Oat milk and coffee beans are ticked off.")),
+        ))
+        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, (replies.removeFirstOrNull() ?: JSONObject()).toString()) }
+        launch()
+        openDrawerItem("drawer_ai")
+        waitForTag("ai_setup")
+        shot("80_ai_setup")
+        composeRule.runOnIdle { aiKeys.save(AiProvider.GEMINI, "", "test-key") }
+        waitForTag("ai_input")
+        shot("81_ai_empty_chat")
+        composeRule.onNodeWithTag("ai_input").performTextInput("What's left on my grocery list?")
+        clickTag("ai_send")
+        waitForTag("ai_reply")
+        shot("82_ai_chat")
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        waitForTag("quick_take_note_bar")
+        openNote(checklistNoteId, "Groceries")
+        clickTag("note_ai_button")
+        waitForTag("ai_note_sheet")
+        dialogShot("83_ai_note_sheet")
     }
 
     @Test

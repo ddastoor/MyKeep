@@ -93,8 +93,13 @@ fun LinkingBodyField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     /** Templates offered by the "/template" slash command, as name to text. */
     slashTemplates: List<Pair<String, String>> = emptyList(),
+    /** Told where the selection is, e.g. so ✨ AI can work on just the selected text. */
+    onSelectionChange: ((TextRange) -> Unit)? = null,
 ) {
     var field by rememberSyncedFieldValue(value)
+    if (onSelectionChange != null) {
+        androidx.compose.runtime.LaunchedEffect(field.selection) { onSelectionChange(field.selection) }
+    }
     // Slash commands: "/" at the start of a line or after a space opens the insert menu.
     val slashQuery = remember(field) {
         if (field.selection.collapsed) com.example.domain.CaptureTools.slashQuery(field.text, field.selection.end) else null

@@ -1,0 +1,542 @@
+package com.example.ai
+
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material.icons.filled.AddComment
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.example.data.local.NoteType
+import com.example.data.local.NoteWithDetails
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/*
+ * AI assistant (bring your own key). Without a key this screen is the one place that offers to
+ * add one; nothing else in the app shows AI. With a key: a chat that can search, create, change,
+ * tag, remind and organise notes in any language, with the notes it used shown as cards and an
+ * Undo for everything each answer changed. Same screen on the web (web/src/ui/AiScreen.tsx).
+ */
+
+private fun Context.fragmentActivity(): FragmentActivity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is FragmentActivity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/** Asks for the fingerprint, face or screen lock; the AI key's keystore key works for 30 seconds after. */
+fun aiAuthenticate(context: Context, title: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+    val activity = context.fragmentActivity() ?: return onError("Can't show the unlock prompt here")
+    val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(context), object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
+        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onError(errString.toString())
+    })
+    val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) BIOMETRIC_STRONG or DEVICE_CREDENTIAL else BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+    val info = BiometricPrompt.PromptInfo.Builder()
+        .setTitle(title)
+        .setSubtitle("Use your fingerprint, face or screen lock")
+        .setAllowedAuthenticators(authenticators)
+        .build()
+    runCatching { prompt.authenticate(info) }.onFailure { onError(it.message ?: "Couldn't unlock") }
+}
+
+/** **bold** and "- " bullets, enough for the assistant's short replies. */
+fun simpleMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    text.lines().forEachIndexed { i, raw ->
+        if (i > 0) append('\n')
+        val line = Regex("^\\s*[-*]\\s+").replace(raw) { "• " }.removePrefix("### ").removePrefix("## ").removePrefix("# ")
+        var rest = line
+        while (true) {
+            val start = rest.indexOf("**")
+            val end = if (start >= 0) rest.indexOf("**", start + 2) else -1
+            if (start < 0 || end < 0) { append(rest); break }
+            append(rest.substring(0, start))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(rest.substring(start + 2, end)) }
+            rest = rest.substring(end + 2)
+        }
+    }
+}
+
+@Composable
+fun AiAssistantScreen(
+    keys: AiKeyStore,
+    controller: AiAssistantController,
+    notes: List<NoteWithDetails>,
+    onBack: () -> Unit,
+    onOpenNote: (String) -> Unit,
+    onMessage: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by keys.state.collectAsState()
+    var settings by remember { mutableStateOf(false) }
+    LaunchedEffect(state.unlocked) {
+        while (state.unlocked) { delay(30_000); keys.lockIfIdle() }
+    }
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().testTag("ai_screen")) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text(if (state.configured) "AI assistant" else "Add an AI key", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (state.unlocked) IconButton(onClick = { keys.lock() }, modifier = Modifier.testTag("ai_lock")) { Icon(Icons.Default.Lock, contentDescription = "Lock the AI key") }
+            if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
+        }
+        when {
+            !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
+            !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
+            else -> AiChat(controller, keys, notes, onOpenNote, onMessage)
+        }
+    }
+    if (settings) AiSettingsDialog(keys, onClose = { settings = false }, onDeleted = { controller.clear(); onMessage("AI key deleted") })
+}
+
+@Composable
+fun AiUnlockCard(keys: AiKeyStore, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val state by keys.state.collectAsState()
+    var error by remember { mutableStateOf<String?>(null) }
+    Card(modifier.fillMaxWidth().testTag("ai_unlock")) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Your ${state.provider?.label ?: "AI"} key is locked.", style = MaterialTheme.typography.titleMedium)
+            Text("Unlock it with your fingerprint, face or screen lock. It locks again after ${state.idleMinutes} minutes without use.", style = MaterialTheme.typography.bodyMedium)
+            Button(
+                onClick = {
+                    error = null
+                    aiAuthenticate(context, "Unlock your AI key", onSuccess = {
+                        if (!keys.unlock()) error = "Couldn't open the key. If you changed your screen lock, delete the key in AI settings and add it again."
+                    }, onError = { error = it })
+                },
+                modifier = Modifier.testTag("ai_unlock_button"),
+            ) { Icon(Icons.Default.Fingerprint, null); Spacer(Modifier.size(8.dp)); Text("Unlock") }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+// ---------------- Setup ----------------
+@Composable
+fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier, onCancel: (() -> Unit)? = null) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var provider by rememberSaveable { mutableStateOf(AiProvider.GEMINI) }
+    var key by remember { mutableStateOf("") }
+    var model by rememberSaveable(provider) { mutableStateOf(provider.defaultModel) }
+    var models by remember(provider) { mutableStateOf<List<String>>(emptyList()) }
+    var test by remember(provider) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var providerMenu by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
+    val secure = remember { AiKeyStore.isDeviceSecure(context) }
+
+    suspend fun runTest(): Boolean {
+        busy = true
+        val r = AiProviders.testKey(provider, key.trim())
+        busy = false
+        return when (r) {
+            is AiProviders.KeyTest.Ok -> { models = r.models; test = true to "The key works." + if (r.models.isNotEmpty()) " ${r.models.size} models available." else ""; true }
+            is AiProviders.KeyTest.Failed -> { test = false to r.reason; false }
+        }
+    }
+
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("ai_setup"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (onCancel == null) {
+            Text(
+                "MyKeep's AI features are optional. Bring your own key from Google, OpenAI or Anthropic and you get an assistant that understands requests in any language: it finds notes, answers questions about them, writes lists, sets reminders, tags and tidies up. Inside a note, ✨ summarises, translates, fixes grammar, pulls out to-dos and reads text from photos.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Box {
+            OutlinedButton(onClick = { providerMenu = true }, modifier = Modifier.fillMaxWidth().testTag("ai_provider")) { Text("Service: ${provider.label}") }
+            DropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
+                AiProvider.entries.forEach { p -> DropdownMenuItem(text = { Text(p.label) }, onClick = { provider = p; providerMenu = false }) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyUrl))) } }, modifier = Modifier.testTag("ai_get_key")) {
+                Icon(Icons.Default.Key, null); Spacer(Modifier.size(6.dp)); Text(if (provider == AiProvider.GEMINI) "Get a free key" else "Get a key")
+            }
+            Text(
+                if (provider == AiProvider.GEMINI) "Sign in to Google AI Studio and tap Create API key. It's free." else "Paid by use on your own account.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+            )
+        }
+        OutlinedTextField(
+            value = key, onValueChange = { key = it; test = null }, label = { Text("API key") }, placeholder = { Text(provider.keyHint) },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            modifier = Modifier.fillMaxWidth().testTag("ai_key"),
+        )
+        Box {
+            OutlinedTextField(
+                value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true,
+                trailingIcon = { TextButton(onClick = { modelMenu = true }) { Text("Pick") } },
+                modifier = Modifier.fillMaxWidth().testTag("ai_model"),
+            )
+            DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                (provider.models + models).distinct().take(40).forEach { m -> DropdownMenuItem(text = { Text(m) }, onClick = { model = m; modelMenu = false }) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch { runTest() } }, enabled = key.trim().length >= 10 && !busy, modifier = Modifier.testTag("ai_test")) {
+                Text(if (busy) "Checking…" else "Test key")
+            }
+            test?.let { (ok, text) ->
+                Text((if (ok) "✓ " else "") + text, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).testTag("ai_test_result"))
+            }
+        }
+        Text("Protect the key", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "The key is encrypted with a key that never leaves this phone, and opens only with your fingerprint, face or screen lock. It's never synced, backed up or exported, and it locks itself after a while without use. On the web, MyKeep uses a password instead.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!secure) {
+            Text("Set a screen lock (PIN, pattern or password) on this phone first. MyKeep needs it to protect your key.", color = MaterialTheme.colorScheme.error)
+        }
+        if (provider == AiProvider.GEMINI) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Info, null, modifier = Modifier.size(18.dp))
+                    Text("With a free Gemini key, Google may use what you send to improve its products. Use a paid (billing-enabled) key if your notes are sensitive. Locked notes are never sent.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        var saveError by remember { mutableStateOf<String?>(null) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
+            onCancel?.let { TextButton(onClick = it) { Text("Cancel") } }
+            Button(
+                onClick = {
+                    scope.launch {
+                        saveError = null
+                        if (test?.first != true && !runTest()) return@launch
+                        aiAuthenticate(context, "Protect your AI key", onSuccess = {
+                            if (keys.save(provider, model, key)) { key = ""; onSaved() }
+                            else saveError = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
+                        }, onError = { saveError = it })
+                    }
+                },
+                enabled = secure && key.trim().length >= 10 && !busy,
+                modifier = Modifier.testTag("ai_save"),
+            ) { Text("Save key") }
+        }
+        saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+// ---------------- Settings ----------------
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: () -> Unit) {
+    val state by keys.state.collectAsState()
+    var replace by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf(state.model) }
+    if (replace) {
+        AlertDialog(
+            onDismissRequest = onClose, confirmButton = {}, title = { Text("Change AI key") },
+            text = { AiSetup(keys, onSaved = onClose, onCancel = onClose, modifier = Modifier.height(520.dp)) },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = { keys.setModel(model); onClose() },
+        confirmButton = { TextButton(onClick = { keys.setModel(model); onClose() }) { Text("Done") } },
+        title = { Text("AI settings") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).testTag("ai_settings_dialog"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${state.provider?.label} key, saved ${java.text.DateFormat.getDateInstance().format(java.util.Date(state.savedAt))}. ${if (state.unlocked) "Unlocked now." else "Locked."}")
+                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Lock after this long without use", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(5, 15, 30, 60, 240).forEach { m ->
+                        androidx.compose.material3.FilterChip(
+                            selected = state.idleMinutes == m, onClick = { keys.setIdleMinutes(m) },
+                            label = { Text(if (m < 60) "$m min" else "${m / 60} h") },
+                        )
+                    }
+                }
+                if (state.savedPrompts.isNotEmpty()) {
+                    Text("Saved prompts (tap to remove)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.savedPrompts.forEach { p ->
+                            InputChip(selected = false, onClick = { keys.removePrompt(p) }, label = { Text(p, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(16.dp)) })
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { replace = true }, modifier = Modifier.testTag("ai_change_key")) { Text("Change key") }
+                    if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
+                    OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
+                }
+                Text("Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+    )
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete the AI key?") },
+            text = { Text("AI features will be hidden until you add a key again. Your notes aren't affected.") },
+            confirmButton = { TextButton(onClick = { keys.delete(); confirmDelete = false; onDeleted(); onClose() }, modifier = Modifier.testTag("ai_delete_confirm")) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+// ---------------- Chat ----------------
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiChat(
+    controller: AiAssistantController,
+    keys: AiKeyStore,
+    notes: List<NoteWithDetails>,
+    onOpenNote: (String) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val chat by controller.state.collectAsState()
+    val keyState by keys.state.collectAsState()
+    var text by rememberSaveable { mutableStateOf(controller.takeDraft()) }
+    val images = remember { mutableStateListOf<AiImage>() }
+    val listState = rememberLazyListState()
+    val byId = remember(notes) { notes.associateBy { it.note.id } }
+    LaunchedEffect(chat.entries.size, chat.busy) { if (chat.entries.isNotEmpty()) listState.animateScrollToItem(chat.entries.size + 1) }
+
+    fun addImage(load: () -> AiImage?) {
+        scope.launch {
+            val img = withContext(Dispatchers.IO) { load() }
+            if (img == null) onMessage("Couldn't read that image") else if (images.size < 4) images += img
+        }
+    }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { u -> addImage { AiImages.fromUri(context, u) } } }
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val f = cameraFile
+        cameraFile = null
+        if (saved && f != null) addImage { AiImages.fromFile(f.absolutePath).also { f.delete() } } else f?.delete()
+    }
+    fun submit(t: String = text) {
+        if (t.isBlank() && images.isEmpty()) return
+        controller.send(t, images.toList())
+        text = ""
+        images.clear()
+    }
+
+    Column(Modifier.fillMaxSize().imePadding().testTag("ai_chat")) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                chat.context?.let { c ->
+                    InputChip(selected = true, onClick = { controller.setContext(null) }, label = { Text("About: ${c.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Stop using this note", Modifier.size(16.dp)) })
+                }
+                if (chat.entries.isEmpty()) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AiAgent.STARTER_PROMPTS.forEach { p -> AssistChip(onClick = { submit(p) }, label = { Text(p) }) }
+                            }
+                        }
+                    }
+                }
+            }
+            items(chat.entries, key = { it.id }) { e -> ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }) }
+            item {
+                chat.busy?.let { step ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_busy")) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(step, modifier = Modifier.weight(1f, fill = false))
+                        TextButton(onClick = { controller.stop() }) { Text("Stop") }
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            if (keyState.savedPrompts.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(keyState.savedPrompts) { p -> AssistChip(onClick = { submit(p) }, label = { Text(p, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp)) }) }
+                }
+            }
+            if (images.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    images.forEachIndexed { i, _ -> InputChip(selected = false, onClick = { images.removeAt(i) }, label = { Text("Photo ${i + 1}") }, trailingIcon = { Icon(Icons.Default.Close, "Remove photo", Modifier.size(16.dp)) }) }
+                }
+            }
+            OutlinedTextField(
+                value = text, onValueChange = { text = it }, placeholder = { Text("Ask or tell MyKeep anything…") },
+                maxLines = 5, modifier = Modifier.fillMaxWidth().testTag("ai_input"),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add a photo")
+                }
+                IconButton(onClick = {
+                    val f = AiImages.cameraFile(context)
+                    cameraFile = f
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                    runCatching { takePhoto.launch(uri) }.onFailure { cameraFile = null; onMessage("No camera app found") }
+                }, modifier = Modifier.testTag("ai_camera")) { Icon(Icons.Default.CameraAlt, contentDescription = "Take a photo") }
+                IconButton(onClick = { keys.savePrompt(text); onMessage("Prompt saved") }, enabled = text.isNotBlank()) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = "Save this prompt")
+                }
+                if (chat.entries.isNotEmpty()) IconButton(onClick = { controller.clear() }, modifier = Modifier.testTag("ai_new_chat")) {
+                    Icon(Icons.Default.AddComment, contentDescription = "New chat")
+                }
+                Spacer(Modifier.weight(1f))
+                FilledIconButton(onClick = { submit() }, enabled = chat.busy == null && (text.isNotBlank() || images.isNotEmpty()), modifier = Modifier.testTag("ai_send")) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpenNote: (String) -> Unit, onUndo: (ChatEntry.Ai) -> Unit) {
+    when (e) {
+        is ChatEntry.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)) {
+                Text(e.text + if (e.images > 0) " · ${e.images} photo${if (e.images > 1) "s" else ""}" else "", modifier = Modifier.padding(12.dp))
+            }
+        }
+        is ChatEntry.Error -> Text(e.text, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_error"))
+        is ChatEntry.Ai -> Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp),
+            modifier = Modifier.fillMaxWidth().testTag("ai_reply"),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(simpleMarkdown(e.text))
+                e.effects.actions.forEach { a ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(a, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                e.effects.sources.take(12).mapNotNull { notes[it] }.filter { !it.note.isPrivate }.forEach { d ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenNote(d.note.id) }.testTag("ai_source"),
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(d.note.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val preview = if (d.note.noteType == NoteType.CHECKLIST) d.sortedChecklist.take(3).joinToString("  ") { (if (it.isChecked) "☑ " else "☐ ") + it.text }
+                            else d.note.body.replace(Regex("\\s+"), " ").take(90)
+                            Text(
+                                (if (d.note.isTrashed) "In trash · " else if (d.note.isArchived) "Archived · " else "") + preview,
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (e.effects.changed) {
+                    if (e.undone) Text("Undone", style = MaterialTheme.typography.bodySmall)
+                    else TextButton(onClick = { onUndo(e) }, modifier = Modifier.testTag("ai_undo")) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, null, Modifier.size(18.dp)); Spacer(Modifier.size(4.dp)); Text("Undo")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The ✨ icon used for every AI entry point. */
+val AiIcon = Icons.Default.AutoAwesome
