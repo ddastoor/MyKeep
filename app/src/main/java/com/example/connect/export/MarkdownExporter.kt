@@ -44,7 +44,7 @@ object MarkdownExporter {
     private fun isoFormat() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
 
     fun shouldExport(details: NoteWithDetails, includeArchived: Boolean): Boolean =
-        !details.note.isTrashed && !details.note.isLocked && (includeArchived || !details.note.isArchived)
+        !details.note.isTrashed && !details.note.isPrivate && (includeArchived || !details.note.isArchived)
 
     fun tagPath(tag: TagEntity, tagMap: Map<String, TagEntity>): String =
         NotesRepository.breadcrumbForTag(tag.id, tagMap)

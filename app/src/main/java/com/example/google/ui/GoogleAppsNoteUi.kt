@@ -181,7 +181,7 @@ fun GoogleAppsNoteDialog(
         exporting = true
         scope.launch {
             // Re-read so edits saved just before sending are included (locked notes never get here).
-            val fresh = repository.getNoteOnce(details.note.id)?.takeIf { !it.note.isLocked } ?: details
+            val fresh = repository.getNoteOnce(details.note.id)?.takeIf { !it.note.isPrivate } ?: details
             GoogleDocsExport(dao).send(fresh, token)
                 .onSuccess { result ->
                     onShowMessage(if (result.updatedExisting) "Updated the Google Doc" else "Sent to Google Docs")
@@ -274,8 +274,8 @@ fun GoogleAppsNoteDialog(
                     tag = "google_action_send_docs",
                 ) {
                     if (exporting) return@ActionRow
-                    if (details.note.isLocked) {
-                        onShowMessage("Vault notes stay on this phone. Unlock the note to send it to Google Docs.")
+                    if (details.note.isPrivate) {
+                        onShowMessage("Vault and password-protected notes stay on this phone.")
                         return@ActionRow
                     }
                     beforeExport()
@@ -427,7 +427,7 @@ fun PersonNotesDialog(
                 )
                 Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     mentioned.forEach { d ->
-                        val locked = d.note.isLocked
+                        val locked = d.note.isPrivate
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

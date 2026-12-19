@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "ffc68d38e42536b9050233c0e093328d",
+    "identityHash": "9afe3608017537401d3cf928f3ca9307",
     "entities": [
       {
         "tableName": "notes",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `noteType` TEXT NOT NULL, `colorKey` TEXT NOT NULL, `isPinned` INTEGER NOT NULL, `isArchived` INTEGER NOT NULL, `isTrashed` INTEGER NOT NULL, `isLocked` INTEGER NOT NULL, `reminderTimeMillis` INTEGER, `locationName` TEXT, `locationAddress` TEXT, `locationLat` REAL, `locationLng` REAL, `locationRadiusMeters` REAL NOT NULL, `isGeofenceActive` INTEGER NOT NULL, `calendarEventId` INTEGER, `autoSyncCalendar` INTEGER NOT NULL, `sourceFingerprint` TEXT, `recurrenceRule` TEXT, `nextResetAt` INTEGER, `lastResetAt` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `isDirty` INTEGER NOT NULL, `lastOpenedAt` INTEGER NOT NULL DEFAULT 0, `pinnedToLockScreen` INTEGER NOT NULL DEFAULT 0, `attachedEventId` INTEGER, `attachedEventTitle` TEXT, `attachedEventStart` INTEGER, `googleDocId` TEXT, `sourceUrl` TEXT, `sourceLabel` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `noteType` TEXT NOT NULL, `colorKey` TEXT NOT NULL, `isPinned` INTEGER NOT NULL, `isArchived` INTEGER NOT NULL, `isTrashed` INTEGER NOT NULL, `isLocked` INTEGER NOT NULL, `reminderTimeMillis` INTEGER, `locationName` TEXT, `locationAddress` TEXT, `locationLat` REAL, `locationLng` REAL, `locationRadiusMeters` REAL NOT NULL, `isGeofenceActive` INTEGER NOT NULL, `calendarEventId` INTEGER, `autoSyncCalendar` INTEGER NOT NULL, `sourceFingerprint` TEXT, `recurrenceRule` TEXT, `nextResetAt` INTEGER, `lastResetAt` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `isDirty` INTEGER NOT NULL, `lastOpenedAt` INTEGER NOT NULL DEFAULT 0, `pinnedToLockScreen` INTEGER NOT NULL DEFAULT 0, `sensitiveKey` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -163,33 +163,8 @@
             "defaultValue": "0"
           },
           {
-            "fieldPath": "attachedEventId",
-            "columnName": "attachedEventId",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "attachedEventTitle",
-            "columnName": "attachedEventTitle",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "attachedEventStart",
-            "columnName": "attachedEventStart",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "googleDocId",
-            "columnName": "googleDocId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "sourceUrl",
-            "columnName": "sourceUrl",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "sourceLabel",
-            "columnName": "sourceLabel",
+            "fieldPath": "sensitiveKey",
+            "columnName": "sensitiveKey",
             "affinity": "TEXT"
           }
         ],
@@ -754,157 +729,11 @@
             ]
           }
         ]
-      },
-      {
-        "tableName": "google_task_links",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`itemId` TEXT NOT NULL, `noteId` TEXT NOT NULL, `taskListId` TEXT NOT NULL, `taskId` TEXT NOT NULL, `syncedTitle` TEXT NOT NULL, `syncedChecked` INTEGER NOT NULL, `syncedDue` TEXT, `syncedAt` INTEGER NOT NULL, PRIMARY KEY(`itemId`))",
-        "fields": [
-          {
-            "fieldPath": "itemId",
-            "columnName": "itemId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "noteId",
-            "columnName": "noteId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "taskListId",
-            "columnName": "taskListId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "taskId",
-            "columnName": "taskId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "syncedTitle",
-            "columnName": "syncedTitle",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "syncedChecked",
-            "columnName": "syncedChecked",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "syncedDue",
-            "columnName": "syncedDue",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "syncedAt",
-            "columnName": "syncedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "itemId"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_google_task_links_noteId",
-            "unique": false,
-            "columnNames": [
-              "noteId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_google_task_links_noteId` ON `${TABLE_NAME}` (`noteId`)"
-          },
-          {
-            "name": "index_google_task_links_taskId",
-            "unique": false,
-            "columnNames": [
-              "taskId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_google_task_links_taskId` ON `${TABLE_NAME}` (`taskId`)"
-          }
-        ]
-      },
-      {
-        "tableName": "note_contacts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`noteId` TEXT NOT NULL, `contactKey` TEXT NOT NULL, `displayName` TEXT NOT NULL, `phone` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`noteId`, `contactKey`), FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "noteId",
-            "columnName": "noteId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "contactKey",
-            "columnName": "contactKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "displayName",
-            "columnName": "displayName",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "phone",
-            "columnName": "phone",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "noteId",
-            "contactKey"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_note_contacts_contactKey",
-            "unique": false,
-            "columnNames": [
-              "contactKey"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_note_contacts_contactKey` ON `${TABLE_NAME}` (`contactKey`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "notes",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "noteId"
-            ],
-            "referencedColumns": [
-              "id"
-            ]
-          }
-        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ffc68d38e42536b9050233c0e093328d')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9afe3608017537401d3cf928f3ca9307')"
     ]
   }
 }

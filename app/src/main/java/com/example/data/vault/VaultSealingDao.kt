@@ -25,42 +25,48 @@ import javax.crypto.SecretKey
  * is stored as is and sealed at the next unlock (see `NotesRepository.sealLockedNotes`).
  * For a note that isn't locked, sealed text is opened when the key is there. If it can't be opened
  * the note stays locked rather than lose its content.
+ *
+ * A sensitive note (one with its own password, see [SensitiveNotes]) follows the same rules with
+ * its own key in place of the vault key; that key is open only while the note is being viewed.
  */
 class VaultSealingDao(
     private val raw: MyKeepDao,
     private val session: StateFlow<VaultSession.State>,
 ) : MyKeepDao by raw {
 
-    private val key: SecretKey? get() = session.value.key
+    private fun keyFor(note: NoteEntity): SecretKey? = session.value.keyFor(note)
 
     // ---- reads ----
 
     override fun observeAllNotesWithDetails(): Flow<List<NoteWithDetails>> =
-        combine(raw.observeAllNotesWithDetails(), session) { list, s -> list.map { openDetails(it, s.key) } }
+        combine(raw.observeAllNotesWithDetails(), session) { list, s -> list.map { openDetails(it, s.keyFor(it.note)) } }
 
     override suspend fun getAllNotesWithDetailsOnce(): List<NoteWithDetails> =
-        raw.getAllNotesWithDetailsOnce().map { openDetails(it, key) }
+        raw.getAllNotesWithDetailsOnce().map { openDetails(it, keyFor(it.note)) }
 
     override fun observeNoteById(noteId: String): Flow<NoteWithDetails?> =
-        combine(raw.observeNoteById(noteId), session) { d, s -> d?.let { openDetails(it, s.key) } }
+        combine(raw.observeNoteById(noteId), session) { d, s -> d?.let { openDetails(it, s.keyFor(it.note)) } }
 
     override suspend fun getNoteByIdOnce(noteId: String): NoteWithDetails? =
-        raw.getNoteByIdOnce(noteId)?.let { openDetails(it, key) }
+        raw.getNoteByIdOnce(noteId)?.let { openDetails(it, keyFor(it.note)) }
 
     override suspend fun getNotesDueForReset(now: Long): List<NoteWithDetails> =
-        raw.getNotesDueForReset(now).map { openDetails(it, key) }
+        raw.getNotesDueForReset(now).map { openDetails(it, keyFor(it.note)) }
 
     override suspend fun getLockScreenNotes(): List<NoteWithDetails> =
-        raw.getLockScreenNotes().map { openDetails(it, key) }
+        raw.getLockScreenNotes().map { openDetails(it, keyFor(it.note)) }
 
     override suspend fun getTitledNotesOnce(): List<NoteEntity> =
-        raw.getTitledNotesOnce().map { openNote(it, key) }.filter { it.title.isNotBlank() }
+        raw.getTitledNotesOnce().map { openNote(it, keyFor(it)) }.filter { it.title.isNotBlank() }
 
     override suspend fun findNoteByFingerprint(fingerprint: String): NoteEntity? =
-        raw.findNoteByFingerprint(fingerprint)?.let { openNote(it, key) }
+        raw.findNoteByFingerprint(fingerprint)?.let { openNote(it, keyFor(it)) }
 
     override fun observeVersionsForNote(noteId: String): Flow<List<NoteVersionEntity>> =
-        combine(raw.observeVersionsForNote(noteId), session) { list, s -> list.map { openVersion(it, s.key) } }
+        combine(raw.observeVersionsForNote(noteId), session) { list, s ->
+            val k = raw.getNoteByIdOnce(noteId)?.note?.let { s.keyFor(it) }
+            list.map { openVersion(it, k) }
+        }
 
     // ---- writes ----
 
@@ -76,8 +82,8 @@ class VaultSealingDao(
 
     override suspend fun insertVersion(version: NoteVersionEntity) {
         val stored = raw.getNoteByIdOnce(version.noteId)
-        val k = key
-        val locked = stored?.note?.isLocked == true
+        val k = stored?.note?.let { keyFor(it) }
+        val locked = stored?.note?.isPrivate == true
         if (locked && stored != null && !stored.canOpenAll(k)) {
             // Built from a masked read: an empty snapshot is worthless, and the real one can't be made.
             return
@@ -94,8 +100,8 @@ class VaultSealingDao(
     override suspend fun upsertAttachment(attachment: AttachmentEntity) {
         val stored = raw.getNoteByIdOnce(attachment.noteId)
         val previous = stored?.attachments?.firstOrNull { it.id == attachment.id }
-        val locked = stored?.note?.isLocked == true
-        val k = key
+        val locked = stored?.note?.isPrivate == true
+        val k = stored?.note?.let { keyFor(it) }
         raw.upsertAttachment(
             attachment.copy(
                 caption = writeField(attachment.caption, previous?.caption, locked, k),
@@ -107,26 +113,37 @@ class VaultSealingDao(
     override suspend fun setAttachmentTranscript(attachmentId: String, transcript: String) {
         val owner = raw.getAllNotesWithDetailsOnce().firstOrNull { d -> d.attachments.any { it.id == attachmentId } }
         val previous = owner?.attachments?.firstOrNull { it.id == attachmentId }
-        val locked = owner?.note?.isLocked == true
-        raw.setAttachmentTranscript(attachmentId, writeField(transcript, previous?.transcript, locked, key))
+        val locked = owner?.note?.isPrivate == true
+        raw.setAttachmentTranscript(attachmentId, writeField(transcript, previous?.transcript, locked, owner?.note?.let { keyFor(it) }))
     }
 
-    private suspend fun sealNote(note: NoteEntity): NoteEntity {
-        val k = key
-        val stored = raw.getNoteByIdOnce(note.id)?.note
-        val title = writeField(note.title, stored?.title, note.isLocked, k)
-        val body = writeField(note.body, stored?.body, note.isLocked, k)
+    private suspend fun sealNote(incoming: NoteEntity): NoteEntity {
+        val stored = raw.getNoteByIdOnce(incoming.id)?.note
+        // A note's own password is removed by NotesRepository.removeSensitivePassword, underneath this
+        // layer. A write that drops it but carries no readable text (a blank, masked read, or
+        // ciphertext) keeps it; one that carries plain text is a removal synced from another device.
+        fun blankOrSealed(v: String) = v.isEmpty() || VaultCrypto.isSealed(v)
+        val note = if (incoming.sensitiveKey == null && stored?.sensitiveKey != null &&
+            blankOrSealed(incoming.title) && blankOrSealed(incoming.body)
+        ) {
+            incoming.copy(sensitiveKey = stored.sensitiveKey)
+        } else {
+            incoming
+        }
+        val k = keyFor(note)
+        val title = writeField(note.title, stored?.title, note.isPrivate, k)
+        val body = writeField(note.body, stored?.body, note.isPrivate, k)
         // A note whose text is still sealed can't be shown unlocked, so it keeps its lock.
-        val stillSealed = VaultCrypto.isSealed(title) || VaultCrypto.isSealed(body)
+        val stillSealed = !note.isSensitive && (VaultCrypto.isSealed(title) || VaultCrypto.isSealed(body))
         return note.copy(title = title, body = body, isLocked = note.isLocked || stillSealed)
     }
 
     private suspend fun sealItems(items: List<ChecklistItemEntity>): List<ChecklistItemEntity> {
         if (items.isEmpty()) return items
-        val k = key
         return items.groupBy { it.noteId }.flatMap { (noteId, group) ->
             val stored = raw.getNoteByIdOnce(noteId)
-            val locked = stored?.note?.isLocked == true
+            val locked = stored?.note?.isPrivate == true
+            val k = stored?.note?.let { keyFor(it) }
             val previous = stored?.checklistItems.orEmpty().associateBy { it.id }
             group.map { it.copy(text = writeField(it.text, previous[it.id]?.text, locked, k)) }
         }.let { sealed ->
@@ -202,7 +219,7 @@ fun NoteWithDetails.canOpenAll(key: SecretKey?): Boolean {
 
 /** True when this locked note still has text stored in the clear. */
 fun NoteWithDetails.hasPlainLockedText(): Boolean {
-    if (!note.isLocked) return false
+    if (!note.isPrivate) return false
     fun plain(s: String) = s.isNotEmpty() && !VaultCrypto.isSealed(s)
     return plain(note.title) || plain(note.body) ||
         checklistItems.any { plain(it.text) } ||

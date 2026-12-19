@@ -66,6 +66,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import com.example.data.preferences.VaultKeyMismatchException
 import com.example.data.vault.VaultSession
+import com.example.data.vault.SensitiveNotes
+import com.example.data.preferences.PinLockoutPolicy
 import javax.crypto.SecretKey
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -1147,6 +1149,65 @@ class MyKeepViewModel(
         }
     }
 
+    // Sensitive notes (each with its own password)
+    private val sensitiveFailures = mutableMapOf<String, Pair<Int, Long>>()
+
+    /**
+     * Opens a sensitive note with its own [password] until the note is closed. Wrong passwords
+     * count towards the same back-off as the vault PIN, per note.
+     */
+    suspend fun openSensitiveNote(noteId: String, password: String, now: Long = System.currentTimeMillis()): Boolean {
+        val (failed, until) = sensitiveFailures[noteId] ?: (0 to 0L)
+        if (until > now) {
+            emitMessage("Too many wrong passwords. Try again in ${(until - now + 999) / 1000}s.")
+            return false
+        }
+        val key = repository.openSensitiveNote(noteId, password)
+        if (key == null) {
+            val count = failed + 1
+            val lockout = PinLockoutPolicy.lockoutMillisAfter(count)
+            sensitiveFailures[noteId] = count to (if (lockout > 0) now + lockout else 0L)
+            if (lockout > 0) emitMessage("Too many wrong passwords. Note locked for ${(lockout + 999) / 1000}s.")
+            return false
+        }
+        sensitiveFailures.remove(noteId)
+        VaultSession.openNote(noteId, key)
+        return true
+    }
+
+    fun closeSensitiveNote(noteId: String) = VaultSession.closeNote(noteId)
+
+    /** Makes a note sensitive: it gets its own [password] and is encrypted with its own key. */
+    fun setNotePassword(noteId: String, password: String) {
+        viewModelScope.launch {
+            if (password.length < SensitiveNotes.MIN_PASSWORD_LENGTH) {
+                emitMessage("Use at least ${SensitiveNotes.MIN_PASSWORD_LENGTH} characters.")
+                return@launch
+            }
+            val protection = SensitiveNotes.protect(password)
+            // Keep the note open on screen while its text is re-encrypted with the new key.
+            VaultSession.openNote(noteId, protection.key)
+            if (repository.setSensitivePassword(noteId, protection)) {
+                emitMessage("Note is now sensitive. It opens only with its password.")
+            } else {
+                VaultSession.closeNote(noteId)
+                emitMessage("Unlock the vault first to give this note a password.")
+            }
+        }
+    }
+
+    /** Turns a sensitive note back into an ordinary note. */
+    fun removeNotePassword(noteId: String) {
+        viewModelScope.launch {
+            if (repository.removeSensitivePassword(noteId)) {
+                VaultSession.closeNote(noteId)
+                emitMessage("Password removed. This is an ordinary note again.")
+            } else {
+                emitMessage("Open the note with its password first.")
+            }
+        }
+    }
+
     fun setBiometricEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setBiometricEnabled(enabled)
@@ -1194,8 +1255,8 @@ class MyKeepViewModel(
 
     fun setPinnedToLockScreen(details: NoteWithDetails, pinned: Boolean) {
         viewModelScope.launch {
-            if (pinned && details.note.isLocked) {
-                emitMessage("Vault notes can't be shown on the lock screen.")
+            if (pinned && details.note.isPrivate) {
+                emitMessage("Vault and sensitive notes can't be shown on the lock screen.")
                 return@launch
             }
             repository.setPinnedToLockScreen(details.note.id, pinned)

@@ -79,7 +79,7 @@ class GoogleTasksSync(
     private suspend fun localItems(): List<LocalTaskItem> =
         dao.getAllNotesWithDetailsOnce().flatMap { details ->
             val note = details.note
-            val syncable = note.noteType == NoteType.CHECKLIST && !note.isTrashed && !note.isLocked
+            val syncable = note.noteType == NoteType.CHECKLIST && !note.isTrashed && !note.isPrivate
             details.checklistItems.map { item ->
                 LocalTaskItem(
                     itemId = item.id,

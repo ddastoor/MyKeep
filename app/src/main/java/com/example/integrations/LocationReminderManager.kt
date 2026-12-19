@@ -142,7 +142,7 @@ internal fun BroadcastReceiver.postRespectingVault(
             MyKeepDatabase.getInstance(appContext).dao().getNoteByIdOnce(noteId)?.note
         }.getOrNull()
         if (note?.isTrashed == true) return
-        val (title, text) = if (note?.isLocked == true) {
+        val (title, text) = if (note?.isPrivate == true) {
             (if (isLocationArrival) content(null).first else "Vault reminder") to
                 "A locked note has a reminder. Unlock MyKeep to read it."
         } else {

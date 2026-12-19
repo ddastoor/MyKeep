@@ -159,6 +159,7 @@ class MyKeepMigrationTest {
         val db = openCurrent()
         try {
             assertEquals(ALL_MIGRATIONS.size + 1, db.openHelper.readableDatabase.version)
+            assertEquals(null, runBlocking { db.dao().getNoteByIdOnce("n1") }!!.note.sensitiveKey)
             val details = runBlocking { db.dao().getNoteByIdOnce("n1") }!!
             assertEquals("Car memo", details.note.title)
             assertEquals("Errands", details.note.body)
@@ -199,8 +200,8 @@ class MyKeepMigrationTest {
     }
 
     @Test
-    fun `a version 4 database gains calendar, Google Docs, source, Tasks and contact fields`() {
-        createDatabaseAtVersion(4) {
+    fun `a version 5 database gains calendar, Google Docs, source, Tasks and contact fields`() {
+        createDatabaseAtVersion(5) {
             execSQL(
                 """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
                    reminderTimeMillis, locationRadiusMeters, isGeofenceActive, calendarEventId, autoSyncCalendar,

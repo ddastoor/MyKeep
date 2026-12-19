@@ -50,7 +50,7 @@ object AssistantActions {
     fun findNote(notes: List<NoteEntity>, spokenName: String, preferChecklist: Boolean): NoteEntity? {
         val wanted = normalize(spokenName)
         if (wanted.isBlank()) return null
-        val candidates = notes.filter { !it.isTrashed && !it.isLocked && it.title.isNotBlank() }
+        val candidates = notes.filter { !it.isTrashed && !it.isPrivate && it.title.isNotBlank() }
         fun score(note: NoteEntity): Int {
             val title = normalize(note.title)
             val base = when {

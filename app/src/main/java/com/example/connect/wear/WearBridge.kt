@@ -27,7 +27,7 @@ object WearBridge {
     /** Checklists the watch shows: active, not in the vault, pinned first, then most recently changed. */
     fun checklistsForWatch(notes: List<NoteWithDetails>): List<WearChecklist> =
         notes.asSequence()
-            .filter { !it.note.isTrashed && !it.note.isArchived && !it.note.isLocked }
+            .filter { !it.note.isTrashed && !it.note.isArchived && !it.note.isPrivate }
             .filter { it.note.noteType == NoteType.CHECKLIST && it.checklistItems.isNotEmpty() }
             .sortedWith(compareByDescending<NoteWithDetails> { it.note.isPinned }.thenByDescending { it.note.updatedAt })
             .take(MAX_LISTS)
@@ -63,7 +63,7 @@ object WearBridge {
         is WearCommand.Toggle -> {
             val d = repository.getNoteOnce(command.noteId)
             val item = d?.checklistItems?.firstOrNull { it.id == command.itemId }
-            if (d == null || item == null || d.note.isLocked || item.isChecked == command.checked) {
+            if (d == null || item == null || d.note.isPrivate || item.isChecked == command.checked) {
                 false
             } else {
                 repository.toggleChecklistItem(command.noteId, command.itemId)
@@ -73,7 +73,7 @@ object WearBridge {
         is WearCommand.AddItem -> {
             val d = repository.getNoteOnce(command.noteId)
             val text = command.text.trim()
-            if (d == null || d.note.isLocked || d.note.isTrashed || text.isEmpty()) {
+            if (d == null || d.note.isPrivate || d.note.isTrashed || text.isEmpty()) {
                 false
             } else {
                 val items = d.sortedChecklist

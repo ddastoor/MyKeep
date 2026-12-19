@@ -161,7 +161,7 @@ fun TimelineScreen(
                     TimelineEntry(
                         details = note,
                         stampMillis = if (field == Timeline.DateField.CREATED) note.note.createdAt else note.note.updatedAt,
-                        hideContent = note.note.isLocked && !vaultUnlocked,
+                        hideContent = (note.note.isLocked && !vaultUnlocked) || note.note.isSensitive,
                         onClick = { onOpenNote(note) },
                     )
                 }
@@ -251,11 +251,11 @@ private fun TimelineEntry(
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (details.note.isLocked) {
+                    if (details.note.isPrivate) {
                         Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.size(14.dp))
                     }
                     Text(
-                        text = if (hideContent) "Locked note" else details.note.title.ifBlank { "Untitled note" },
+                        text = if (hideContent) (if (details.note.isSensitive) "Sensitive note" else "Locked note") else details.note.title.ifBlank { "Untitled note" },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

@@ -257,7 +257,7 @@ interface MyKeepDao {
         GoogleTaskLinkEntity::class,
         NoteContactEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -322,11 +322,11 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 }
 
 /**
- * v4 → v5: Google apps. Notes can be attached to a calendar event, remember the Google Doc they
+ * v5 → v6: Google apps. Notes can be attached to a calendar event, remember the Google Doc they
  * were sent to and where they were captured from (e.g. a Gmail thread); checklist items can be
  * linked to Google Tasks; notes can @mention contacts. Only adds columns and tables.
  */
-val MIGRATION_4_5 = object : Migration(4, 5) {
+val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE notes ADD COLUMN attachedEventId INTEGER")
         db.execSQL("ALTER TABLE notes ADD COLUMN attachedEventTitle TEXT")
@@ -356,4 +356,11 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
  * step has a migration here: bump the @Database version, add a Migration and list it, and add a
  * test in MyKeepMigrationTest against the exported schema in app/schemas.
  */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+/** v4 → v5: sensitive notes, each with its own password (notes.sensitiveKey). */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN sensitiveKey TEXT")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)

@@ -23,7 +23,7 @@ object AutoArchive {
         return notes.filter { d ->
             val n = d.note
             val lastTouched = maxOf(n.lastOpenedAt, n.updatedAt, n.createdAt)
-            !n.isArchived && !n.isTrashed && !n.isPinned && !n.isLocked &&
+            !n.isArchived && !n.isTrashed && !n.isPinned && !n.isPrivate &&
                 !n.isGeofenceActive &&
                 (n.reminderTimeMillis == null || n.reminderTimeMillis < nowMillis) &&
                 lastTouched < cutoff

@@ -175,6 +175,7 @@ class SharedChecklistSync(
             runCatching {
                 mutex.withLock {
                     val details = dao.getNoteByIdOnce(noteId) ?: error("Note not found")
+                    check(!details.note.isPrivate) { "Vault and sensitive notes can't be shared" }
                     val existing = dao.getSharedChecklist(noteId)
                     val fileId = existing?.driveFileId ?: run {
                         val doc = documentFor(details)
@@ -284,6 +285,9 @@ class SharedChecklistSync(
                     dao.deleteSharedChecklist(current.noteId)
                     return@withLock false
                 }
+                // A note locked later stays put: its text must not go out, and while it can't be
+                // read a merge would only see blanks.
+                if (details.note.isPrivate) return@withLock false
                 val remote = download(current.driveFileId, token)
                 val base = decodeItems(current.baseSnapshotJson)
                 val local = localItems(details)

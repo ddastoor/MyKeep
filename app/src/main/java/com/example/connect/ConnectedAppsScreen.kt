@@ -564,7 +564,7 @@ private fun LinkNoteDialog(
                     items(candidates, key = { it.note.id }) { d ->
                         Text(
                             d.note.title.ifBlank { d.note.body.take(40).ifBlank { "Untitled note" } } +
-                                if (d.note.isLocked) " (vault)" else "",
+                                if (d.note.isPrivate) " (private)" else "",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -56,7 +56,12 @@ data class NoteEntity(
     @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
     /** Shown as a persistent notification that is readable on the lock screen. */
     @ColumnInfo(defaultValue = "0") val pinnedToLockScreen: Boolean = false,
-    /** Calendar event (CalendarContract event id) this note is attached to; added in v5. */
+    /**
+     * Set for a sensitive note, which has its own password: `<salt>|<wrapped note key>`, see
+     * [com.example.data.vault.SensitiveNotes]. Null for every other note. Added in database version 5.
+     */
+    val sensitiveKey: String? = null,
+    /** Calendar event (CalendarContract event id) this note is attached to; added in database version 6. */
     val attachedEventId: Long? = null,
     /** Title of the attached event, kept so the note can show it without calendar access. */
     val attachedEventTitle: String? = null,
@@ -68,7 +73,14 @@ data class NoteEntity(
     val sourceUrl: String? = null,
     /** Short label for [sourceUrl], e.g. "Gmail: Flight confirmation". */
     val sourceLabel: String? = null,
-)
+) {
+    /** True when the note has its own password. */
+    val isSensitive: Boolean get() = sensitiveKey != null
+
+    /** Locked in the vault or protected by its own password: keep it out of anything shown or sent elsewhere. */
+    val isPrivate: Boolean get() = isLocked || sensitiveKey != null
+}
+
 
 /**
  * Links a checklist item to the Google Task it is synced with (see
