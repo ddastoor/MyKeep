@@ -2,6 +2,13 @@
 
 package com.example.ui.screens
 
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.filled.MoreVert
@@ -193,8 +200,13 @@ fun HomeScreen(
     onSelectAll: () -> Unit = {},
     onBulkReminder: (Long?) -> Unit = {},
     onBulkLock: (Boolean) -> Unit = {},
+    recentSearches: List<String> = emptyList(),
+    onRememberSearch: (String) -> Unit = {},
+    onToggleCustomOrder: (() -> Unit)? = null,
+    onMoveSelected: ((Int) -> Unit)? = null,
 ) {
     val isDark = LocalIsDarkTheme.current
+    var searchFocused by remember { mutableStateOf(false) }
     var showSaveSearchDialog by remember { mutableStateOf(false) }
     var showBulkReminderDialog by remember { mutableStateOf(false) }
     var showDateMenu by remember { mutableStateOf(false) }
@@ -247,6 +259,7 @@ fun HomeScreen(
                         onClearReminders = { onBulkReminder(null) },
                         allLocked = (uiState.pinnedNotes + uiState.otherNotes).filter { it.note.id in uiState.selectedNoteIds }.let { sel -> sel.isNotEmpty() && sel.all { it.note.isLocked } },
                         onLock = onBulkLock,
+                        onMove = if (uiState.filter.customOrder && uiState.selectedNoteIds.size == 1) onMoveSelected else null,
                     )
                 } else {
                     EditorialSearchBar(
@@ -260,7 +273,46 @@ fun HomeScreen(
                         onToggleLayout = onToggleLayout,
                         onToggleColorFilter = { showColorFilterStrip = !showColorFilterStrip },
                         onOpenDriveSync = onOpenDriveSync,
+                        onFocusChange = { focused ->
+                            if (!focused && uiState.filter.searchQuery.isNotBlank()) onRememberSearch(uiState.filter.searchQuery)
+                            searchFocused = focused
+                        },
                     )
+                    if (searchFocused) {
+                        val allVisible = uiState.pinnedNotes + uiState.otherNotes
+                        val suggestions = remember(uiState.filter.searchQuery, recentSearches, uiState.allTags, allVisible) {
+                            com.example.domain.Insights.searchSuggestions(
+                                uiState.filter.searchQuery, allVisible.map(com.example.domain.INote::from), uiState.allTags, recentSearches, limit = 6,
+                            )
+                        }
+                        if (suggestions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp).testTag("search_suggestions"),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                suggestions.forEach { sug ->
+                                    SuggestionChip(
+                                        onClick = {
+                                            val text = if (sug.kind == com.example.domain.Insights.SuggestionKind.TITLE) "\"${sug.text}\"" else sug.text
+                                            onSearchChange(text)
+                                            onRememberSearch(text)
+                                        },
+                                        icon = {
+                                            Icon(
+                                                when (sug.kind) {
+                                                    com.example.domain.Insights.SuggestionKind.RECENT -> Icons.Default.History
+                                                    com.example.domain.Insights.SuggestionKind.TAG -> Icons.AutoMirrored.Filled.Label
+                                                    else -> Icons.Default.Search
+                                                },
+                                                contentDescription = null, modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        label = { Text(sug.text, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -351,6 +403,15 @@ fun HomeScreen(
                                 )
                             }
                         }
+                    }
+                    if (onToggleCustomOrder != null) {
+                        FilterChip(
+                            selected = uiState.filter.customOrder,
+                            onClick = onToggleCustomOrder,
+                            label = { Text(if (uiState.filter.customOrder) "My order" else "Recent first", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("sort_custom_chip"),
+                        )
                     }
                     NoteTypeFilter.entries.forEach { typeFilter ->
                         FilterChip(
@@ -818,6 +879,7 @@ private fun EditorialSearchBar(
     onToggleLayout: () -> Unit,
     onToggleColorFilter: () -> Unit,
     onOpenDriveSync: () -> Unit,
+    onFocusChange: (Boolean) -> Unit = {},
 ) {
     Surface(
         shape = RoundedCornerShape(26.dp),
@@ -882,6 +944,7 @@ private fun EditorialSearchBar(
                 },
                 modifier = Modifier
                     .weight(1f)
+                    .onFocusChanged { onFocusChange(it.isFocused) }
                     .testTag("home_search_input"),
             )
 
@@ -929,6 +992,7 @@ private fun MultiSelectBar(
     onClearReminders: () -> Unit = {},
     allLocked: Boolean = false,
     onLock: (Boolean) -> Unit = {},
+    onMove: ((Int) -> Unit)? = null,
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     Surface(
@@ -977,6 +1041,20 @@ private fun MultiSelectBar(
                     Icon(Icons.Default.MoreVert, contentDescription = "More bulk actions")
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    if (onMove != null) {
+                        DropdownMenuItem(
+                            text = { Text("Move earlier") },
+                            leadingIcon = { Icon(Icons.Default.ArrowUpward, contentDescription = null) },
+                            onClick = { overflowOpen = false; onMove(-1) },
+                            modifier = Modifier.testTag("bulk_move_earlier"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move later") },
+                            leadingIcon = { Icon(Icons.Default.ArrowDownward, contentDescription = null) },
+                            onClick = { overflowOpen = false; onMove(1) },
+                            modifier = Modifier.testTag("bulk_move_later"),
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Select all") },
                         leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
@@ -1103,7 +1181,12 @@ private fun EditorialNoteCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             // Optional image/drawing hero thumbnail
-            if (!isMasked) {
+            val hasCover = !isMasked && com.example.domain.Insights.parseCover(details.note.coverKey, details.attachments.map { it.id }) != null
+            if (hasCover) {
+                com.example.ui.components.NoteCover(details, height = 72, modifier = Modifier.clip(RoundedCornerShape(10.dp)))
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+            if (!isMasked && !hasCover) {
                 val visualAtt = details.attachments.firstOrNull {
                     it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING
                 }

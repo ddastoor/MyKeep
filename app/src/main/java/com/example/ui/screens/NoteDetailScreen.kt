@@ -76,6 +76,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -478,6 +480,12 @@ private fun NoteDetailContent(
         }
     }
 
+    // PDFs, Word and text files: kept with the note, their text searchable.
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> -> uris.forEach { viewModel.addDocument(noteId, it) } }
+    var showCoverDialog by remember { mutableStateOf(false) }
+
     // Take a photo with the phone camera straight into the note.
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     val takePhotoLauncher = rememberLauncherForActivityResult(
@@ -763,6 +771,24 @@ private fun NoteDetailContent(
                                     modifier = Modifier.testTag("menu_focus_mode"),
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Attach document") },
+                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    runCatching { documentPickerLauncher.launch(com.example.insights.DocumentText.PICKER_TYPES) }
+                                },
+                                modifier = Modifier.testTag("menu_attach_document"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cover…") },
+                                leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showCoverDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_cover"),
+                            )
                             DropdownMenuItem(
                                 text = { Text("Version History (${currentDetails.versions.size})") },
                                 leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
@@ -1205,7 +1231,8 @@ private fun NoteDetailContent(
                 onStop = { readAloudPlayer?.stop() },
                 onRate = { readAloudPlayer?.cycleRate() },
             )
-            // Attachments Strip (Images, Drawings, Voice, Link Previews)
+            com.example.ui.components.NoteCover(currentDetails, modifier = Modifier.clip(RoundedCornerShape(14.dp)))
+            // Attachments Strip (Images, Drawings, Voice, Link Previews, Documents)
             if (currentDetails.attachments.isNotEmpty()) {
                 AttachmentsSection(
                     attachments = currentDetails.attachments,
@@ -1224,11 +1251,20 @@ private fun NoteDetailContent(
                         }
                         scope.launch {
                             val text = viewModel.recognizeAttachmentText(att) ?: return@launch
+                            // Keep the text with the image too, so search and Ask MyKeep find it.
+                            viewModel.repository.setAttachmentTranscript(att.id, text)
                             if (mode == NoteInteractionMode.EDIT) {
                                 pushUndoState()
                                 bodyDraft = ImageTextFormatter.appendTo(bodyDraft, text)
                             } else {
                                 viewModel.appendImageTextToNote(noteId, text)
+                            }
+                            com.example.domain.Insights.parseReceipt(text)?.let { receipt ->
+                                val receiptTitle = com.example.domain.Insights.receiptTitle(receipt)
+                                viewModel.emitMessage("Looks like a receipt: $receiptTitle", "Use as title") {
+                                    if (mode == NoteInteractionMode.EDIT) titleDraft = receiptTitle
+                                    viewModel.applyReceipt(noteId, receiptTitle, setTitle = mode != NoteInteractionMode.EDIT)
+                                }
                             }
                         }
                     },
@@ -1578,6 +1614,28 @@ private fun NoteDetailContent(
                 onCreateLinkedNote = ::openLinkTarget,
             )
 
+            // Related notes, things the note mentions and suggested tags
+            val insightTags by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+            com.example.ui.components.NoteInsightsPanel(
+                details = currentDetails,
+                allNotes = allNotes,
+                tags = insightTags,
+                onOpenNote = ::openNoteById,
+                onLinkNote = { title ->
+                    val link = "[[$title]]"
+                    if (mode == NoteInteractionMode.EDIT) {
+                        pushUndoState()
+                        bodyDraft = if (bodyDraft.isBlank()) link else bodyDraft.trimEnd() + "\n" + link
+                    } else {
+                        scope.launch {
+                            viewModel.repository.updateNote(noteId) { n -> n.copy(body = if (n.body.isBlank()) link else n.body.trimEnd() + "\n" + link) }
+                        }
+                    }
+                },
+                onAddTag = { tagId -> scope.launch { viewModel.repository.toggleTagOnNote(noteId, tagId, attach = true) } },
+                modifier = Modifier.padding(top = 8.dp),
+            )
+
             // Footer timestamp
             val editedLabel = remember(currentDetails.note.updatedAt) {
                 SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(currentDetails.note.updatedAt))
@@ -1714,6 +1772,14 @@ private fun NoteDetailContent(
                 copyToClipboard(context, link)
                 viewModel.emitMessage("Link copied. People you invited can paste it in Shared lists.")
             },
+        )
+    }
+
+    if (showCoverDialog) {
+        com.example.ui.components.CoverDialog(
+            details = currentDetails,
+            onPick = { key -> viewModel.setCover(noteId, key); showCoverDialog = false },
+            onDismiss = { showCoverDialog = false },
         )
     }
 
@@ -2374,6 +2440,11 @@ private fun AttachmentsSection(
                         }
                     }
                 }
+                AttachmentType.DOCUMENT -> com.example.ui.components.DocumentAttachmentRow(
+                    attachment = att,
+                    canDelete = canDelete,
+                    onDelete = { onDeleteAttachment(att.id) },
+                )
                 AttachmentType.LINK_PREVIEW -> {
                     val host = LinkPreviewParser.hostOf(att.localPath)
                     Surface(
@@ -2501,6 +2572,7 @@ private fun TimeReminderDialog(
                         Text(label)
                     }
                 }
+                com.example.ui.components.FollowUpChips(onPick = { millis -> onSaveReminder(millis, autoCalendar) })
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

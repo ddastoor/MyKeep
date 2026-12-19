@@ -98,6 +98,7 @@ fun DriveAndCrossAppSyncScreen(
     onSetLinkPreviews: (Boolean) -> Unit = {},
     onSetGrabImageText: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    privacySettings: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -495,6 +496,19 @@ fun DriveAndCrossAppSyncScreen(
                 onSetLinkPreviews = onSetLinkPreviews,
                 onSetGrabImageText = onSetGrabImageText,
             )
+
+            // Privacy, password-protected backups and insight settings
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().testTag("privacy_settings_card"),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Privacy and backups", style = MaterialTheme.typography.titleMedium)
+                    privacySettings()
+                }
+            }
 
             // 4. Recent Cross-App Sync Activity Log
             Surface(

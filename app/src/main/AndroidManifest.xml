@@ -130,6 +130,15 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Floating quick note: a small window over the current app -->
+        <activity
+            android:name=".insights.FloatingNoteActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=".floating"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- "Hey Google" App Actions land here (see res/xml/shortcuts.xml) -->
         <activity
             android:name=".google.assistant.AssistantActionActivity"

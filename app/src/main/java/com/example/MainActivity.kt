@@ -103,12 +103,23 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
-                false -> MyKeepApp(
-                    viewModel = viewModel,
-                    initialOpenNoteId = deepLinkNoteId,
-                    openRequest = openRequest,
-                    photoTextRequests = photoTextRequests,
-                )
+                false -> {
+                    // Wait for the lock setting before showing any note.
+                    val insightSettings by viewModel.insights.prefs.settings.collectAsStateWithLifecycle(initialValue = null)
+                    val lock = insightSettings
+                    if (lock != null) {
+                        MyKeepTheme {
+                            com.example.ui.components.AppLockGate(enabled = lock.appLock, relockMinutes = lock.appLockMinutes) {
+                                MyKeepApp(
+                                    viewModel = viewModel,
+                                    initialOpenNoteId = deepLinkNoteId,
+                                    openRequest = openRequest,
+                                    photoTextRequests = photoTextRequests,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

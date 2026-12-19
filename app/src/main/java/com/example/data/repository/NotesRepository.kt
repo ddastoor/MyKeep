@@ -859,6 +859,15 @@ class NotesRepository(
     }
     suspend fun emptyTrash() = dao.emptyTrash()
 
+    /** Changes one note's fields (cover, order, body of a habit…) and marks it for sync. Returns false if it's gone. */
+    suspend fun updateNote(noteId: String, touch: Boolean = true, change: (NoteEntity) -> NoteEntity): Boolean {
+        val existing = dao.getNoteByIdOnce(noteId)?.note ?: return false
+        val changed = change(existing)
+        if (changed == existing) return true
+        dao.upsertNote(changed.copy(updatedAt = if (touch) System.currentTimeMillis() else existing.updatedAt, isDirty = true))
+        return true
+    }
+
     // Attachments
     suspend fun addAttachment(attachment: AttachmentEntity) {
         dao.upsertAttachment(attachment)

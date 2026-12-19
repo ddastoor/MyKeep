@@ -29,6 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Hub
+import com.example.ui.components.InsightDrawerItems
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Archive
@@ -104,6 +108,12 @@ import com.example.ui.screens.NoteDetailScreen
 import com.example.ui.screens.TakeoutImportScreen
 import com.example.ui.screens.TemplatesScreen
 import com.example.ui.screens.TimelineScreen
+import com.example.ui.screens.AskMyKeepScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.HabitsScreen
+import com.example.ui.screens.KnowledgeGraphScreen
+import com.example.ui.screens.NotesMapScreen
+import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.VaultSecurityScreen
 import com.example.ui.screens.VaultUnlockGateDialog
 import com.example.ui.screens.VoiceNoteScreen
@@ -132,6 +142,18 @@ object Routes {
     const val SHARED_LISTS = "shared_lists"
     const val GEMINI = "gemini"
     const val ORGANISE = "organise?tab={tab}"
+    const val ASK = "ask"
+    const val DASHBOARD = "dashboard"
+    const val HABITS = "habits"
+    const val GRAPH = "graph"
+    const val MAP = "map"
+    const val STATS = "stats"
+
+    /** Menu entries that run an action instead of opening a screen. */
+    const val ACTION_JOURNAL = "action:journal"
+    const val ACTION_RANDOM = "action:random"
+    const val ACTION_SEND_CLIP = "action:send_clip"
+    const val ACTION_FLOATING_NOTE = "action:floating_note"
 
     fun organise(tab: String? = null): String = if (tab == null) "organise" else "organise?tab=$tab"
 
@@ -140,6 +162,10 @@ object Routes {
 
     fun drawing(noteId: String): String = "drawing/$noteId"
     fun voice(noteId: String): String = "voice/$noteId"
+}
+
+private object AutoJournalOnce {
+    @Volatile var done = false
 }
 
 /** Asks the app to open a note, e.g. one just made from the Quick Settings tile or widget. */
@@ -206,6 +232,15 @@ fun MyKeepApp(
             // Navigating then throws "Navigation graph has not been set". Wait for the graph.
             navController.currentBackStackEntryFlow.first()
             navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        // Open today's journal entry on start, once per launch, when that setting is on.
+        if (!AutoJournalOnce.done && viewModel.insights.prefs.settings.first().autoJournal && initialOpenNoteId == null) {
+            AutoJournalOnce.done = true
+            navController.currentBackStackEntryFlow.first()
+            viewModel.openJournal()
         }
     }
 
@@ -316,6 +351,36 @@ fun MyKeepApp(
         }
     }
 
+    /** Opens a screen, or runs a menu action (journal, random note, send clipboard, floating note). */
+    fun goTo(route: String) {
+        when (route) {
+            Routes.ACTION_JOURNAL -> viewModel.openJournal()
+            Routes.ACTION_RANDOM -> viewModel.openRandomNote()
+            Routes.ACTION_SEND_CLIP -> {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                viewModel.sendClip(text)
+            }
+            Routes.ACTION_FLOATING_NOTE -> com.example.insights.FloatingNoteActivity.launch(context)
+            else -> {
+                if (route == Routes.GEMINI) viewModel.openGeminiFromMenu()
+                navController.navigate(route)
+            }
+        }
+    }
+
+    fun askGeminiWith(prompt: String) {
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Ask MyKeep", prompt))
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, prompt)
+        try {
+            context.startActivity(Intent(send).setPackage("com.google.android.apps.bard").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: android.content.ActivityNotFoundException) {
+            runCatching { context.startActivity(Intent.createChooser(send, "Ask Gemini").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+        viewModel.emitMessage("Copied the question and passages for Gemini")
+    }
+
     fun createAndOpen(type: String, title: String = "") {
         scope.launch {
             val id = viewModel.createNewNote(title = title, noteType = type)
@@ -350,6 +415,7 @@ fun MyKeepApp(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isExpandedScreen = maxWidth >= 840.dp
 
+            val insightSettingsState by viewModel.insightSettings.collectAsStateWithLifecycle()
             val appNavContent: @Composable () -> Unit = {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
@@ -358,6 +424,7 @@ fun MyKeepApp(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         composable(Routes.HOME) {
+                          Box(Modifier.fillMaxSize()) {
                             HomeScreen(
                                 uiState = homeState,
                                 showMenuButton = !isExpandedScreen,
@@ -432,7 +499,22 @@ fun MyKeepApp(
                                 onSelectAll = viewModel::selectAllVisible,
                                 onBulkReminder = viewModel::bulkSetReminder,
                                 onBulkLock = viewModel::bulkLockSelected,
+                                recentSearches = insightSettingsState.recentSearches,
+                                onRememberSearch = viewModel::rememberSearch,
+                                onToggleCustomOrder = { viewModel.setCustomOrder(!homeState.filter.customOrder) },
+                                onMoveSelected = { delta -> homeState.selectedNoteIds.singleOrNull()?.let { viewModel.moveNote(it, delta) } },
                             )
+                            val clipNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            val clipNote = clipNotes.firstOrNull { it.note.sourceFingerprint == com.example.domain.Insights.CLIPBOARD && !it.note.isTrashed }
+                            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
+                                com.example.ui.components.ClipboardBanner(
+                                    clipboardBody = clipNote?.note?.body,
+                                    clipUpdatedAt = clipNote?.note?.updatedAt ?: 0L,
+                                    lastSeen = insightSettingsState.lastClipSeen,
+                                    onSeen = viewModel::markClipSeen,
+                                )
+                            }
+                          }
                         }
 
                         composable(
@@ -477,6 +559,61 @@ fun MyKeepApp(
                                 onBack = { navController.popBackStack() },
                                 onOpenNote = ::openNoteRespectingVault,
                             )
+                        }
+
+                        composable(Routes.ASK) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            AskMyKeepScreen(
+                                notes = allNotes,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                onAskGemini = ::askGeminiWith,
+                            )
+                        }
+                        composable(Routes.DASHBOARD) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            val insightSettings by viewModel.insightSettings.collectAsStateWithLifecycle()
+                            DashboardScreen(
+                                notes = allNotes,
+                                tags = homeState.allTags,
+                                settings = insightSettings,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                onOpenJournal = { viewModel.openJournal() },
+                                onToggleHabit = viewModel::toggleHabit,
+                                onSetCards = viewModel::setDashboardCards,
+                                onOpenScreen = { navController.navigate(it) },
+                            )
+                        }
+                        composable(Routes.HABITS) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            HabitsScreen(
+                                notes = allNotes,
+                                onBack = { navController.popBackStack() },
+                                onCreate = viewModel::createHabit,
+                                onToggle = viewModel::toggleHabit,
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
+                        }
+                        composable(Routes.GRAPH) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            KnowledgeGraphScreen(
+                                notes = allNotes,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
+                        }
+                        composable(Routes.MAP) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            NotesMapScreen(
+                                notes = allNotes,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
+                        }
+                        composable(Routes.STATS) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            StatsScreen(notes = allNotes, tags = homeState.allTags, onBack = { navController.popBackStack() })
                         }
 
                         composable(Routes.TAGS) {
@@ -575,6 +712,22 @@ fun MyKeepApp(
                                 onToggleAutoSyncTasks = viewModel::setAutoSyncTasks,
                                 onRunCalendarBatchSync = viewModel::runAutoCrossAppSyncBatch,
                                 onClearSyncLogs = { scope.launch { viewModel.repository.clearSyncLogs() } },
+                                privacySettings = {
+                                    com.example.ui.components.AppLockSettings(
+                                        enabled = insightSettingsState.appLock,
+                                        minutes = insightSettingsState.appLockMinutes,
+                                        onEnabled = viewModel::setAppLock,
+                                        onMinutes = viewModel::setAppLockMinutes,
+                                    )
+                                    HorizontalDivider()
+                                    com.example.ui.components.EncryptedBackupCard(viewModel.insights, onMessage = { viewModel.emitMessage(it) })
+                                    HorizontalDivider()
+                                    com.example.ui.screens.InsightSettingsCard(
+                                        settings = insightSettingsState,
+                                        onAutoJournal = viewModel::setAutoJournal,
+                                        onClearSearches = viewModel::clearRecentSearches,
+                                    )
+                                },
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetClipboardCatcher = viewModel::setClipboardCatcherEnabled,
                                 onSetLinkPreviews = viewModel::setLinkPreviewsEnabled,
@@ -724,6 +877,26 @@ fun MyKeepApp(
                             )
                             NavigationRailItem(
                                 selected = false,
+                                onClick = { navController.navigate(Routes.ASK) },
+                                icon = { Icon(Icons.Default.QuestionAnswer, contentDescription = "Ask MyKeep") },
+                                label = { Text("Ask") },
+                                modifier = Modifier.testTag("rail_ask"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.DASHBOARD) },
+                                icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
+                                label = { Text("Dashboard") },
+                                modifier = Modifier.testTag("rail_dashboard"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.GRAPH) },
+                                icon = { Icon(Icons.Default.Hub, contentDescription = "Knowledge graph") },
+                                label = { Text("Graph") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
                                 onClick = { navController.navigate(Routes.TAGS) },
                                 icon = { Icon(Icons.Default.AccountTree, contentDescription = "Tags") },
                                 label = { Text("Tags") },
@@ -817,8 +990,7 @@ fun MyKeepApp(
                             },
                             onNavigate = { route ->
                                 scope.launch { drawerState.close() }
-                                if (route == Routes.GEMINI) viewModel.openGeminiFromMenu()
-                                navController.navigate(route)
+                                goTo(route)
                             },
                             onOpenAutoArchive = {
                                 scope.launch { drawerState.close() }
@@ -964,6 +1136,7 @@ private fun MyKeepDrawerSheet(
                 onClick = { onNavigate(Routes.TIMELINE) },
                 modifier = Modifier.testTag("drawer_timeline"),
             )
+            InsightDrawerItems(onNavigate)
             NavigationDrawerItem(
                 label = { Text("Archive") },
                 icon = { Icon(Icons.Default.Archive, contentDescription = null) },

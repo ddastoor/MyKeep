@@ -101,6 +101,7 @@ enum class NoteTypeFilter(val label: String) {
     VOICE("Voice"),
     LINKS("Links"),
     LOCKED("Locked"),
+    FILES("Files"),
 }
 
 data class HomeFilterState(
@@ -112,6 +113,8 @@ data class HomeFilterState(
     val includeSubTags: Boolean = true,
     /** Only notes created in this range. */
     val dateRange: com.example.domain.DateRange = com.example.domain.DateRange.ANY,
+    /** Notes in the order the user arranged them, instead of last edited first. */
+    val customOrder: Boolean = false,
 ) {
     val hasFilters: Boolean
         get() = searchQuery.isNotBlank() || typeFilter != NoteTypeFilter.ALL || colorFilter != null ||
@@ -491,7 +494,8 @@ class MyKeepViewModel(
             if (filter.includeSubTags) NotesRepository.collectDescendantTagIds(rootId, tags) else setOf(rootId)
         }
 
-        val sectionFiltered = when (filter.section) {
+        val parsedSearch = com.example.domain.Insights.parseSearch(filter.searchQuery)
+        val sectionFiltered = if (parsedSearch.everywhere && !parsedSearch.isEmpty) notes else when (filter.section) {
             NavSection.NOTES -> notes.filter { !it.note.isTrashed && !it.note.isArchived }
             NavSection.REMINDERS -> notes.filter {
                 !it.note.isTrashed && (it.note.reminderTimeMillis != null || it.hasLocation)
@@ -514,30 +518,34 @@ class MyKeepViewModel(
                 NoteTypeFilter.VOICE -> details.attachments.any { it.type == AttachmentType.VOICE }
                 NoteTypeFilter.LINKS -> details.attachments.any { it.type == AttachmentType.LINK_PREVIEW }
                 NoteTypeFilter.LOCKED -> details.note.isLocked
+                NoteTypeFilter.FILES -> details.attachments.any { it.type == AttachmentType.DOCUMENT }
             }
             val dateMatch = filter.dateRange.contains(details.note.createdAt)
             val queryMatch = if (query.isEmpty()) {
                 true
             } else {
+                // Every word must appear somewhere; "quoted phrases" must appear as written; in:all searches Archive and Trash too.
+                val hidden = details.note.isLocked && !vaultUnlocked
                 val tagText = details.tags.joinToString(" ") { breadcrumbs[it.id] ?: it.name }
-                val checklistText = if (details.note.isLocked && !vaultUnlocked) "" else details.checklistItems.joinToString(" ") { it.text }
-                val bodyText = if (details.note.isLocked && !vaultUnlocked) "" else details.note.body
-                val voiceText = if (details.note.isLocked && !vaultUnlocked) "" else voiceTranscriptText(details)
-                details.note.title.lowercase().contains(query) ||
-                    bodyText.lowercase().contains(query) ||
-                    voiceText.lowercase().contains(query) ||
-                    checklistText.lowercase().contains(query) ||
-                    tagText.lowercase().contains(query) ||
-                    (details.note.locationName?.lowercase()?.contains(query) == true) ||
-                    (details.note.locationAddress?.lowercase()?.contains(query) == true)
+                val searchable = if (hidden) {
+                    com.example.domain.INote(id = details.note.id, title = details.note.title)
+                } else {
+                    com.example.domain.INote.from(details)
+                }
+                parsedSearch.isEmpty || com.example.domain.Insights.matchesSearch(searchable, parsedSearch, tagText)
             }
             tagMatch && colorMatch && typeMatch && dateMatch && queryMatch
         }
 
-        val (pinned, others) = if (filter.section == NavSection.NOTES) {
-            filtered.partition { it.note.isPinned }
+        val ordered = if (filter.customOrder) {
+            filtered.sortedWith(compareBy<NoteWithDetails> { it.note.manualOrder }.thenByDescending { it.note.updatedAt })
         } else {
-            emptyList<NoteWithDetails>() to filtered
+            filtered
+        }
+        val (pinned, others) = if (filter.section == NavSection.NOTES) {
+            ordered.partition { it.note.isPinned }
+        } else {
+            emptyList<NoteWithDetails>() to ordered
         }
 
         return HomeUiState(
@@ -1929,6 +1937,131 @@ class MyKeepViewModel(
             repository.allNotesFlow.collect { refreshLockScreenNotes(it) }
         }
         startSharedListSyncLoops()
+    }
+
+    // ---------------- Knowledge, insights and privacy (see com.example.insights) ----------------
+    val insights: com.example.insights.InsightsController by lazy {
+        com.example.insights.InsightsController(
+            repository = repository,
+            prefs = com.example.data.preferences.InsightPrefs(appContext),
+            appContext = appContext,
+            driveSync = driveSyncManager,
+            ocr = MlKitImageTextRecognizer(appContext),
+        )
+    }
+
+    val insightSettings: StateFlow<com.example.data.preferences.InsightSettings> by lazy {
+        insights.prefs.settings.stateIn(viewModelScope, SharingStarted.Eagerly, com.example.data.preferences.InsightSettings())
+    }
+
+    init {
+        viewModelScope.launch {
+            insights.prefs.settings.map { it.customOrder }.distinctUntilChanged().collect { on ->
+                _filterState.value = _filterState.value.copy(customOrder = on)
+            }
+        }
+    }
+
+    fun setCustomOrder(on: Boolean) {
+        viewModelScope.launch { insights.prefs.setCustomOrder(on) }
+    }
+
+    fun rememberSearch(query: String) {
+        viewModelScope.launch { insights.prefs.rememberSearch(query) }
+    }
+
+    /** Opens today's journal entry, making it first if needed. */
+    fun openJournal() {
+        viewModelScope.launch { _noteToOpen.tryEmit(insights.openOrCreateJournal()) }
+    }
+
+    fun openRandomNote() {
+        viewModelScope.launch {
+            val notes = repository.getAllNotesOnce().map(com.example.domain.INote::from)
+            val pick = com.example.domain.Insights.randomNote(notes)
+            if (pick == null) emitMessage("No notes yet") else _noteToOpen.tryEmit(pick.id)
+        }
+    }
+
+    fun setDashboardCards(cards: List<com.example.domain.Insights.DashboardCard>) {
+        viewModelScope.launch { insights.prefs.setDashboardCards(cards) }
+    }
+
+    fun setAutoJournal(on: Boolean) {
+        viewModelScope.launch { insights.prefs.setAutoJournal(on) }
+    }
+
+    fun setAppLock(on: Boolean) {
+        viewModelScope.launch { insights.prefs.setAppLock(on) }
+    }
+
+    fun setAppLockMinutes(minutes: Int) {
+        viewModelScope.launch { insights.prefs.setAppLockMinutes(minutes) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { insights.prefs.clearRecentSearches() }
+    }
+
+    /** Titles a note from its receipt and files it under the Receipts tag. */
+    fun applyReceipt(noteId: String, title: String, setTitle: Boolean) {
+        viewModelScope.launch {
+            if (setTitle) repository.updateNote(noteId) { it.copy(title = title) }
+            repository.ensureTagPath("Receipts")?.let { repository.toggleTagOnNote(noteId, it.id, attach = true) }
+            emitMessage("Tagged Receipts")
+        }
+    }
+
+    fun openNoteById(noteId: String) {
+        _noteToOpen.tryEmit(noteId)
+    }
+
+    fun createHabit(name: String) {
+        viewModelScope.launch { insights.createHabit(name); emitMessage("Habit added") }
+    }
+
+    fun toggleHabit(noteId: String, dayKey: String) {
+        viewModelScope.launch { insights.toggleHabit(noteId, dayKey) }
+    }
+
+    fun sendClip(text: String) {
+        viewModelScope.launch {
+            if (insights.sendClip(text)) {
+                // Dirty notes back up to Drive within seconds, which carries the clip to other devices.
+                emitMessage("Sent to your other devices")
+            } else {
+                emitMessage("The clipboard is empty")
+            }
+        }
+    }
+
+    fun markClipSeen(at: Long) {
+        viewModelScope.launch { insights.prefs.setLastClipSeen(at) }
+    }
+
+    fun setCover(noteId: String, coverKey: String?) {
+        viewModelScope.launch { insights.setCover(noteId, coverKey) }
+    }
+
+    fun moveNote(noteId: String, delta: Int) {
+        viewModelScope.launch {
+            val state = homeUiState.value
+            val list = if (state.pinnedNotes.any { it.note.id == noteId }) state.pinnedNotes else state.otherNotes
+            insights.move(list, noteId, delta)
+        }
+    }
+
+    fun addDocument(noteId: String, uri: Uri) {
+        viewModelScope.launch {
+            val doc = insights.addDocument(noteId, uri)
+            emitMessage(
+                when {
+                    doc == null -> "Couldn't read that file"
+                    doc.chars > 0 -> "Attached ${doc.name}; its text is searchable"
+                    else -> "Attached ${doc.name}"
+                },
+            )
+        }
     }
 
     class Factory(
