@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
 import {
   applySlash, chatNameFromFile, chatToChecklistItems, chatToNoteBody, checklistToWhatsApp, decodeQrPayload, directionsUrl,
-  expiringNotes, expiryLabel, expiryReminderTime, expiryRemindersToSet, findActions, matchReply, matchSlash, noteExpiry,
+  expiringNotes, isAbsolutelyEmpty, expiryLabel, expiryReminderTime, expiryRemindersToSet, findActions, matchReply, matchSlash, noteExpiry,
   noteToWhatsApp, onThisDay, parseLooseDate, parseMapsShare, parseWhatsAppChat, qrLink, slashQuery, whatsAppNumber,
   whatsAppSendUrl, withExpiryLine,
 } from './capture'
@@ -201,5 +201,15 @@ describe('share via QR', () => {
     const { url, truncated } = qrLink(newNote({ title: 'Long', body }))
     expect(truncated).toBe(true)
     expect(url.split('d=')[1].length).toBeLessThanOrEqual(2100)
+  })
+})
+
+describe('empty notes', () => {
+  it('only a note with nothing at all counts as empty', () => {
+    expect(isAbsolutelyEmpty(newNote({ title: '  ', checklist: items('', ' ') }))).toBe(true)
+    expect(isAbsolutelyEmpty(newNote({ checklist: items('Milk') }))).toBe(false)
+    expect(isAbsolutelyEmpty(newNote({ tagIds: ['t'] }))).toBe(false)
+    expect(isAbsolutelyEmpty(newNote({ reminderTimeMillis: 5 }))).toBe(false)
+    expect(isAbsolutelyEmpty(newNote({ locationName: 'Home' }))).toBe(false)
   })
 })

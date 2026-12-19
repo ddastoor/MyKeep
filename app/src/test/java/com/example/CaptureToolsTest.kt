@@ -208,6 +208,15 @@ class CaptureToolsTest {
         assertTrue(link.url.substringAfter("d=").length <= 2100)
     }
 
+    @Test fun onlyANoteWithNothingAtAllIsEmpty() {
+        assertTrue(CaptureTools.isAbsolutelyEmpty(" ", "", listOf("", " "), 0, 0, null, false))
+        assertFalse(CaptureTools.isAbsolutelyEmpty("", "", listOf("Milk"), 0, 0, null, false))
+        assertFalse(CaptureTools.isAbsolutelyEmpty("", "", emptyList(), 1, 0, null, false))
+        assertFalse(CaptureTools.isAbsolutelyEmpty("", "", emptyList(), 0, 1, null, false))
+        assertFalse(CaptureTools.isAbsolutelyEmpty("", "", emptyList(), 0, 0, 5L, false))
+        assertFalse(CaptureTools.isAbsolutelyEmpty("", "", emptyList(), 0, 0, null, true))
+    }
+
     private companion object {
         const val WEB_PAYLOAD = "q1YqUbJS8shU0lFKAjJKMlKLUpVqAQ"
     }

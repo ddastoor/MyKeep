@@ -128,6 +128,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.automirrored.filled.Send
 import com.example.ui.components.CaptureToolsDialog
+import com.example.ui.discardEmptyNote
 import com.example.ui.components.TapToActRow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -467,6 +468,17 @@ private fun NoteDetailContent(
     }
 
     fun handleBack() {
+        // A note with nothing in it at all isn't kept.
+        val shown = details
+        if (shown != null && !shown.note.isLocked && !shown.note.isSensitive && com.example.domain.CaptureTools.isAbsolutelyEmpty(
+                titleDraft, bodyDraft, checklistDraft.map { it.text }, shown.attachments.size, shown.tags.size,
+                shown.note.reminderTimeMillis, shown.hasLocation,
+            )
+        ) {
+            viewModel.discardEmptyNote(noteId)
+            onNavigateBack()
+            return
+        }
         if (mode == NoteInteractionMode.EDIT) {
             commitEdits(recordVersion = true, label = "Saved on exit", checkDuplicate = true)
         }

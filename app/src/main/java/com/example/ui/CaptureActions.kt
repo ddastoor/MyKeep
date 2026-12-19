@@ -203,3 +203,13 @@ fun sendToWhatsApp(context: Context, text: String): Boolean {
     val direct = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).setPackage("com.whatsapp")
     return startOr(context, direct, Intent(Intent.ACTION_VIEW, Uri.parse(CaptureTools.whatsAppSendUrl(text))))
 }
+
+/** Deletes a note that was left absolutely empty (on every device), without a version or trash entry. */
+fun MyKeepViewModel.discardEmptyNote(noteId: String) {
+    viewModelScope.launch {
+        locationManager.cancelTimeReminder(noteId)
+        repository.deleteNotePermanently(noteId)
+        preferencesRepository.addSyncTombstones(listOf(noteId))
+        emitMessage("Empty note discarded")
+    }
+}

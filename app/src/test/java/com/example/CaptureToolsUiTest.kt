@@ -267,6 +267,18 @@ class CaptureToolsUiTest {
         assertTrue(id.isNotEmpty())
     }
 
+    @Test
+    fun anEmptyNoteIsDiscardedOnBack() {
+        val empty = runBlocking { repository.createNote(title = "", body = "") }
+        val kept = runBlocking { repository.createNote(title = "", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Milk", false))) }
+        runBlocking { prefsRepo.setSignInPromptDone() }
+        composeRule.setContent { MyKeepApp(viewModel = viewModel, initialOpenNoteId = empty) }
+        waitForTag("note_back_button")
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitUntil { runBlocking { repository.getNoteOnce(empty) == null } }
+        assertNotNull(runBlocking { repository.getNoteOnce(kept) })
+    }
+
     private fun androidx.compose.ui.test.SemanticsNodeInteractionCollection.assertCountEquals0() {
         assertEquals(0, fetchSemanticsNodes().size)
     }

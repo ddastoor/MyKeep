@@ -539,3 +539,9 @@ export function decodeQrPayload(data: string): QrNote | null {
     return q
   } catch { return null }
 }
+
+/** Nothing at all in the note: no text, list item, attachment, tag, reminder or place. Not kept on close. */
+export function isAbsolutelyEmpty(n: Pick<Note, 'title' | 'body' | 'checklist' | 'attachments' | 'tagIds' | 'reminderTimeMillis' | 'locationName' | 'locationAddress' | 'locationLat' | 'locationLng'>): boolean {
+  return !n.title.trim() && !n.body.trim() && n.checklist.every((c) => !c.text.trim()) && n.attachments.length === 0 &&
+    n.tagIds.length === 0 && n.reminderTimeMillis == null && !n.locationName?.trim() && !n.locationAddress?.trim() && n.locationLat == null
+}

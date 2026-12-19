@@ -202,3 +202,19 @@ test('pasting an image on the home screen makes a new note; the extension can se
   await expect(page.getByTestId('read-title')).toHaveText('Example page')
   await expect(page.getByTestId('attachment-image')).toHaveCount(1)
 })
+
+test('a note left absolutely empty is not kept, even an existing one that was cleared', async ({ page }) => {
+  await fresh(page)
+  await page.getByTestId('take-note').click()
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByText('Empty note discarded')).toBeVisible()
+  await expect(page.getByTestId('note-card')).toHaveCount(0)
+
+  await seed(page, [{ id: 'e', title: 'Scratch', body: 'temp' }])
+  await card(page, 'Scratch').click()
+  await page.getByTestId('mode-edit').click()
+  await page.getByTestId('editor-title').fill('')
+  await page.getByTestId('editor-body').fill('')
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('note-card')).toHaveCount(0)
+})

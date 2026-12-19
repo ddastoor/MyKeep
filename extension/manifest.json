@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "MyKeep clipper",
   "short_name": "MyKeep",
-  "version": "1.18.0",
+  "version": "1.20.1",
   "description": "Save the page, selected text, a link, an image or a screenshot to MyKeep, and keep your notes open in the side panel.",
   "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "action": { "default_title": "MyKeep", "default_popup": "popup.html", "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" } },

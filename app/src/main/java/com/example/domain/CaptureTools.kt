@@ -570,6 +570,18 @@ object CaptureTools {
         QrNote(o.getString("t"), o.getString("b"), items)
     }.getOrNull()
 
+    // ------------------------------------------------------------------ Empty notes
+
+    /**
+     * True when a note holds nothing at all: no title, text, list item text, attachment, tag,
+     * reminder or place. Such a note isn't kept when the editor closes (same rule as the web app).
+     */
+    fun isAbsolutelyEmpty(
+        title: String, body: String, itemTexts: List<String>, attachments: Int, tags: Int,
+        reminder: Long?, hasLocation: Boolean,
+    ): Boolean = title.isBlank() && body.isBlank() && itemTexts.all { it.isBlank() } &&
+        attachments == 0 && tags == 0 && reminder == null && !hasLocation
+
     // ------------------------------------------------------------------ helpers
 
     private fun cal(ms: Long) = Calendar.getInstance().apply { timeInMillis = ms }

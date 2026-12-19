@@ -22,6 +22,7 @@ import { HistoryDialog } from './HistoryDialog'
 import { ChecklistTotals, NoteToolsDialog } from './power'
 import { MAX_INDENT, toggleItem as toggleWithChildren } from '../domain/powerLists'
 import { PasswordDialog, PinDialog } from './VaultScreens'
+import { isAbsolutelyEmpty } from '../domain/capture'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 import { NoteInsights } from './insights'
 import { DOCUMENT_ACCEPT, extractText } from '../docText'
@@ -190,7 +191,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
   const close = useCallback(async () => {
     const d = draftRef.current
-    if (freshNotes.has(id) && isEmpty(d)) {
+    // A note with nothing in it at all isn't kept, new or not.
+    const latest = store.noteById(id) ?? d
+    if (!isPrivate(d) && isAbsolutelyEmpty({ ...latest, title: d.title, body: d.body, checklist: d.checklist, attachments: d.attachments })) {
       freshNotes.delete(id)
       await store.deleteForever([id])
       store.toast('Empty note discarded')
