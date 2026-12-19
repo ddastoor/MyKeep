@@ -1,5 +1,10 @@
 package com.example.integrations
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
+import com.example.data.local.NoteEntity
+import com.example.data.local.MyKeepDatabase
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
@@ -111,14 +116,49 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         if (directTriggerNoteId.isNullOrBlank()) return
 
         val header = if (placeName.isNotBlank()) "Arrived at $placeName" else "Location Reminder Arrived"
-        val body = if (noteTitle.isNotBlank()) "Note: $noteTitle" else "Tap to open your location note in MyKeep."
-        NotificationChannels.postReminderNotification(
-            context = context,
-            noteId = directTriggerNoteId,
-            title = header,
-            contentText = body,
-            isLocationArrival = true,
-        )
+        postRespectingVault(context, directTriggerNoteId, isLocationArrival = true) { note ->
+            // Prefer the note's current title over the one baked in when the reminder was set.
+            val title = note?.title?.takeIf { it.isNotBlank() } ?: noteTitle
+            header to (if (title.isNotBlank()) "Note: $title" else "Tap to open your location note in MyKeep.")
+        }
+    }
+}
+
+/**
+ * Posts a reminder only after checking the note's *current* state: trashed or deleted notes get no
+ * notification, and notes locked in the vault show a generic text, because the title and preview
+ * captured when the reminder was scheduled would otherwise appear on the lock screen.
+ */
+internal fun BroadcastReceiver.postRespectingVault(
+    context: Context,
+    noteId: String,
+    isLocationArrival: Boolean,
+    content: (NoteEntity?) -> Pair<String, String>,
+) {
+    val pending = goAsync()
+    val appContext = context.applicationContext
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        try {
+            val note = runCatching {
+                MyKeepDatabase.getInstance(appContext).dao().getNoteByIdOnce(noteId)?.note
+            }.getOrNull()
+            if (note?.isTrashed == true) return@launch
+            val (title, text) = if (note?.isLocked == true) {
+                (if (isLocationArrival) content(null).first else "Vault reminder") to
+                    "A locked note has a reminder. Unlock MyKeep to read it."
+            } else {
+                content(note)
+            }
+            NotificationChannels.postReminderNotification(
+                context = appContext,
+                noteId = noteId,
+                title = title,
+                contentText = text,
+                isLocationArrival = isLocationArrival,
+            )
+        } finally {
+            pending.finish()
+        }
     }
 }
 
@@ -127,13 +167,11 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         val noteId = intent.getStringExtra(NotificationChannels.EXTRA_NOTE_ID) ?: return
         val noteTitle = intent.getStringExtra(NotificationChannels.EXTRA_NOTE_TITLE).orEmpty().ifBlank { "MyKeep Reminder" }
         val preview = intent.getStringExtra(NotificationChannels.EXTRA_BODY_PREVIEW).orEmpty().ifBlank { "Tap to read your note." }
-        NotificationChannels.postReminderNotification(
-            context = context,
-            noteId = noteId,
-            title = noteTitle,
-            contentText = preview,
-            isLocationArrival = false,
-        )
+        postRespectingVault(context, noteId, isLocationArrival = false) { note ->
+            val title = note?.title?.takeIf { it.isNotBlank() } ?: noteTitle
+            val body = note?.body?.trim()?.take(140)?.takeIf { it.isNotBlank() } ?: preview
+            title to body
+        }
     }
 }
 
