@@ -77,3 +77,16 @@ Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
   oldest note's title).
 - Merged note combines bodies, checklist items, attachments and tags in date order.
 - The user chooses to keep or delete (move to Trash) the original notes; undo is available.
+
+## Reminders with "when done" and self-destruct
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+- Every note can have a reminder (time, repeating, or place) plus a **When done** choice:
+  Keep, Archive, or **Self-destruct**.
+- "Done" comes from: tapping **Done** on the reminder notification, ticking the last checklist
+  item, or a set expiry date ("self-destruct on 31 Dec").
+- Self-destruct is safe by default: a countdown badge on the card, a "self-destructs in 24 h,
+  Keep?" notification, then the note goes to Trash (restorable for 7 days), never straight to
+  permanent delete.
+- Pinned, locked and sensitive notes ask before self-destructing.
