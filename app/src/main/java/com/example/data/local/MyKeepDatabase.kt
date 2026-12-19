@@ -181,6 +181,61 @@ interface MyKeepDao {
 
     @Query("DELETE FROM shared_checklists WHERE noteId = :noteId")
     suspend fun deleteSharedChecklist(noteId: String)
+
+    // --- Google Tasks links (v5) ---
+    @Query("SELECT * FROM google_task_links")
+    suspend fun getGoogleTaskLinks(): List<GoogleTaskLinkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoogleTaskLinks(links: List<GoogleTaskLinkEntity>)
+
+    @Query("DELETE FROM google_task_links WHERE itemId IN (:itemIds)")
+    suspend fun deleteGoogleTaskLinks(itemIds: List<String>)
+
+    @Query("DELETE FROM google_task_links")
+    suspend fun clearGoogleTaskLinks()
+
+    @Query("SELECT COUNT(*) FROM google_task_links")
+    fun observeGoogleTaskLinkCount(): Flow<Int>
+
+    @Query("SELECT * FROM checklist_items WHERE id IN (:itemIds)")
+    suspend fun getChecklistItemsByIds(itemIds: List<String>): List<ChecklistItemEntity>
+
+    @Upsert
+    suspend fun upsertChecklistItem(item: ChecklistItemEntity)
+
+    @Query("UPDATE notes SET updatedAt = :now, isDirty = 1 WHERE id = :noteId")
+    suspend fun touchNote(noteId: String, now: Long = System.currentTimeMillis())
+
+    // --- Calendar-attached notes (v5) ---
+    @Query("SELECT * FROM notes WHERE attachedEventId IS NOT NULL AND isTrashed = 0")
+    suspend fun getNotesAttachedToEvents(): List<NoteEntity>
+
+    @Query(
+        "UPDATE notes SET attachedEventId = :eventId, attachedEventTitle = :title, attachedEventStart = :start, " +
+            "isDirty = 1 WHERE id = :noteId"
+    )
+    suspend fun setAttachedEvent(noteId: String, eventId: Long?, title: String?, start: Long?)
+
+    // --- Google Docs and capture source (v5) ---
+    @Query("UPDATE notes SET googleDocId = :docId WHERE id = :noteId")
+    suspend fun setGoogleDocId(noteId: String, docId: String?)
+
+    @Query("UPDATE notes SET sourceUrl = :url, sourceLabel = :label WHERE id = :noteId")
+    suspend fun setNoteSource(noteId: String, url: String?, label: String?)
+
+    // --- Contact mentions (v5) ---
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNoteContact(contact: NoteContactEntity)
+
+    @Query("DELETE FROM note_contacts WHERE noteId = :noteId AND contactKey = :contactKey")
+    suspend fun deleteNoteContact(noteId: String, contactKey: String)
+
+    @Query("SELECT * FROM note_contacts WHERE noteId = :noteId ORDER BY displayName COLLATE NOCASE")
+    fun observeContactsForNote(noteId: String): Flow<List<NoteContactEntity>>
+
+    @Query("SELECT * FROM note_contacts ORDER BY displayName COLLATE NOCASE")
+    fun observeAllNoteContacts(): Flow<List<NoteContactEntity>>
 }
 
 /** v1 -> v2: lock screen pins, voice transcripts and live shared checklists. Keeps all notes. */
@@ -196,8 +251,10 @@ interface MyKeepDao {
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
         SharedChecklistEntity::class,
+        GoogleTaskLinkEntity::class,
+        NoteContactEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -262,8 +319,38 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 }
 
 /**
+ * v4 → v5: Google apps. Notes can be attached to a calendar event, remember the Google Doc they
+ * were sent to and where they were captured from (e.g. a Gmail thread); checklist items can be
+ * linked to Google Tasks; notes can @mention contacts. Only adds columns and tables.
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN attachedEventId INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN attachedEventTitle TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN attachedEventStart INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN googleDocId TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN sourceUrl TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN sourceLabel TEXT")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `google_task_links` (`itemId` TEXT NOT NULL, `noteId` TEXT NOT NULL, " +
+                "`taskListId` TEXT NOT NULL, `taskId` TEXT NOT NULL, `syncedTitle` TEXT NOT NULL, " +
+                "`syncedChecked` INTEGER NOT NULL, `syncedDue` TEXT, `syncedAt` INTEGER NOT NULL, PRIMARY KEY(`itemId`))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_google_task_links_noteId` ON `google_task_links` (`noteId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_google_task_links_taskId` ON `google_task_links` (`taskId`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `note_contacts` (`noteId` TEXT NOT NULL, `contactKey` TEXT NOT NULL, " +
+                "`displayName` TEXT NOT NULL, `phone` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`noteId`, `contactKey`), FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`) " +
+                "ON UPDATE NO ACTION ON DELETE CASCADE )"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_note_contacts_contactKey` ON `note_contacts` (`contactKey`)")
+    }
+}
+
+/**
  * Every schema migration, in order. Room keeps user data across app updates only if each version
  * step has a migration here: bump the @Database version, add a Migration and list it, and add a
  * test in MyKeepMigrationTest against the exported schema in app/schemas.
  */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)

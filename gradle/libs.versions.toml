@@ -49,9 +49,12 @@ wearCompose = "1.7.2"
 roborazzi = "1.82.0"
 accessibilityTestFramework = "2.1"
 mlkitDocumentScanner = "16.0.0"
+workRuntime = "2.10.5"
 
 
 [libraries]
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntime" }
+androidx-work-testing = { group = "androidx.work", name = "work-testing", version.ref = "workRuntime" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

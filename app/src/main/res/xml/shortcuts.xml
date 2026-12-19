@@ -33,4 +33,41 @@
             android:targetClass="com.example.MainActivity"
             android:targetPackage="com.aistudio.mykeep.vqtxnb" />
     </shortcut>
+    <!-- "Hey Google" App Actions. Google Assistant / Gemini fills the parameters from what was said. -->
+    <capability android:name="actions.intent.UPDATE_ITEM_LIST">
+        <intent
+            android:action="com.example.mykeep.action.ASSISTANT_ADD_TO_LIST"
+            android:targetClass="com.example.google.assistant.AssistantActionActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb">
+            <parameter
+                android:name="itemList.name"
+                android:key="itemListName" />
+            <parameter
+                android:name="itemList.itemListElement.name"
+                android:key="itemListElementName" />
+        </intent>
+    </capability>
+    <capability android:name="actions.intent.CREATE_ITEM_LIST">
+        <intent
+            android:action="com.example.mykeep.action.ASSISTANT_CREATE_LIST"
+            android:targetClass="com.example.google.assistant.AssistantActionActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb">
+            <parameter
+                android:name="itemList.name"
+                android:key="itemListName" />
+            <parameter
+                android:name="itemList.itemListElement.name"
+                android:key="itemListElementName" />
+        </intent>
+    </capability>
+    <capability android:name="actions.intent.GET_THING">
+        <intent
+            android:action="com.example.mykeep.action.ASSISTANT_OPEN_NOTE"
+            android:targetClass="com.example.google.assistant.AssistantActionActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb">
+            <parameter
+                android:name="thing.name"
+                android:key="name" />
+        </intent>
+    </capability>
 </shortcuts>

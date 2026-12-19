@@ -158,7 +158,7 @@ class MyKeepMigrationTest {
 
         val db = openCurrent()
         try {
-            assertEquals(4, db.openHelper.readableDatabase.version)
+            assertEquals(ALL_MIGRATIONS.size + 1, db.openHelper.readableDatabase.version)
             val details = runBlocking { db.dao().getNoteByIdOnce("n1") }!!
             assertEquals("Car memo", details.note.title)
             assertEquals("Errands", details.note.body)
@@ -193,6 +193,44 @@ class MyKeepMigrationTest {
             assertEquals(777L, details.note.lastOpenedAt)
             assertEquals(false, details.note.pinnedToLockScreen)
             assertEquals(listOf("Bread"), details.sortedChecklist.map { it.text })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a version 4 database gains calendar, Google Docs, source, Tasks and contact fields`() {
+        createDatabaseAtVersion(4) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   reminderTimeMillis, locationRadiusMeters, isGeofenceActive, calendarEventId, autoSyncCalendar,
+                   createdAt, updatedAt, isDirty, lastOpenedAt, pinnedToLockScreen)
+                   VALUES ('n4', 'Groceries', '', 'CHECKLIST', 'DEFAULT', 0, 0, 0, 0, 5000, 150.0, 0, 42, 0, 100, 200, 0, 300, 1)"""
+            )
+            execSQL("INSERT INTO checklist_items (id, noteId, text, isChecked, sortOrder, indentLevel) VALUES ('i4', 'n4', 'Milk friday', 0, 0, 0)")
+        }
+
+        val db = openCurrent()
+        try {
+            val details = runBlocking { db.dao().getNoteByIdOnce("n4") }!!
+            assertEquals("Groceries", details.note.title)
+            assertEquals(5000L, details.note.reminderTimeMillis)
+            assertEquals(42L, details.note.calendarEventId)
+            assertEquals(true, details.note.pinnedToLockScreen)
+            assertNull(details.note.attachedEventId)
+            assertNull(details.note.googleDocId)
+            assertNull(details.note.sourceUrl)
+            assertEquals(listOf("Milk friday"), details.sortedChecklist.map { it.text })
+            // The new tables exist and work.
+            runBlocking {
+                db.dao().upsertGoogleTaskLinks(
+                    listOf(com.example.data.local.GoogleTaskLinkEntity("i4", "n4", "L", "T", "Milk friday", false, "2026-12-25"))
+                )
+                assertEquals("T", db.dao().getGoogleTaskLinks().single().taskId)
+                db.dao().upsertNoteContact(com.example.data.local.NoteContactEntity("n4", "lookup-1", "Sam", "+15550100"))
+                db.dao().setAttachedEvent("n4", 7L, "Standup", 10_000L)
+                assertEquals(7L, db.dao().getNoteByIdOnce("n4")!!.note.attachedEventId)
+            }
         } finally {
             db.close()
         }

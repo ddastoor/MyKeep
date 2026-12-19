@@ -56,6 +56,59 @@ data class NoteEntity(
     @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
     /** Shown as a persistent notification that is readable on the lock screen. */
     @ColumnInfo(defaultValue = "0") val pinnedToLockScreen: Boolean = false,
+    /** Calendar event (CalendarContract event id) this note is attached to; added in v5. */
+    val attachedEventId: Long? = null,
+    /** Title of the attached event, kept so the note can show it without calendar access. */
+    val attachedEventTitle: String? = null,
+    /** Start of the attached event (epoch millis); the reminder fires 5 minutes before it. */
+    val attachedEventStart: Long? = null,
+    /** Google Docs file this note was last sent to, see [com.example.google.GoogleDocsExport]. */
+    val googleDocId: String? = null,
+    /** Where the note was captured from, e.g. a link to the Gmail thread it was shared from. */
+    val sourceUrl: String? = null,
+    /** Short label for [sourceUrl], e.g. "Gmail: Flight confirmation". */
+    val sourceLabel: String? = null,
+)
+
+/**
+ * Links a checklist item to the Google Task it is synced with (see
+ * [com.example.google.tasks.GoogleTasksSync]). The synced* fields are the values both sides had
+ * after the last sync, so a later sync can tell which side changed. No foreign key: when the item
+ * is deleted the link must survive long enough to delete the task too.
+ */
+@Entity(tableName = "google_task_links", indices = [Index("noteId"), Index("taskId")])
+data class GoogleTaskLinkEntity(
+    @PrimaryKey val itemId: String,
+    val noteId: String,
+    val taskListId: String,
+    val taskId: String,
+    val syncedTitle: String,
+    val syncedChecked: Boolean,
+    /** Due date as yyyy-MM-dd, or null. Google Tasks keeps only the date of a due time. */
+    val syncedDue: String? = null,
+    val syncedAt: Long = System.currentTimeMillis(),
+)
+
+/** A contact @mentioned in a note. [contactKey] is the ContactsContract lookup key. */
+@Entity(
+    tableName = "note_contacts",
+    primaryKeys = ["noteId", "contactKey"],
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("contactKey")]
+)
+data class NoteContactEntity(
+    val noteId: String,
+    val contactKey: String,
+    val displayName: String,
+    val phone: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 @Entity(

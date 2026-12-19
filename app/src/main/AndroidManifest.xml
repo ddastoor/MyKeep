@@ -112,6 +112,24 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- "Hey Google" App Actions land here (see res/xml/shortcuts.xml) -->
+        <activity
+            android:name=".google.assistant.AssistantActionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Notes attached to calendar events: reminder 5 minutes before, re-armed after reboot -->
+        <receiver
+            android:name=".google.calendar.EventNoteReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Quick Settings tile: one tap from the notification shade to a new note -->
         <service
             android:name=".capture.NewNoteTileService"
