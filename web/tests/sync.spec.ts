@@ -111,6 +111,7 @@ test('two-way sync with the Android bundle, including images', async ({ page }) 
   // A new note with an image goes up to Drive: the bundle lists it and the image is its own file.
   await newTextNote(page, 'Made on the web', 'hello phone')
   await card(page, 'Made on the web').click()
+  await page.getByTestId('mode-edit').click()
   await page.getByTestId('file-input').setInputFiles({ name: 'pic.png', mimeType: 'image/png', buffer: pngBuffer() })
   await page.getByTestId('editor-back').click()
   await page.getByTestId('sync-button').click()

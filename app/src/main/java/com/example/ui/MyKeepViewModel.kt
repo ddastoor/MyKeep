@@ -743,6 +743,32 @@ class MyKeepViewModel(
             }.getOrNull()
         }
 
+    /** A file in the attachments folder for the camera to write a new photo into. */
+    fun newCameraPhotoFile(): File {
+        val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }
+        return File(dir, "photo_${UUID.randomUUID().toString().take(8)}.jpg")
+    }
+
+    /** Attaches a photo the camera saved to [file]; deletes the file if the camera saved nothing. */
+    fun attachCameraPhoto(noteId: String, file: File, saved: Boolean) {
+        viewModelScope.launch {
+            if (!saved || !file.isFile || file.length() == 0L) {
+                file.delete()
+                return@launch
+            }
+            repository.addAttachment(
+                AttachmentEntity(
+                    noteId = noteId,
+                    type = AttachmentType.IMAGE,
+                    localPath = file.absolutePath,
+                    caption = "Photo",
+                    mimeType = "image/jpeg",
+                )
+            )
+            emitMessage("Photo attached")
+        }
+    }
+
     // Quick capture: clipboard catcher, text from photos, settings
     private suspend fun currentCaptureOptions(): CaptureOptions {
         val prefs = preferencesRepository.preferencesFlow.first()

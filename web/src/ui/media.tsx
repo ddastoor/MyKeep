@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
 import { Dialog, formatDuration } from './common'
@@ -248,4 +248,81 @@ export async function prepareImage(file: Blob): Promise<Blob> {
   } catch {
     return file
   }
+}
+
+/**
+ * Phones open their own camera through a file input; computers use the webcam here instead.
+ * True when this device should use the in-app webcam dialog.
+ */
+export function useWebcamForPhotos(): boolean {
+  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia &&
+    !(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
+}
+
+/** Takes a photo with the computer's webcam. */
+export function WebcamDialog({ onClose, onSave }: { onClose: () => void; onSave: (photo: Blob) => Promise<void> | void }) {
+  const video = useRef<HTMLVideoElement>(null)
+  const [stream, setStream] = useState<MediaStream | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([])
+  const [deviceId, setDeviceId] = useState<string>('')
+  const [shot, setShot] = useState<Blob | null>(null)
+  const shotUrl = useMemo(() => (shot ? URL.createObjectURL(shot) : null), [shot])
+  useEffect(() => () => { if (shotUrl) URL.revokeObjectURL(shotUrl) }, [shotUrl])
+
+  useEffect(() => {
+    let live: MediaStream | null = null
+    let cancelled = false
+    setError(null)
+    navigator.mediaDevices.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId } } : { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+      .then(async (s) => {
+        if (cancelled) { s.getTracks().forEach((t) => t.stop()); return }
+        live = s
+        setStream(s)
+        const all = await navigator.mediaDevices.enumerateDevices()
+        if (!cancelled) setCameras(all.filter((d) => d.kind === 'videoinput'))
+      })
+      .catch((e: unknown) => {
+        const name = e instanceof DOMException ? e.name : ''
+        setError(name === 'NotAllowedError' ? 'Camera access is blocked. Allow the camera for this site in your browser, then try again.'
+          : name === 'NotFoundError' ? 'No webcam found on this computer.' : 'The webcam could not be started.')
+      })
+    return () => { cancelled = true; live?.getTracks().forEach((t) => t.stop()) }
+  }, [deviceId])
+
+  useEffect(() => { if (video.current && stream) { video.current.srcObject = stream; void video.current.play().catch(() => undefined) } }, [stream, shot])
+
+  const capture = () => {
+    const v = video.current
+    if (!v || !v.videoWidth) return
+    const canvas = document.createElement('canvas')
+    canvas.width = v.videoWidth
+    canvas.height = v.videoHeight
+    canvas.getContext('2d')!.drawImage(v, 0, 0)
+    canvas.toBlob((b) => { if (b) setShot(b) }, 'image/jpeg', 0.9)
+  }
+
+  return (
+    <Dialog title="Take a photo" onClose={onClose} wide testId="webcam-dialog" footer={shot ? <>
+      <button type="button" className="btn text" onClick={() => setShot(null)}>Retake</button>
+      <button type="button" className="btn primary" data-testid="webcam-save" onClick={() => void onSave(shot)}>Attach photo</button>
+    </> : <>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" data-testid="webcam-capture" disabled={!stream} onClick={capture}><Icon name="camera" size={18} /><span>Capture</span></button>
+    </>}>
+      {error ? <p className="error-text" role="alert">{error}</p> : (
+        <div className="webcam-stage">
+          {shot ? <img src={shotUrl ?? undefined} alt="Captured photo" data-testid="webcam-preview" />
+            : <video ref={video} playsInline muted data-testid="webcam-video" />}
+        </div>
+      )}
+      {cameras.length > 1 && !shot && (
+        <label className="field"><span>Camera</span>
+          <select className="input" value={deviceId || stream?.getVideoTracks()[0]?.getSettings().deviceId || ''} onChange={(e) => setDeviceId(e.target.value)}>
+            {cameras.map((c, i) => <option key={c.deviceId} value={c.deviceId}>{c.label || `Camera ${i + 1}`}</option>)}
+          </select>
+        </label>
+      )}
+    </Dialog>
+  )
 }

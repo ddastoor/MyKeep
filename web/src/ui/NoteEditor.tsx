@@ -5,16 +5,16 @@ import { newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type A
 import { activeLinkQuery, backlinks, linkSuggestions, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
 import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
-import { Markdown, toggleTaskLine } from './Markdown'
+import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMenu, useObjectUrl } from './common'
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker } from './pickers'
-import { DrawingDialog, ImageViewer, VoiceDialog, prepareImage } from './media'
+import { DrawingDialog, ImageViewer, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -56,6 +56,11 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const initial = store.noteById(id)!
   const [draft, setDraft] = useState<Note>(initial)
   const [mode, setMode] = useState<'read' | 'edit'>(freshNotes.has(id) ? 'edit' : 'read')
+  const modeRef = useRef(mode)
+  /** Opens a panel that changes the note, which READ mode doesn't allow. */
+  const editPanel = (p: Panel) => { if (modeRef.current === 'edit') setPanel(p); else store.toast(READ_ONLY_MESSAGE) }
+  modeRef.current = mode
+  const editable = mode === 'edit' && !draft.isTrashed
   const [focus, setFocus] = useState(false)
   const [panel, setPanel] = useState<Panel>(null)
   const [viewer, setViewer] = useState<number | null>(null)
@@ -76,6 +81,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const remote = store.useStore((s) => s.stored.find((n) => n.id === id))
   const fileInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
+  const useWebcam = useWebcamForPhotos()
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const [cursor, setCursor] = useState(0)
@@ -197,6 +203,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
   // ---------- attachments ----------
   const addFiles = async (files: FileList | File[]) => {
+    // READ mode is fully read-only: attach only in EDIT.
+    if (modeRef.current !== 'edit') { store.toast(READ_ONLY_MESSAGE); return }
     const list = [...files]
     let added = 0
     const atts: Attachment[] = []
@@ -374,9 +382,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
           {(draft.reminderTimeMillis != null || draft.locationName || draft.locationAddress || draft.locationLat != null || rec || draft.tagIds.length > 0 || draft.isLocked || draft.sensitiveKey) && (
             <div className="note-meta">
-              {draft.reminderTimeMillis != null && <button type="button" className="badge" onClick={() => setPanel('reminder')}><Icon name="alarm" /><span>{formatWhen(draft.reminderTimeMillis)}</span></button>}
-              {(draft.locationName || draft.locationAddress || draft.locationLat != null) && <button type="button" className="badge" onClick={() => setPanel('location')}><Icon name="place" /><span>{draft.locationName || draft.locationAddress || `${draft.locationLat}, ${draft.locationLng}`}</span></button>}
-              {rec && <button type="button" className="badge" onClick={() => setPanel('recurrence')}><Icon name="refresh" /><span>{recurrenceShortLabel(rec)}</span></button>}
+              {draft.reminderTimeMillis != null && <button type="button" className="badge" onClick={() => editPanel('reminder')}><Icon name="alarm" /><span>{formatWhen(draft.reminderTimeMillis)}</span></button>}
+              {(draft.locationName || draft.locationAddress || draft.locationLat != null) && <button type="button" className="badge" onClick={() => editPanel('location')}><Icon name="place" /><span>{draft.locationName || draft.locationAddress || `${draft.locationLat}, ${draft.locationLng}`}</span></button>}
+              {rec && <button type="button" className="badge" onClick={() => editPanel('recurrence')}><Icon name="refresh" /><span>{recurrenceShortLabel(rec)}</span></button>}
               {draft.isLocked && <span className="badge"><Icon name="lock" /><span>In the vault</span></span>}
               {draft.sensitiveKey && <span className="badge"><Icon name="key" /><span>Sensitive</span></span>}
               {draft.tagIds.map((t) => tagById.get(t)).filter(Boolean).map((t) => (
@@ -433,7 +441,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             ) : draft.body.trim() ? (
               <div data-testid="read-body">
                 <Markdown text={draft.body} onOpenLink={openLink} onCopy={(code) => copyText(code, 'Copied')}
-                  onToggleTask={draft.isTrashed ? undefined : (line) => void commit({ body: toggleTaskLine(draft.body, line) })} />
+/>
               </div>
             ) : (
               !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted" onClick={() => setMode('edit')}>Empty note. Double-click or press EDIT to write.</p>
@@ -442,7 +450,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
           {draft.noteType === 'CHECKLIST' && (
             <div className="checklist" data-testid="checklist">
-              <ChecklistRows list={unchecked} all={items} editing={mode === 'edit'} readOnly={draft.isTrashed} onChange={setItems} onToggle={toggleItem} />
+              <ChecklistRows list={unchecked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} />
               {mode === 'edit' && (
                 <button type="button" className="cl-add" data-testid="checklist-add" onClick={() => {
                   const it = newChecklistItem('')
@@ -455,10 +463,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   <button type="button" className="cl-divider" style={{ border: 'none', background: 'none' }} onClick={() => setShowChecked(!showChecked)} aria-expanded={showChecked}>
                     <span>{showChecked ? '▾' : '▸'}</span> {checked.length} checked item{checked.length === 1 ? '' : 's'}
                   </button>
-                  {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={draft.isTrashed} onChange={setItems} onToggle={toggleItem} />}
+                  {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} />}
                 </>
               )}
-              {items.length > 0 && !draft.isTrashed && (
+              {items.length > 0 && editable && (
                 <div className="chips" style={{ paddingTop: 10 }}>
                   <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
                   <button type="button" className="chip" onClick={() => void commit({ checklist: [...unchecked, ...checked].map((c2, i) => ({ ...c2, sortOrder: i })) })}>Ticked to bottom</button>
@@ -469,7 +477,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             </div>
           )}
 
-          {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={draft.isTrashed ? undefined : () => void removeAtt(a)} />)}
+          {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {links.map((a) => (
             <div key={a.id} className="att-row">
               <Icon name="link" />
@@ -512,15 +520,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
         {!draft.isTrashed && (
           <div className="editor-tools" role="toolbar" aria-label="Note tools">
+            {editable && <>
             <button type="button" className="icon-btn" aria-label="Time reminder" title="Reminder" onClick={() => setPanel('reminder')}><Icon name="alarm" /></button>
             <button type="button" className="icon-btn" aria-label="Location reminder" title="Location" onClick={() => setPanel('location')}><Icon name="place" /></button>
             <button type="button" className="icon-btn" aria-label="Tags" title="Tags" data-testid="tool-tags" onClick={() => setPanel('tags')}><Icon name="label" /></button>
             <button type="button" className="icon-btn" aria-label="Note color" title="Color" data-testid="tool-color" onClick={() => setPanel('color')}><Icon name="palette" /></button>
             <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
-            <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" onClick={() => cameraInput.current?.click()}><Icon name="camera" /></button>
+            <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
             <button type="button" className="icon-btn" aria-label="Add sketch drawing" title="Sketch" data-testid="tool-drawing" onClick={() => setPanel('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="Add voice note" title="Voice note" data-testid="tool-voice" onClick={() => setPanel('voice')}><Icon name="mic" /></button>
+            </>}
             <button type="button" className="icon-btn" aria-label="Version history" title="History" onClick={() => setPanel('history')}><Icon name="history" /></button>
             <span className="meta">Edited {formatWhen(draft.updatedAt)}</span>
           </div>
@@ -541,6 +551,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       }} />}
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
+      {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {
+        await addFiles([new File([photo], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
+        setPanel(null)
+      }} />}
       {panel === 'drawing' && <DrawingDialog onClose={() => setPanel(null)} onSave={async (png, strokes) => {
         const att: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
         await db.putBlob(att.id, png)
@@ -742,3 +756,6 @@ function downloadMarkdown(n: Note) {
   setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 
+
+/** Shown when something in READ mode would change the note. */
+const READ_ONLY_MESSAGE = 'Read-only. Press EDIT to change this note'
