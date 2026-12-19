@@ -233,7 +233,7 @@ fun DriveAndCrossAppSyncScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "In Google Cloud Console (project api-project-723366028327), enable the Google Drive API and create an Android OAuth 2.0 Client ID using the exact values below:",
+                                    text = "In your own Google Cloud project, enable the Google Drive API, set up the OAuth consent screen (add your account as a test user), then create an Android OAuth 2.0 Client ID using the exact values below. Any project you own works.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -281,7 +281,7 @@ fun DriveAndCrossAppSyncScreen(
                                     onClick = {
                                         val intent = Intent(
                                             Intent.ACTION_VIEW,
-                                            Uri.parse("https://console.cloud.google.com/apis/credentials?project=api-project-723366028327")
+                                            Uri.parse("https://console.cloud.google.com/apis/credentials")
                                         )
                                         runCatching { context.startActivity(intent) }
                                     },
