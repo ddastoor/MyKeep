@@ -178,7 +178,8 @@ fun GoogleAppsNoteDialog(
     fun export(token: String) {
         exporting = true
         scope.launch {
-            val fresh = dao.getNoteByIdOnce(details.note.id) ?: details
+            // Re-read so edits saved just before sending are included (locked notes never get here).
+            val fresh = dao.getNoteByIdOnce(details.note.id)?.takeIf { !it.note.isLocked } ?: details
             GoogleDocsExport(dao).send(fresh, token)
                 .onSuccess { result ->
                     onShowMessage(if (result.updatedExisting) "Updated the Google Doc" else "Sent to Google Docs")
@@ -268,6 +269,10 @@ fun GoogleAppsNoteDialog(
                     tag = "google_action_send_docs",
                 ) {
                     if (exporting) return@ActionRow
+                    if (details.note.isLocked) {
+                        onShowMessage("Vault notes stay on this phone. Unlock the note to send it to Google Docs.")
+                        return@ActionRow
+                    }
                     beforeExport()
                     exporting = true
                     scope.launch {
