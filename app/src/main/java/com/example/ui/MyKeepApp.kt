@@ -728,6 +728,7 @@ fun MyKeepApp(
                             DriveAndCrossAppSyncScreen(
                                 preferences = homeState.preferences,
                                 syncStatus = homeState.driveSyncStatus,
+                                syncOverview = homeState.syncOverview,
                                 dirtyNotesCount = homeState.dirtyNotesCount,
                                 syncLogs = syncLogs,
                                 onBack = { navController.popBackStack() },

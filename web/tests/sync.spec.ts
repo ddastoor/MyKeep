@@ -230,3 +230,52 @@ test('live shared lists: share, sync both ways, join, stop, and the links travel
     return [(b.sharedLists ?? []).some((l: { fileId: string }) => l.fileId === phoneFile), (b.stoppedSharedLists ?? []).some((t: { id: string }) => t.id === phoneFile)].join()
   }, { timeout: 15_000 }).toBe('false,true')
 })
+
+test('automatic sync: an edit reaches Drive on its own, waits while offline, and goes up once back online', async ({ page, context }) => {
+  const drive = new FakeDrive()
+  await drive.install(page)
+  await signedIn(page)
+  await fresh(page)
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('data-state', 'synced', { timeout: 15_000 })
+
+  // No tap on the sync button: the change goes up a few seconds after the edit.
+  await newTextNote(page, 'Auto synced', 'no button needed')
+  await expect.poll(() => drive.byName('mykeep_vault.json')?.data.toString().includes('Auto synced') ?? false, { timeout: 15_000 }).toBe(true)
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('data-state', 'synced', { timeout: 15_000 })
+
+  // Offline: the edit is kept and shown as waiting.
+  await context.setOffline(true)
+  await newTextNote(page, 'Written offline', 'waits for the network')
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('data-state', 'offline', { timeout: 15_000 })
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('aria-label', /1 change waiting/)
+  expect(drive.byName('mykeep_vault.json')!.data.toString()).not.toContain('Written offline')
+
+  // Back online: it syncs straight away.
+  await context.setOffline(false)
+  await expect.poll(() => drive.byName('mykeep_vault.json')!.data.toString().includes('Written offline'), { timeout: 15_000 }).toBe(true)
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('data-state', 'synced', { timeout: 15_000 })
+})
+
+test('automatic sync: an expired Google sign-in says so instead of stopping quietly', async ({ page }) => {
+  const drive = new FakeDrive()
+  await drive.install(page)
+  await page.addInitScript(() => localStorage.setItem('mykeep.clientId', 'test-client.apps.googleusercontent.com'))
+  await fresh(page)
+  await newTextNote(page, 'Needs sign in', 'kept here until then')
+  // Signed in before (the account is remembered), but Google's sign-in has run out.
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('mykeep')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const tx = open.result.transaction('kv', 'readwrite')
+      tx.objectStore('kv').put({ email: 'tester@example.com', lastSyncedAt: Date.now() - 60_000 }, 'account')
+      tx.oncomplete = () => { open.result.close(); resolve() }
+    }
+  }))
+  await page.reload()
+  const button = page.getByTestId('sync-button')
+  await expect(button).toHaveAttribute('data-state', 'signin', { timeout: 15_000 })
+  await expect(button).toHaveAttribute('aria-label', /Sign in again to sync \(1 change waiting\)/)
+  await page.goto('./#/sync')
+  await expect(page.getByTestId('sync-overview')).toContainText('Sign in again to sync')
+})

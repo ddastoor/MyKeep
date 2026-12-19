@@ -82,6 +82,10 @@ export function App() {
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
   const sync = store.useStore((s) => s.sync)
+  const overview = {
+    state: store.useStore((s) => drive.overviewOf(s).state),
+    label: store.useStore((s) => drive.overviewOf(s).label),
+  }
   const tags = store.useStore((s) => s.tags)
   const menu = useMenu()
   const view = route.path[0] ?? 'notes'
@@ -214,7 +218,7 @@ export function App() {
     )
   }
 
-  const syncIcon = sync.kind === 'synced' ? 'cloud_done' : sync.kind === 'syncing' ? 'sync' : sync.kind === 'error' || sync.kind === 'setup' ? 'cloud_off' : 'cloud'
+  const syncIcon = sync.kind === 'setup' ? 'cloud_off' : drive.OVERVIEW_ICON[overview.state]
 
   return (
     <div className={`app${wide ? ' with-rail' : ''}`}>
@@ -269,8 +273,9 @@ export function App() {
             {wide && <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" data-testid="open-shortcuts" onClick={() => setOverlay('shortcuts')}><Icon name="keyboard" /></button>}
             <button type="button" className="icon-btn" aria-label={layout === 'grid' ? 'Switch to list view' : 'Switch to grid view'} title={layout === 'grid' ? 'List view' : 'Grid view'}
               onClick={() => store.updateSettings({ layout: layout === 'grid' ? 'list' : 'grid' })}><Icon name={layout === 'grid' ? 'list' : 'grid'} /></button>
-            <button type="button" className={`icon-btn${sync.kind === 'syncing' ? ' spin' : ''}`} aria-label="Google Drive sync status" title={sync.kind === 'error' ? sync.message : sync.kind === 'synced' ? 'Synced' : 'Sync'} data-testid="sync-button"
-              onClick={() => (drive.hasValidToken() ? void drive.syncNow() : go('sync'))}><Icon name={syncIcon} /></button>
+            <button type="button" className={`icon-btn sync-state ${overview.state}${sync.kind === 'syncing' ? ' spin' : ''}`} aria-label={`Google Drive sync status: ${overview.label}`}
+              title={sync.kind === 'error' ? `${overview.label}: ${sync.message}` : overview.label} data-testid="sync-button" data-state={overview.state}
+              onClick={() => (drive.hasValidToken() ? void drive.syncNow() : overview.state === 'signin' ? void drive.resumeSync().catch(() => go('sync')) : go('sync'))}><Icon name={syncIcon} /></button>
           </div>
         </header>
         <main className="content" id="main">

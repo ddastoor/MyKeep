@@ -193,8 +193,15 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Pull other devices' changes whenever MyKeep comes to the front.
+        viewModel.onAppForeground()
+    }
+
     override fun onStop() {
         super.onStop()
+        viewModel.onAppBackground()
         GoogleAppsHooks.onAppStopped(this)
         // Update the Markdown (Obsidian) folder when the user leaves the app, if they turned that on.
         val appContext = applicationContext

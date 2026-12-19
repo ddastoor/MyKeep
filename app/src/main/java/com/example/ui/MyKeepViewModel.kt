@@ -41,6 +41,8 @@ import kotlinx.coroutines.flow.map
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.DriveSyncStatus
+import com.example.data.remote.DriveAutoSync
+import com.example.domain.AutoSync
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
@@ -139,6 +141,10 @@ data class HomeUiState(
     val totalActiveNotes: Int = 0,
     val dirtyNotesCount: Int = 0,
     val vaultSessionUnlocked: Boolean = false,
+    /** Synced, syncing, waiting, offline…, for the sync button and the sync screen. */
+    val syncOverview: AutoSync.Overview = AutoSync.overview(
+        connected = false, syncing = false, online = true, pending = 0, failed = false,
+    ),
 )
 
 sealed class TakeoutUiState {
@@ -164,8 +170,6 @@ fun voiceTranscriptText(details: NoteWithDetails): String =
 
 private const val SHARED_LIST_POLL_MS = 30_000L
 
-/** How long after the last edit new notes are backed up to Drive. */
-private const val AUTO_BACKUP_DELAY_MS = 5_000L
 
 class MyKeepViewModel(
     val repository: NotesRepository,
@@ -241,6 +245,13 @@ class MyKeepViewModel(
     val syncLogsFlow: StateFlow<List<CrossAppSyncLogEntity>> = repository.syncLogsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * Keeps notes in step with Drive on its own: a few seconds after each edit, when the app comes
+     * to the front, every couple of minutes while it's open, when the phone is back online, with
+     * retries after a failure, and in the background with WorkManager.
+     */
+    val autoSync = DriveAutoSync(viewModelScope, appContext, driveSyncManager, repository, preferencesRepository)
+
     val homeUiState: StateFlow<HomeUiState> = combine(
         repository.allNotesFlow,
         repository.allTagsFlow,
@@ -261,13 +272,26 @@ class MyKeepViewModel(
         state.copy(driveSyncStatus = syncStatus)
     }.combine(_vaultUnlocked) { state, unlocked ->
         state.copy(vaultSessionUnlocked = unlocked)
+    }.combine(combine(autoSync.online, autoSync.needsSignIn) { online, signIn -> online to signIn }) { state, (online, needsSignIn) ->
+        val status = state.driveSyncStatus
+        state.copy(
+            syncOverview = AutoSync.overview(
+                connected = state.preferences.signedInEmail != null ||
+                    (status !is DriveSyncStatus.Disconnected && status !is DriveSyncStatus.SetupRequired),
+                syncing = status is DriveSyncStatus.Syncing,
+                online = online,
+                pending = state.dirtyNotesCount,
+                failed = status is DriveSyncStatus.Error,
+                needsSignIn = needsSignIn,
+            ),
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
     init {
         viewModelScope.launch {
             repository.ensureBuiltInTemplatesSeeded()
         }
-        startAutoDriveBackup()
+        autoSync.start()
         viewModelScope.launch {
             runAutoArchiveIfDue()
         }
@@ -1473,34 +1497,15 @@ class MyKeepViewModel(
                 emitMessage("Sign in to Google again in Settings to keep your notes backed up.")
                 return@launch
             }
-            driveSyncManager.syncWithGoogleDrive(token)
+            autoSync.request()
         }
     }
 
-    /**
-     * Backs up new and edited notes (including a Takeout import) to Drive a few seconds after
-     * they change, when the user is signed in. Without this, notes only reached Drive on a manual
-     * "Sync Now", and were lost if the app was reinstalled before that.
-     */
-    @OptIn(kotlinx.coroutines.FlowPreview::class)
-    private fun startAutoDriveBackup() {
-        viewModelScope.launch {
-            repository.allNotesFlow
-                .map { notes -> notes.count { it.note.isDirty } }
-                .distinctUntilChanged()
-                .debounce(AUTO_BACKUP_DELAY_MS)
-                .collect { dirty -> if (dirty > 0) backUpToDriveQuietly() }
-        }
-    }
+    /** MyKeep came to the front: pull other devices' changes now and keep pulling while open. */
+    fun onAppForeground() = autoSync.onForeground()
 
-    private suspend fun backUpToDriveQuietly() {
-        if (driveSyncManager.syncStatus.value is DriveSyncStatus.Syncing) return
-        if (!driveSyncManager.hasActiveSession()) {
-            val email = preferencesRepository.preferencesFlow.first().signedInEmail ?: return
-            driveSyncManager.restoreSession(appContext, email) ?: return
-        }
-        driveSyncManager.syncWithGoogleDrive()
-    }
+    /** MyKeep went to the background: unsynced changes are handed to a background sync. */
+    fun onAppBackground() = autoSync.onBackground()
 
     fun triggerDriveSyncNow() {
         viewModelScope.launch {

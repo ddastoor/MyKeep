@@ -14,6 +14,7 @@ import com.example.data.local.NoteType
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.DriveFileItem
 import com.example.data.remote.DriveFileListResponse
+import com.example.data.remote.DriveAutoSync
 import com.example.data.remote.DriveSyncStatus
 import com.example.data.remote.GoogleDriveApi
 import com.example.data.remote.GoogleDriveSyncManager
@@ -28,6 +29,7 @@ import com.example.integrations.NotificationChannels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -314,6 +316,36 @@ class MyKeepDomainAndSyncTest {
             assertEquals(0, fakeApi.updateCalls)
         } finally {
             emptyDb.close()
+        }
+    }
+
+    @Test
+    fun `automatic sync uploads an edit on its own and retries after a failure`() = kotlinx.coroutines.runBlocking {
+        val fakeApi = FakeGoogleDriveApi()
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
+        syncManager.setAccessToken("token")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        suspend fun waitFor(what: String, check: suspend () -> Boolean) {
+            val until = System.currentTimeMillis() + 20_000
+            while (!check()) {
+                if (System.currentTimeMillis() > until) throw AssertionError("Timed out waiting for $what")
+                kotlinx.coroutines.delay(100)
+            }
+        }
+        try {
+            fakeApi.failWithCode = 503 // Drive is unavailable for the first attempt.
+            DriveAutoSync(scope, context, syncManager, repository, prefsRepo).start()
+            // No tap on Sync Now: an edit is enough.
+            val id = repository.createNote(title = "Written on the bus", body = "no button needed")
+            waitFor("the first automatic sync") { syncManager.syncStatus.value is DriveSyncStatus.Error }
+            assertTrue(repository.getNoteOnce(id)!!.note.isDirty)
+            fakeApi.failWithCode = null
+            // The retry comes by itself a few seconds later.
+            waitFor("the retry") { !repository.getNoteOnce(id)!!.note.isDirty }
+            assertTrue(fakeApi.storedContent!!.contains("Written on the bus"))
+            assertTrue(syncManager.syncStatus.value is DriveSyncStatus.Synced)
+        } finally {
+            scope.cancel()
         }
     }
 

@@ -80,12 +80,17 @@ export interface State {
   alerts: string[]
   /** Bumped on every local change, so the sync scheduler knows there is something to upload. */
   revision: number
+  /** False while the browser has no connection. */
+  online: boolean
+  /** Signed in before, but Google's sign-in has run out: syncing waits for one click to sign in again. */
+  needsSignIn: boolean
 }
 
 let state: State = {
   ready: false, stored: [], opened: {}, tags: [], templates: [], settings: DEFAULT_SETTINGS, tombstones: [],
   vaultMaterial: null, vaultKey: null, vaultUnlocked: false, noteKeys: {}, sync: { kind: 'disconnected' }, blobRevision: 0,
   account: { email: null, lastSyncedAt: null }, toasts: [], alerts: [], revision: 0,
+  online: typeof navigator === 'undefined' ? true : navigator.onLine !== false, needsSignIn: false,
 }
 const listeners = new Set<() => void>()
 
@@ -1027,6 +1032,10 @@ export function blobsArrived() {
 }
 export function setSync(sync: SyncStatus) {
   set({ sync })
+}
+export function setConnection(patch: Partial<Pick<State, 'online' | 'needsSignIn'>>) {
+  if (Object.entries(patch).every(([k, v]) => state[k as 'online' | 'needsSignIn'] === v)) return
+  set(patch)
 }
 export async function setAccount(account: State['account']) {
   await db.kvSet('account', account)

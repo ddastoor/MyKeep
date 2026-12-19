@@ -356,6 +356,8 @@ class GoogleDriveSyncManager(
     }
 
     companion object {
+        private val syncMutex = Mutex()
+
         private const val GOOGLE_ACCOUNT_TYPE = "com.google"
 
         /** Drive storage for the notes, plus the account's email so MyKeep can show who is signed in. */
@@ -410,10 +412,9 @@ class GoogleDriveSyncManager(
      * Google Drive appDataFolder (`mykeep_vault.json`).
      */
     suspend fun syncWithGoogleDrive(accessToken: String? = cachedAccessToken): DriveSyncStatus =
-        // One sync at a time: an automatic sync and a tap on Sync Now must not interleave.
+        // One sync at a time in the whole app: an automatic sync, the background worker and a
+        // tap on Sync Now must not interleave.
         syncMutex.withLock { syncOnce(accessToken) }
-
-    private val syncMutex = Mutex()
 
     private suspend fun syncOnce(accessToken: String?): DriveSyncStatus =
         withContext(Dispatchers.IO) {

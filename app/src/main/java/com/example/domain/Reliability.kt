@@ -132,6 +132,53 @@ enum class NoteSyncState(val label: String) {
     }
 }
 
+/**
+ * When Drive sync runs on its own, and what the app says about it. Same timings and wording as the
+ * web app (web/src/domain/reliability.ts, `AUTO_SYNC` and `syncOverview`).
+ */
+object AutoSync {
+    /** Quiet time after the last edit before the change goes to Drive. */
+    const val EDIT_DELAY_MS = 3_000L
+    /** How often other devices' changes are pulled while the app is open. */
+    const val FOREGROUND_PULL_MS = 120_000L
+    /** Background sync on the phone (WorkManager's shortest period is 15 minutes). */
+    const val BACKGROUND_PULL_MINUTES = 30L
+    private const val FIRST_RETRY_MS = 5_000L
+    private const val MAX_RETRY_MS = 5 * 60_000L
+
+    /** Wait before retry number [failures] (1 = first retry): 5s, 10s, 20s… up to 5 minutes. */
+    fun retryDelayMs(failures: Int): Long {
+        if (failures <= 0) return 0L
+        val shift = (failures - 1).coerceAtMost(16)
+        return (FIRST_RETRY_MS shl shift).coerceAtMost(MAX_RETRY_MS)
+    }
+
+    enum class State { OFF, SYNCED, SYNCING, PENDING, OFFLINE, FAILED, SIGN_IN }
+
+    data class Overview(val state: State, val label: String)
+
+    /** One line for the sync button and the sync screen. */
+    fun overview(
+        connected: Boolean,
+        syncing: Boolean,
+        online: Boolean,
+        pending: Int,
+        failed: Boolean,
+        needsSignIn: Boolean = false,
+    ): Overview {
+        val waiting = if (pending == 1) "1 change waiting" else "$pending changes waiting"
+        return when {
+            !connected -> Overview(State.OFF, "Sync is off")
+            needsSignIn -> Overview(State.SIGN_IN, "Sign in again to sync" + if (pending > 0) " ($waiting)" else "")
+            !online -> Overview(State.OFFLINE, if (pending > 0) "Offline: $waiting, syncs when you're back online" else "Offline")
+            syncing -> Overview(State.SYNCING, "Syncing…")
+            failed -> Overview(State.FAILED, "Sync failed, retrying" + if (pending > 0) " ($waiting)" else "")
+            pending > 0 -> Overview(State.PENDING, "$waiting to sync")
+            else -> Overview(State.SYNCED, "Synced")
+        }
+    }
+}
+
 /** Weekly JSON backups to a Drive folder, keeping the newest [KEEP]. */
 object BackupSchedule {
     const val KEEP = 8

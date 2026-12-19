@@ -652,3 +652,11 @@ kbd {
 .ai-result { border: 1px solid var(--outline); border-radius: 12px; padding: 12px 14px; max-height: 50vh; overflow: auto; overflow-wrap: anywhere; }
 .ai-title { display: inline-flex; align-items: center; gap: 8px; }
 .ai-setup-test { margin-bottom: 8px; }
+
+/* Drive sync state on the header button and the sync screen */
+.sync-state.pending, .sync-overview.pending, .sync-overview.syncing { color: var(--primary); }
+.sync-state.failed, .sync-state.signin, .sync-overview.failed, .sync-overview.signin { color: var(--error); }
+.sync-state.spin svg { animation: sync-spin 1.2s linear infinite; }
+@keyframes sync-spin { to { transform: rotate(-360deg); } }
+@media (prefers-reduced-motion: reduce) { .sync-state.spin svg { animation: none; } }
+.sync-overview { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-weight: 500; font-size: 14px; }
