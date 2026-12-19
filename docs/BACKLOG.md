@@ -27,6 +27,7 @@ phone uses the camera, the web uses the computer's webcam.
 | Smart merge suggestions and "merge into a new note" | built |
 | Exact-duplicate guard (SHA-256 of note content) | built |
 | Ask Gemini (copy the prompt, paste the reply back; review, apply, undo) | built |
+| Import a Google Keep Takeout straight from Google Drive (both apps) | built (1.15.0) |
 | Scan a document (webcam on a computer, like the phone's scanner) | built |
 | Send via Gmail, send to Google Docs, download as HTML | built |
 | Meeting notes from Calendar | to do (needs Calendar access for the web client) |

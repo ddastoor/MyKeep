@@ -129,6 +129,8 @@ data class HomeUiState(
 sealed class TakeoutUiState {
     data object Idle : TakeoutUiState()
     data object Importing : TakeoutUiState()
+    /** Downloading a Takeout archive from Google Drive; [total] is 0 when unknown. */
+    data class Downloading(val name: String, val done: Long, val total: Long) : TakeoutUiState()
     data class Success(val summary: TakeoutImportSummary) : TakeoutUiState()
     data class Error(val message: String) : TakeoutUiState()
 }
@@ -1125,6 +1127,39 @@ class MyKeepViewModel(
                     }
                 }
             }
+            result.onSuccess { summary ->
+                _takeoutState.value = TakeoutUiState.Success(summary)
+                emitMessage("Imported ${summary.importedNotes} Google Keep note(s)")
+            }.onFailure { err ->
+                _takeoutState.value = TakeoutUiState.Error(err.localizedMessage ?: "Import failed")
+            }
+        }
+    }
+
+    val driveTakeout = com.example.google.drive.DriveTakeoutImport()
+
+    /** Lists Takeout archives in Google Drive. */
+    suspend fun listDriveTakeoutFiles(token: String, search: String = ""): Result<List<com.example.google.drive.DriveTakeoutFile>> =
+        runCatching { driveTakeout.list(token, search) }
+
+    /** Downloads [file] from Google Drive with progress, then imports it like a picked file. */
+    fun importTakeoutFromDrive(token: String, file: com.example.google.drive.DriveTakeoutFile) {
+        viewModelScope.launch {
+            _takeoutState.value = TakeoutUiState.Downloading(file.name, 0, file.size)
+            val dest = File(appContext.cacheDir, "drive_takeout_${System.currentTimeMillis()}${if (file.isJson) ".json" else ".zip"}")
+            val result = runCatching {
+                driveTakeout.download(token, file, dest) { done, total ->
+                    _takeoutState.value = TakeoutUiState.Downloading(file.name, done, total)
+                }
+                _takeoutState.value = TakeoutUiState.Importing
+                withContext(Dispatchers.IO) {
+                    dest.inputStream().buffered().use { stream ->
+                        if (file.isJson) takeoutEngine.importSingleJson(stream.bufferedReader().readText(), file.name)
+                        else takeoutEngine.importZipStream(stream)
+                    }
+                }
+            }
+            dest.delete()
             result.onSuccess { summary ->
                 _takeoutState.value = TakeoutUiState.Success(summary)
                 emitMessage("Imported ${summary.importedNotes} Google Keep note(s)")

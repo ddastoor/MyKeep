@@ -481,6 +481,8 @@ fun MyKeepApp(
                                 state = takeoutState,
                                 onBack = { navController.popBackStack() },
                                 onSelectFileUri = viewModel::importTakeoutUri,
+                                onListDriveFiles = { token, search -> viewModel.listDriveTakeoutFiles(token, search) },
+                                onImportFromDrive = viewModel::importTakeoutFromDrive,
                                 onLaunchExternalIntent = safeLaunchIntent,
                                 onResetState = viewModel::resetTakeoutState,
                                 onViewImportedNotes = {
@@ -659,7 +661,7 @@ fun MyKeepApp(
                                 selected = false,
                                 onClick = { navController.navigate(Routes.TAKEOUT) },
                                 icon = { Icon(Icons.Default.FolderZip, contentDescription = "Takeout") },
-                                label = { Text("Import") },
+                                label = { Text("Import Keep") },
                             )
                             NavigationRailItem(
                                 selected = false,
@@ -975,7 +977,7 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_duplicates"),
             )
             NavigationDrawerItem(
-                label = { Text("Google Takeout Import") },
+                label = { Text("Import from Google Keep") },
                 icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.TAKEOUT) },
