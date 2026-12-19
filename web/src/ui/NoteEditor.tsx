@@ -1,0 +1,744 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import * as store from '../store'
+import * as db from '../db'
+import { newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
+import { activeLinkQuery, backlinks, linkSuggestions, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
+import { parseSmartDate } from '../domain/smartDate'
+import { noteToMarkdown } from '../domain/takeout'
+import { Markdown, toggleTaskLine } from './Markdown'
+import { Icon } from './Icon'
+import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMenu, useObjectUrl } from './common'
+import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker } from './pickers'
+import { DrawingDialog, ImageViewer, VoiceDialog, prepareImage } from './media'
+import { HistoryDialog } from './HistoryDialog'
+import { PasswordDialog, PinDialog } from './VaultScreens'
+
+type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
+type Panel = null | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+
+/** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
+export const freshNotes = new Set<string>()
+
+export function NoteEditor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () => void }) {
+  const stored = store.useStore((s) => s.stored.find((n) => n.id === id))
+  const open = store.useStore((s) => (stored ? store.isOpen(stored, s) : false))
+  if (!stored) {
+    return (
+      <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+        <div className="editor" style={{ ['--note-bg' as string]: 'var(--surface)', ['--note-border' as string]: 'var(--outline)' }}>
+          <div className="editor-top"><button type="button" className="icon-btn" aria-label="Back to notes" onClick={onClose}><Icon name="back" /></button></div>
+          <div className="empty"><h2>This note doesn't exist any more</h2><p>It may have been deleted on another device.</p></div>
+        </div>
+      </div>
+    )
+  }
+  if (!open) return <LockedGate note={stored} onClose={onClose} />
+  return <Editor key={id} id={id} dark={dark} onClose={onClose} />
+}
+
+function LockedGate({ note, onClose }: { note: Note; onClose: () => void }) {
+  const unlocked = store.useStore((s) => s.vaultUnlocked)
+  if (note.sensitiveKey) {
+    return <PasswordDialog title="Sensitive note" message="Enter this note's own password to open it." onClose={onClose}
+      onSubmit={async (pw) => (await store.openSensitiveNote(note.id, pw)) ? null : 'Wrong password'} />
+  }
+  if (!unlocked) {
+    return <PinDialog mode="unlock" onClose={onClose} onSubmit={async (pin) => (await store.unlockVault(pin)) ? null : 'Wrong PIN'} />
+  }
+  return (
+    <Dialog title="Can't open this note" onClose={onClose}>
+      <p>This note was locked with a different vault key, so it can't be read on this device. Open it on the device where it was locked.</p>
+    </Dialog>
+  )
+}
+
+function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () => void }) {
+  const initial = store.noteById(id)!
+  const [draft, setDraft] = useState<Note>(initial)
+  const [mode, setMode] = useState<'read' | 'edit'>(freshNotes.has(id) ? 'edit' : 'read')
+  const [focus, setFocus] = useState(false)
+  const [panel, setPanel] = useState<Panel>(null)
+  const [viewer, setViewer] = useState<number | null>(null)
+  const [past, setPast] = useState<Snapshot[]>([])
+  const [future, setFuture] = useState<Snapshot[]>([])
+  const [showChecked, setShowChecked] = useState(true)
+  const [dragOver, setDragOver] = useState(false)
+  const [dismissedPhrase, setDismissedPhrase] = useState('')
+  const dirty = useRef(false)
+  const lastPush = useRef(0)
+  const savedAt = useRef(initial.updatedAt)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const menu = useMenu()
+  const allNotes = store.useNotes()
+  const tags = store.useStore((s) => s.tags)
+  const vaultUnlocked = store.useStore((s) => s.vaultUnlocked)
+  const remote = store.useStore((s) => s.stored.find((n) => n.id === id))
+  const fileInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
+  const titleRef = useRef<HTMLTextAreaElement>(null)
+  const [cursor, setCursor] = useState(0)
+  useAutoGrow(titleRef, draft.title + mode)
+  useAutoGrow(bodyRef, draft.body + mode + focus)
+
+  useEffect(() => { store.markOpened(id) }, [id])
+  // A new note starts with the cursor in its text (or its first list item).
+  useEffect(() => {
+    if (!freshNotes.has(id)) return
+    const el = initial.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current
+    el?.focus()
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Changes that arrive from sync while the note is open and unchanged here.
+  useEffect(() => {
+    if (!remote || dirty.current || remote.updatedAt <= savedAt.current) return
+    const fresh = store.noteById(id)
+    if (fresh) { setDraft(fresh); savedAt.current = fresh.updatedAt }
+  }, [remote, id])
+
+  const save = useCallback(async (opts: { recordVersion?: boolean; label?: string } = {}) => {
+    const d = draftRef.current
+    if (!dirty.current && !opts.recordVersion) return
+    dirty.current = false
+    const saved = await store.saveNote(d, opts)
+    savedAt.current = saved.updatedAt
+  }, [])
+
+  // Autosave while typing; a version is recorded on READ and on close.
+  useEffect(() => {
+    if (!dirty.current) return
+    const t = setTimeout(() => void save(), 700)
+    return () => clearTimeout(t)
+  }, [draft, save])
+
+  const edit = (patch: Partial<Note>, group = true) => {
+    const now = Date.now()
+    if (!group || now - lastPush.current > 800) {
+      setPast((p) => [...p.slice(-99), { title: draftRef.current.title, body: draftRef.current.body, checklist: draftRef.current.checklist }])
+      setFuture([])
+    }
+    lastPush.current = now
+    dirty.current = true
+    setDraft((d) => ({ ...d, ...patch }))
+  }
+
+  /** Applies a change and saves it at once (flags, attachments, tags…). */
+  const commit = async (patch: Partial<Note>, opts: { recordVersion?: boolean; label?: string } = {}) => {
+    const next = { ...draftRef.current, ...patch }
+    draftRef.current = next
+    setDraft(next)
+    dirty.current = false
+    const saved = await store.saveNote(next, opts)
+    savedAt.current = saved.updatedAt
+    setDraft((d) => ({ ...d, updatedAt: saved.updatedAt }))
+  }
+
+  const isEmpty = (n: Note) => !n.title.trim() && !n.body.trim() && n.checklist.every((c) => !c.text.trim()) && n.attachments.length === 0
+  const close = useCallback(async () => {
+    const d = draftRef.current
+    if (freshNotes.has(id) && isEmpty(d)) {
+      freshNotes.delete(id)
+      await store.deleteForever([id])
+      store.toast('Empty note discarded')
+    } else {
+      freshNotes.delete(id)
+      if (dirty.current) await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+      else if (mode === 'edit') await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+    }
+    if (d.sensitiveKey) store.closeSensitiveNote(id)
+    onClose()
+  }, [id, mode, onClose, save])
+
+  const toRead = async () => {
+    await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+    setMode('read')
+  }
+
+  const undo = () => {
+    const prev = past[past.length - 1]
+    if (!prev) return
+    setFuture((f) => [{ title: draft.title, body: draft.body, checklist: draft.checklist }, ...f])
+    setPast((p) => p.slice(0, -1))
+    dirty.current = true
+    setDraft((d) => ({ ...d, ...prev }))
+  }
+  const redo = () => {
+    const next = future[0]
+    if (!next) return
+    setPast((p) => [...p, { title: draft.title, body: draft.body, checklist: draft.checklist }])
+    setFuture((f) => f.slice(1))
+    dirty.current = true
+    setDraft((d) => ({ ...d, ...next }))
+  }
+
+  // Keyboard: Esc leaves EDIT (like Vim's INSERT), then closes; i/e enter EDIT; Ctrl+Z undoes.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (panel || viewer != null || document.querySelector('.menu, .dialog-wrap')) return
+      const target = e.target as HTMLElement
+      const typing = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT'
+      if (e.key === 'Escape') { e.preventDefault(); if (mode === 'edit') void toRead(); else void close() }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo() }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save({ recordVersion: true }) }
+      else if (!typing && mode === 'read' && (e.key === 'i' || e.key === 'e')) { e.preventDefault(); setMode('edit') }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  })
+
+  // Save if the tab is closed mid-edit.
+  useEffect(() => {
+    const flush = () => { if (dirty.current) void save() }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [save])
+
+  // ---------- attachments ----------
+  const addFiles = async (files: FileList | File[]) => {
+    const list = [...files]
+    let added = 0
+    const atts: Attachment[] = []
+    for (const f of list) {
+      const isImg = f.type.startsWith('image/')
+      const isAudio = f.type.startsWith('audio/')
+      if (!isImg && !isAudio) continue
+      const blob = isImg ? await prepareImage(f) : f
+      const att: Attachment = {
+        id: uuid(), type: isImg ? 'IMAGE' : 'VOICE', caption: f.name || (isImg ? 'Image' : 'Audio'), mimeType: blob.type || f.type,
+        durationMs: isAudio ? await audioDuration(f) : 0, createdAt: Date.now(), transcript: '',
+      }
+      await db.putBlob(att.id, blob)
+      atts.push(att)
+      added++
+    }
+    if (added) {
+      await commit({ attachments: [...draftRef.current.attachments, ...atts] })
+      store.toast(added === 1 ? 'Attachment added' : `${added} attachments added`)
+    } else if (list.length) store.toast('Only images and audio files can be attached')
+  }
+  const removeAtt = async (a: Attachment) => {
+    const blob = await db.getBlob(a.id)
+    await commit({ attachments: draftRef.current.attachments.filter((x) => x.id !== a.id) })
+    await db.deleteBlob(a.id)
+    store.forgetAttachmentUrl(a.id)
+    store.toast(a.type === 'VOICE' ? 'Voice note removed' : 'Attachment removed', {
+      label: 'Undo',
+      run: async () => { if (blob) await db.putBlob(a.id, blob); await commit({ attachments: [...draftRef.current.attachments, a] }) },
+    })
+  }
+
+  // ---------- checklist ----------
+  const items = sortedChecklist(draft)
+  const setItems = (list: ChecklistItem[], group = true) => edit({ checklist: list.map((c, i) => ({ ...c, sortOrder: i })) }, group)
+  const toggleItem = (itemId: string) => {
+    let list = items.map((c) => (c.id === itemId ? { ...c, isChecked: !c.isChecked } : c))
+    if (store.getState().settings.moveCheckedToBottom) list = [...list.filter((c) => !c.isChecked), ...list.filter((c) => c.isChecked)]
+    setItems(list, false)
+    void Promise.resolve().then(() => save())
+  }
+  const toggleChecklistMode = () => {
+    if (draft.noteType === 'TEXT') {
+      const lines = draft.body.split('\n').filter((l) => l.trim())
+      const list = lines.map((l, i) => {
+        const m = /^(\s*)[-*+]\s+\[([ xX])]\s?(.*)$/.exec(l) ?? /^(\s*)(?:[-*+]\s+)?()(.*)$/.exec(l)!
+        return newChecklistItem(m[3], { isChecked: m[2] === 'x' || m[2] === 'X', indentLevel: Math.min(2, Math.floor(m[1].length / 2)), sortOrder: i })
+      })
+      edit({ noteType: 'CHECKLIST', body: '', checklist: list.length ? list : [newChecklistItem('', { sortOrder: 0 })] }, false)
+    } else {
+      const body = [draft.body.trim(), ...items.map((c) => `${'  '.repeat(c.indentLevel)}- [${c.isChecked ? 'x' : ' '}] ${c.text}`)].filter(Boolean).join('\n')
+      edit({ noteType: 'TEXT', body, checklist: [] }, false)
+    }
+  }
+
+  // ---------- body helpers ----------
+  const wrapSelection = (before: string, after = before, linePrefix = false) => {
+    const el = bodyRef.current
+    if (!el) return
+    const { selectionStart: a, selectionEnd: b, value } = el
+    let next: string, ca: number, cb: number
+    if (linePrefix) {
+      const ls = value.lastIndexOf('\n', a - 1) + 1
+      const le = value.indexOf('\n', b)
+      const end = le < 0 ? value.length : le
+      const block = value.slice(ls, end).split('\n').map((l) => (l.startsWith(before) ? l.slice(before.length) : before + l)).join('\n')
+      next = value.slice(0, ls) + block + value.slice(end)
+      ca = ls
+      cb = ls + block.length
+    } else {
+      const sel = value.slice(a, b) || 'text'
+      next = value.slice(0, a) + before + sel + after + value.slice(b)
+      ca = a + before.length
+      cb = ca + sel.length
+    }
+    edit({ body: next }, false)
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(ca, cb) })
+  }
+
+  const linkQuery = mode === 'edit' ? activeLinkQuery(draft.body, cursor) : null
+  const suggestions = linkQuery ? linkSuggestions(linkQuery.query, allNotes, id) : []
+  const smart = mode === 'edit' && draft.reminderTimeMillis == null ? firstSmartDate(`${draft.title}\n${draft.body}`) : null
+  const openLink = (title: string) => {
+    const target = resolveLink(title, allNotes)
+    if (target) { void save(); openNote(target.id) }
+    else {
+      void (async () => {
+        const n = await store.createNote({ title })
+        freshNotes.add(n.id)
+        openNote(n.id)
+      })()
+    }
+  }
+  const out = useMemo(() => outgoingLinks(draft, allNotes), [draft, allNotes])
+  const back = useMemo(() => backlinks(draft, allNotes), [draft, allNotes])
+
+  const c = noteColor(draft.colorKey)
+  const visuals = draft.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
+  const voices = draft.attachments.filter((a) => a.type === 'VOICE')
+  const links = draft.attachments.filter((a) => a.type === 'LINK_PREVIEW')
+  const rec = parseRecurrence(draft.recurrenceRule)
+  const unchecked = items.filter((i) => !i.isChecked)
+  const checked = items.filter((i) => i.isChecked)
+  const stats = textStats(`${draft.title} ${draft.body} ${items.map((i) => i.text).join(' ')}`)
+  const tagById = new Map(tags.map((t) => [t.id, t]))
+
+  const moreItems = () => [
+    ...(draft.isTrashed ? [
+      { label: 'Restore', icon: 'restore', onClick: async () => { await save(); await store.setFlags([id], { isTrashed: false }); syncFlags() } },
+      { label: 'Delete forever', icon: 'delete_forever', danger: true, onClick: () => setPanel('delete') },
+    ] : [
+      { label: draft.isArchived ? 'Unarchive' : 'Archive', icon: draft.isArchived ? 'unarchive' : 'archive', onClick: async () => { await save(); await store.archiveNotes([id], !draft.isArchived); onClose() } },
+      { label: 'Move to Trash', icon: 'delete', testId: 'menu-trash', onClick: async () => { await save(); await store.trashNotes([id]); freshNotes.delete(id); onClose() } },
+    ]),
+    { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
+    { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
+    { label: 'Download as Markdown', icon: 'download', onClick: () => downloadMarkdown(draft) },
+    { label: 'Print or save as PDF', icon: 'download', onClick: () => window.print() },
+    ...(typeof navigator.share === 'function' ? [{ label: 'Share…', icon: 'share', onClick: () => navigator.share({ title: draft.title || 'Note', text: noteAsPlainText(draft) }).catch(() => undefined) }] : []),
+    { label: 'Version history', icon: 'history', divider: true, onClick: () => setPanel('history') },
+    { label: rec ? `Repeat: ${recurrenceShortLabel(rec)}` : 'Repeat (reset ticks)', icon: 'refresh', onClick: () => setPanel('recurrence') },
+    { label: focus ? 'Leave focus mode' : 'Focus mode', icon: 'fullscreen', onClick: () => setFocus(!focus) },
+    ...(draft.sensitiveKey
+      ? [{ label: 'Remove sensitive password', icon: 'key', divider: true, onClick: () => setPanel('unsensitive') }]
+      : [{ label: 'Make sensitive (own password)', icon: 'key', divider: true, onClick: () => setPanel('sensitive') }]),
+    ...(draft.sensitiveKey ? [] : [{
+      label: draft.isLocked ? 'Remove from vault' : 'Move to vault', icon: draft.isLocked ? 'lock_open' : 'lock',
+      onClick: async () => {
+        if (!vaultUnlocked) { store.toast('Open the Vault screen and unlock it first'); return }
+        await commit({ isLocked: !draft.isLocked, isPinned: draft.isLocked ? draft.isPinned : false })
+        store.toast(draft.isLocked ? 'Removed from the vault' : 'Moved to the vault')
+      },
+    }]),
+  ]
+  const syncFlags = () => { const n = store.noteById(id); if (n) { setDraft((d) => ({ ...d, isTrashed: n.isTrashed, isArchived: n.isArchived, isPinned: n.isPinned, updatedAt: n.updatedAt })); savedAt.current = n.updatedAt } }
+
+  return (
+    <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) void close() }}>
+      <div
+        className={`editor${focus ? ' focus' : ''}`}
+        role="dialog" aria-modal="true" aria-label={draft.title || 'Note'} data-testid="note-editor" data-mode={mode}
+        style={{ ['--note-bg' as string]: dark ? c.darkBg : c.lightBg, ['--note-border' as string]: dark ? c.darkBorder : c.lightBorder }}
+        onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); void addFiles(files) } }}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver(true) } }}
+        onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false) }}
+        onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragOver(false); void addFiles(e.dataTransfer.files) } }}
+      >
+        <div className="editor-top">
+          <button type="button" className="icon-btn" aria-label="Back to notes" title="Back (Esc)" data-testid="editor-back" onClick={() => void close()}><Icon name="back" /></button>
+          <div className="mode-toggle" role="group" aria-label="Mode">
+            <button type="button" className={mode === 'read' ? 'on' : ''} aria-pressed={mode === 'read'} aria-label="Read-only mode" data-testid="mode-read" onClick={() => void toRead()}>
+              <Icon name="eye" size={18} /><span>READ</span>
+            </button>
+            <button type="button" className={mode === 'edit' ? 'on' : ''} aria-pressed={mode === 'edit'} aria-label="Edit mode" data-testid="mode-edit" onClick={() => setMode('edit')}>
+              <Icon name="edit" size={18} /><span>EDIT</span>
+            </button>
+          </div>
+          <span className="grow" />
+          <button type="button" className="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!past.length} onClick={undo}><Icon name="undo" /></button>
+          <button type="button" className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!future.length} onClick={redo}><Icon name="redo" /></button>
+          {!draft.isTrashed && !draft.isLocked && (
+            <button type="button" className={`icon-btn${draft.isPinned ? ' active' : ''}`} aria-label={draft.isPinned ? 'Unpin note' : 'Pin note'} aria-pressed={draft.isPinned} title={draft.isPinned ? 'Unpin' : 'Pin'}
+              onClick={() => void commit({ isPinned: !draft.isPinned, isArchived: false })}><Icon name={draft.isPinned ? 'pin' : 'pin_outline'} /></button>
+          )}
+          <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
+        </div>
+        {mode === 'edit' && <div className="insert-banner">INSERT · saves on READ or Back</div>}
+
+        <div className="editor-scroll" onDoubleClick={() => { if (mode === 'read' && !draft.isTrashed) setMode('edit') }}>
+          {mode === 'edit' ? (
+            <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
+              onChange={(e) => edit({ title: e.target.value })}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (draft.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current)?.focus() } }} />
+          ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title">{draft.title}</h1> : null}
+
+          {(draft.reminderTimeMillis != null || draft.locationName || draft.locationAddress || draft.locationLat != null || rec || draft.tagIds.length > 0 || draft.isLocked || draft.sensitiveKey) && (
+            <div className="note-meta">
+              {draft.reminderTimeMillis != null && <button type="button" className="badge" onClick={() => setPanel('reminder')}><Icon name="alarm" /><span>{formatWhen(draft.reminderTimeMillis)}</span></button>}
+              {(draft.locationName || draft.locationAddress || draft.locationLat != null) && <button type="button" className="badge" onClick={() => setPanel('location')}><Icon name="place" /><span>{draft.locationName || draft.locationAddress || `${draft.locationLat}, ${draft.locationLng}`}</span></button>}
+              {rec && <button type="button" className="badge" onClick={() => setPanel('recurrence')}><Icon name="refresh" /><span>{recurrenceShortLabel(rec)}</span></button>}
+              {draft.isLocked && <span className="badge"><Icon name="lock" /><span>In the vault</span></span>}
+              {draft.sensitiveKey && <span className="badge"><Icon name="key" /><span>Sensitive</span></span>}
+              {draft.tagIds.map((t) => tagById.get(t)).filter(Boolean).map((t) => (
+                <button key={t!.id} type="button" className="badge" style={{ background: tagColorCss(t!.colorHex) + '26' }} onClick={() => setPanel('tags')}><span>{store.tagPath(t!.id, tags)}</span></button>
+              ))}
+            </div>
+          )}
+
+          {visuals.length > 0 && (
+            <div className="attachments">
+              {visuals.map((a, i) => <ImageTile key={a.id} att={a} onOpen={() => setViewer(i)} onRemove={mode === 'edit' ? () => void removeAtt(a) : undefined} />)}
+            </div>
+          )}
+
+          {smart && smart.phrase !== dismissedPhrase && (
+            <div className="smart-date" data-testid="smart-date">
+              <Icon name="alarm" size={18} />
+              <span style={{ flex: 1, minWidth: 0 }}>Remind you “{smart.phrase}”, {formatWhen(smart.triggerAtMillis)}?</span>
+              <button type="button" className="btn text" onClick={() => void commit({ reminderTimeMillis: smart.triggerAtMillis })}>Set reminder</button>
+              <button type="button" className="icon-btn sm" aria-label="Dismiss suggestion" onClick={() => setDismissedPhrase(smart.phrase)}><Icon name="close" size={18} /></button>
+            </div>
+          )}
+
+          {draft.noteType === 'TEXT' || draft.body.trim() ? (
+            mode === 'edit' ? (
+              <div style={{ position: 'relative' }}>
+                <textarea ref={bodyRef} className="editor-body" placeholder="Note  ·  Markdown supported, [[ to link a note" value={draft.body} aria-label="Note text" data-testid="editor-body"
+                  onChange={(e) => { edit({ body: e.target.value }); setCursor(e.target.selectionStart) }}
+                  onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
+                  onKeyDown={(e) => {
+                    if (suggestions.length && linkQuery && (e.key === 'Tab' || e.key === 'Enter')) {
+                      e.preventDefault()
+                      const title = suggestions[0].title.trim()
+                      const tail = draft.body.slice(cursor).startsWith(']]') ? draft.body.slice(cursor + 2) : draft.body.slice(cursor)
+                      const ins = `[[${title}]]`
+                      edit({ body: draft.body.slice(0, linkQuery.start) + ins + tail }, false)
+                      const pos = linkQuery.start + ins.length
+                      requestAnimationFrame(() => { bodyRef.current?.setSelectionRange(pos, pos); setCursor(pos) })
+                    }
+                  }} />
+                {suggestions.length > 0 && linkQuery && (
+                  <div className="suggest" role="listbox" aria-label="Link to a note">
+                    {suggestions.map((n, i) => (
+                      <button key={n.id} type="button" className={i === 0 ? 'on' : ''} onMouseDown={(e) => {
+                        e.preventDefault()
+                        const tail = draft.body.slice(cursor).startsWith(']]') ? draft.body.slice(cursor + 2) : draft.body.slice(cursor)
+                        const ins = `[[${n.title.trim()}]]`
+                        edit({ body: draft.body.slice(0, linkQuery.start) + ins + tail }, false)
+                      }}>{n.title}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : draft.body.trim() ? (
+              <div data-testid="read-body">
+                <Markdown text={draft.body} onOpenLink={openLink} onCopy={(code) => copyText(code, 'Copied')}
+                  onToggleTask={draft.isTrashed ? undefined : (line) => void commit({ body: toggleTaskLine(draft.body, line) })} />
+              </div>
+            ) : (
+              !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted" onClick={() => setMode('edit')}>Empty note. Double-click or press EDIT to write.</p>
+            )
+          ) : null}
+
+          {draft.noteType === 'CHECKLIST' && (
+            <div className="checklist" data-testid="checklist">
+              <ChecklistRows list={unchecked} all={items} editing={mode === 'edit'} readOnly={draft.isTrashed} onChange={setItems} onToggle={toggleItem} />
+              {mode === 'edit' && (
+                <button type="button" className="cl-add" data-testid="checklist-add" onClick={() => {
+                  const it = newChecklistItem('')
+                  focusItem(it.id)
+                  setItems([...unchecked, it, ...checked], false)
+                }}><Icon name="add" size={20} /> Add checklist item…</button>
+              )}
+              {checked.length > 0 && (
+                <>
+                  <button type="button" className="cl-divider" style={{ border: 'none', background: 'none' }} onClick={() => setShowChecked(!showChecked)} aria-expanded={showChecked}>
+                    <span>{showChecked ? '▾' : '▸'}</span> {checked.length} checked item{checked.length === 1 ? '' : 's'}
+                  </button>
+                  {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={draft.isTrashed} onChange={setItems} onToggle={toggleItem} />}
+                </>
+              )}
+              {items.length > 0 && !draft.isTrashed && (
+                <div className="chips" style={{ paddingTop: 10 }}>
+                  <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
+                  <button type="button" className="chip" onClick={() => void commit({ checklist: [...unchecked, ...checked].map((c2, i) => ({ ...c2, sortOrder: i })) })}>Ticked to bottom</button>
+                  {checked.length > 0 && <button type="button" className="chip" onClick={() => void commit({ checklist: unchecked.map((c2, i) => ({ ...c2, sortOrder: i })) }, { recordVersion: true, label: 'Cleared checked items' })}>Clear checked</button>}
+                  <button type="button" className="chip" onClick={async () => { await save(); await store.sortChecklistByAisle(id); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }}>Sort by aisle</button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={draft.isTrashed ? undefined : () => void removeAtt(a)} />)}
+          {links.map((a) => (
+            <div key={a.id} className="att-row">
+              <Icon name="link" />
+              <div className="grow">
+                <a className="title" href={a.url} target="_blank" rel="noopener noreferrer" style={{ display: 'block' }}>{a.caption || a.url}</a>
+                <div className="muted small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.url}</div>
+              </div>
+              {mode === 'edit' && <button type="button" className="icon-btn sm" aria-label="Remove attachment" onClick={() => void removeAtt(a)}><Icon name="close" size={18} /></button>}
+            </div>
+          ))}
+          {draft.sourceUrl && (
+            <p className="small muted">From <a href={draft.sourceUrl} target="_blank" rel="noopener noreferrer">{draft.sourceLabel || draft.sourceUrl}</a></p>
+          )}
+
+          {(out.length > 0 || back.length > 0) && (
+            <div className="links-box">
+              {out.length > 0 && <div><strong>Links</strong>: {out.map((l, i) => (
+                <span key={l.target}>{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => openLink(l.target)}>{l.target}</button>{!l.note && <span className="muted small"> (new)</span>}</span>
+              ))}</div>}
+              {back.length > 0 && <div style={{ marginTop: 6 }}><strong>Linked from</strong>: {back.map((n, i) => (
+                <span key={n.id}>{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => { void save(); openNote(n.id) }}>{n.title || 'Untitled'}</button></span>
+              ))}</div>}
+            </div>
+          )}
+          {focus && <p className="muted small" style={{ marginTop: 24 }}>{stats.words} words · {stats.characters} characters · {stats.readingMinutes} min read</p>}
+        </div>
+
+        {mode === 'edit' && draft.noteType === 'TEXT' && (
+          <div className="format-bar" role="toolbar" aria-label="Formatting">
+            <button type="button" className="chip" onClick={() => wrapSelection('## ', '', true)}>H2</button>
+            <button type="button" className="chip" onClick={() => wrapSelection('**')}><strong>Bold</strong></button>
+            <button type="button" className="chip" onClick={() => wrapSelection('*')}><em>Italic</em></button>
+            <button type="button" className="chip" onClick={() => wrapSelection('> ', '', true)}>Quote</button>
+            <button type="button" className="chip" onClick={() => wrapSelection('`')}>Code</button>
+            <button type="button" className="chip" onClick={() => wrapSelection('- ', '', true)}>Bullet</button>
+            <button type="button" className="chip" onClick={() => wrapSelection('- [ ] ', '', true)}>Task</button>
+            <button type="button" className="chip" onClick={() => wrapSelection('[[', ']]')}>Note link</button>
+          </div>
+        )}
+
+        {!draft.isTrashed && (
+          <div className="editor-tools" role="toolbar" aria-label="Note tools">
+            <button type="button" className="icon-btn" aria-label="Time reminder" title="Reminder" onClick={() => setPanel('reminder')}><Icon name="alarm" /></button>
+            <button type="button" className="icon-btn" aria-label="Location reminder" title="Location" onClick={() => setPanel('location')}><Icon name="place" /></button>
+            <button type="button" className="icon-btn" aria-label="Tags" title="Tags" data-testid="tool-tags" onClick={() => setPanel('tags')}><Icon name="label" /></button>
+            <button type="button" className="icon-btn" aria-label="Note color" title="Color" data-testid="tool-color" onClick={() => setPanel('color')}><Icon name="palette" /></button>
+            <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
+            <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
+            <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" onClick={() => cameraInput.current?.click()}><Icon name="camera" /></button>
+            <button type="button" className="icon-btn" aria-label="Add sketch drawing" title="Sketch" data-testid="tool-drawing" onClick={() => setPanel('drawing')}><Icon name="brush" /></button>
+            <button type="button" className="icon-btn" aria-label="Add voice note" title="Voice note" data-testid="tool-voice" onClick={() => setPanel('voice')}><Icon name="mic" /></button>
+            <button type="button" className="icon-btn" aria-label="Version history" title="History" onClick={() => setPanel('history')}><Icon name="history" /></button>
+            <span className="meta">Edited {formatWhen(draft.updatedAt)}</span>
+          </div>
+        )}
+        <input ref={fileInput} type="file" accept="image/*,audio/*" multiple hidden data-testid="file-input" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
+        {dragOver && <div className="drop-overlay">Drop images or audio to attach</div>}
+      </div>
+
+      {panel === 'color' && <Dialog title="Note paper tint" onClose={() => setPanel(null)}><ColorPicker value={noteColor(draft.colorKey).key} dark={dark} onPick={(k) => { void commit({ colorKey: k }); setPanel(null) }} /></Dialog>}
+      {panel === 'tags' && <Dialog title="Hierarchical tags" onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) setDraft((d) => ({ ...d, tagIds: n.tagIds, updatedAt: n.updatedAt })) }}>
+        <TagPickerForDraft id={id} save={save} />
+      </Dialog>}
+      {panel === 'reminder' && <ReminderDialog note={draft} onClose={() => setPanel(null)} onSave={(ms) => { void commit({ reminderTimeMillis: ms }); setPanel(null) }} />}
+      {panel === 'location' && <LocationDialog note={draft} onClose={() => setPanel(null)} onSave={(p) => {
+        void commit(p ?? { locationName: null, locationAddress: null, locationLat: null, locationLng: null, isGeofenceActive: false })
+        setPanel(null)
+      }} />}
+      {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
+      {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
+      {panel === 'drawing' && <DrawingDialog onClose={() => setPanel(null)} onSave={async (png, strokes) => {
+        const att: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
+        await db.putBlob(att.id, png)
+        await commit({ attachments: [...draftRef.current.attachments, att] })
+        store.toast('Sketch attached to note')
+        setPanel(null)
+      }} />}
+      {panel === 'voice' && <VoiceDialog onClose={() => setPanel(null)} onSave={async (blob, ms, transcript) => {
+        const att: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type || 'audio/webm', durationMs: ms, createdAt: Date.now(), transcript }
+        await db.putBlob(att.id, blob)
+        const d = draftRef.current
+        const patch: Partial<Note> = { attachments: [...d.attachments, att] }
+        if (transcript) patch.body = d.body.trim() ? `${d.body}\n\n${transcript}` : transcript
+        await commit(patch, transcript ? { recordVersion: true, label: 'Added voice transcript' } : {})
+        store.toast('Voice note saved')
+        setPanel(null)
+      }} />}
+      {panel === 'sensitive' && <PasswordDialog title="Make sensitive" confirm message="This note will only open with its own password, on every device. If you forget it, the note can't be recovered." onClose={() => setPanel(null)}
+        onSubmit={async (pw) => { if (pw.length < 4) return 'Use at least 4 characters'; await save(); await store.makeSensitive(id, pw); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null); return null }} />}
+      {panel === 'unsensitive' && <PasswordDialog title="Remove sensitive password" message="Enter the note's password to turn it back into an ordinary note." onClose={() => setPanel(null)}
+        onSubmit={async (pw) => { await save(); const ok = await store.removeSensitive(id, pw); if (!ok) return 'Wrong password'; onClose(); return null }} />}
+      {panel === 'delete' && (
+        <Dialog title="Delete forever?" onClose={() => setPanel(null)} footer={<>
+          <button type="button" className="btn text" onClick={() => setPanel(null)}>Cancel</button>
+          <button type="button" className="btn primary" onClick={async () => { await store.deleteForever([id]); onClose() }}>Delete forever</button>
+        </>}><p>This note and its attachments will be deleted on every device.</p></Dialog>
+      )}
+      {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
+      {menu.node}
+    </div>
+  )
+}
+
+function TagPickerForDraft({ id, save }: { id: string; save: () => Promise<void> }) {
+  useEffect(() => { void save() }, [save])
+  return <TagPicker noteIds={[id]} />
+}
+
+function ImageTile({ att, onOpen, onRemove }: { att: Attachment; onOpen: () => void; onRemove?: () => void }) {
+  const url = useObjectUrl(att.id)
+  return (
+    <div className="att-img" data-testid="attachment-image">
+      <button type="button" onClick={onOpen} aria-label={`Open ${att.caption || 'image'}`} style={{ border: 'none', padding: 0, width: '100%', height: '100%', background: 'none' }}>
+        {url ? <img src={url} alt={att.caption || 'Image'} /> : <span className="muted small" style={{ display: 'grid', placeItems: 'center', height: '100%' }}>Syncing…</span>}
+      </button>
+      {onRemove && <button type="button" className="icon-btn sm" aria-label="Remove attachment" onClick={onRemove}><Icon name="close" size={18} /></button>}
+    </div>
+  )
+}
+
+function VoiceRow({ att, onRemove }: { att: Attachment; onRemove?: () => void }) {
+  const url = useObjectUrl(att.id)
+  return (
+    <div className="att-row" data-testid="attachment-voice">
+      <Icon name="mic" />
+      <div className="grow">
+        <div className="title">{att.caption || 'Voice note'} · {formatDuration(att.durationMs)}</div>
+        {url ? <audio controls preload="metadata" src={url} /> : <div className="muted small">Audio not downloaded yet. It arrives with the next sync.</div>}
+        {att.transcript && <div className="transcript">{att.transcript}</div>}
+      </div>
+      {onRemove && <button type="button" className="icon-btn sm" aria-label="Delete voice note" onClick={onRemove}><Icon name="delete" size={18} /></button>}
+    </div>
+  )
+}
+
+function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
+  list: ChecklistItem[]
+  all: ChecklistItem[]
+  editing: boolean
+  readOnly: boolean
+  onChange: (l: ChecklistItem[], group?: boolean) => void
+  onToggle: (id: string) => void
+}) {
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
+  const replace = (id: string, patch: Partial<ChecklistItem>, group = true) => onChange(all.map((c) => (c.id === id ? { ...c, ...patch } : c)), group)
+  const move = (id: string, delta: number) => {
+    const i = all.findIndex((c) => c.id === id)
+    const j = i + delta
+    if (j < 0 || j >= all.length) return
+    const l = [...all]
+    ;[l[i], l[j]] = [l[j], l[i]]
+    focusItem(id, 9999)
+    onChange(l, false)
+  }
+  return (
+    <>
+      {list.map((it) => (
+        <div key={it.id} className={`cl-item${it.isChecked ? ' done' : ''}${dragId === it.id ? ' dragging' : ''}${overId === it.id && dragId !== it.id ? ' drop-before' : ''}`}
+          style={{ paddingInlineStart: it.indentLevel * 28 }} data-testid="checklist-item"
+          onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverId(it.id) } }}
+          onDrop={(e) => {
+            e.preventDefault()
+            if (!dragId || dragId === it.id) return
+            const l = all.filter((c) => c.id !== dragId)
+            l.splice(l.findIndex((c) => c.id === it.id), 0, all.find((c) => c.id === dragId)!)
+            onChange(l, false)
+            setDragId(null); setOverId(null)
+          }}>
+          {editing && (
+            <span className="icon-btn sm handle" draggable aria-hidden="true" title="Drag to reorder (or Alt+↑/↓)"
+              onDragStart={(e) => { setDragId(it.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', it.text) }}
+              onDragEnd={() => { setDragId(null); setOverId(null) }}><Icon name="drag" size={18} /></span>
+          )}
+          <input type="checkbox" checked={it.isChecked} disabled={readOnly} aria-label={`Done: ${it.text || 'item'}`} onChange={() => onToggle(it.id)} />
+          {editing ? (
+            <AutoTextarea id={it.id} value={it.text}
+              onChange={(v) => replace(it.id, { text: v })}
+              onKeyDown={(e) => {
+                const el = e.currentTarget
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  const at = el.selectionStart
+                  const n = newChecklistItem(it.text.slice(at), { indentLevel: it.indentLevel })
+                  const l = all.map((c) => (c.id === it.id ? { ...c, text: it.text.slice(0, at) } : c))
+                  l.splice(l.findIndex((c) => c.id === it.id) + 1, 0, n)
+                  focusItem(n.id, 0)
+                  onChange(l, false)
+                } else if (e.key === 'Backspace' && el.selectionStart === 0 && el.selectionEnd === 0) {
+                  if (it.indentLevel > 0) { e.preventDefault(); replace(it.id, { indentLevel: it.indentLevel - 1 }, false); return }
+                  e.preventDefault()
+                  const idx = all.findIndex((c) => c.id === it.id)
+                  const prev = all[idx - 1]
+                  if (!prev) { if (!it.text) onChange(all.filter((c) => c.id !== it.id), false); return }
+                  const pos = prev.text.length
+                  focusItem(prev.id, pos)
+                  onChange(all.filter((c) => c.id !== it.id).map((c) => (c.id === prev.id ? { ...c, text: c.text + it.text } : c)), false)
+                } else if (e.key === 'Tab') {
+                  e.preventDefault()
+                  replace(it.id, { indentLevel: Math.max(0, Math.min(2, it.indentLevel + (e.shiftKey ? -1 : 1))) }, false)
+                } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                  e.preventDefault()
+                  move(it.id, e.key === 'ArrowUp' ? -1 : 1)
+                }
+              }} />
+          ) : (
+            <span className="cl-text" onClick={() => !readOnly && onToggle(it.id)}>{it.text}</span>
+          )}
+          {editing && (
+            <>
+              <button type="button" className="icon-btn sm" aria-label="Toggle sub-item indent" title="Indent (Tab)"
+                onClick={() => replace(it.id, { indentLevel: it.indentLevel >= 2 ? 0 : it.indentLevel + 1 }, false)}><Icon name={it.indentLevel >= 2 ? 'outdent' : 'indent'} size={18} /></button>
+              <button type="button" className="icon-btn sm" aria-label="Remove checklist item" onClick={() => onChange(all.filter((c) => c.id !== it.id), false)}><Icon name="close" size={18} /></button>
+            </>
+          )}
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** The checklist item that should get the cursor after the next render (before the next keystroke). */
+let pendingFocus: { id: string; pos: number } | null = null
+function focusItem(id: string, pos = 0) {
+  pendingFocus = { id, pos }
+}
+
+function AutoTextarea({ id, value, onChange, onKeyDown }: { id: string; value: string; onChange: (v: string) => void; onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useAutoGrow(ref, value)
+  useLayoutEffect(() => {
+    if (pendingFocus?.id === id && ref.current) {
+      const p = Math.min(pendingFocus.pos, ref.current.value.length)
+      pendingFocus = null
+      ref.current.focus()
+      ref.current.setSelectionRange(p, p)
+    }
+  })
+  return <textarea ref={ref} rows={1} value={value} data-item-id={id} aria-label="Checklist item" placeholder="List item" onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown} />
+}
+
+/** The first date phrase on any one line (phrases never span lines). */
+function firstSmartDate(text: string) {
+  for (const line of text.split('\n')) {
+    const m = parseSmartDate(line)
+    if (m) return m
+  }
+  return null
+}
+
+function audioDuration(f: Blob): Promise<number> {
+  return new Promise((res) => {
+    const a = new Audio()
+    const url = URL.createObjectURL(f)
+    a.preload = 'metadata'
+    a.onloadedmetadata = () => { res(isFinite(a.duration) ? Math.round(a.duration * 1000) : 0); URL.revokeObjectURL(url) }
+    a.onerror = () => { res(0); URL.revokeObjectURL(url) }
+    a.src = url
+  })
+}
+
+function downloadMarkdown(n: Note) {
+  const md = noteToMarkdown(n, store.getState().tags, new Map())
+  const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${(n.title || 'note').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'note'}.md`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+

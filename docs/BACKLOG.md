@@ -5,7 +5,9 @@ Ideas that are agreed but not started yet.
 
 ## Web version on GitHub Pages
 
-Requested by DD on 2026-12-19. Status: backlog, not started.
+Requested by DD on 2026-12-19. Status: **built** (web/, deployed by .github/workflows/web.yml).
+Built as a React/TypeScript app rather than Compose Multiplatform, so it ships without
+restructuring the Android modules other work is changing. See web/README.md.
 
 ### Goal
 A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from the same repo

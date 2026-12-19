@@ -1,0 +1,230 @@
+// The Google Drive sync bundle (`mykeep_vault.json` in the Drive appDataFolder), shared with the
+// Android app. See DriveSyncBundle in GoogleDriveSyncManager.kt. Fields marked "v2" were added for
+// the web version (attachments, deletions, recurrence); older Android builds ignore them, and an
+// absent field means "unknown, keep what you have", never "empty".
+import { DEFAULT_TAG_COLOR, newNote, type Attachment, type AttachmentType, type Note, type Tag, type Tombstone } from '../model'
+import type { VaultKeyMaterial } from '../vault'
+
+export const BUNDLE_FILE = 'mykeep_vault.json'
+export const MEDIA_PREFIX = 'mykeep_media_'
+export const TOMBSTONE_TTL_MS = 180 * 86_400_000
+
+export interface DriveTagDto { id: string; name: string; parentId?: string | null; colorHex?: number; createdAt?: number }
+export interface DriveChecklistDto { id: string; text: string; isChecked: boolean; sortOrder: number; indentLevel?: number }
+export interface DriveAttachmentDto {
+  id: string
+  type: string
+  caption?: string
+  mimeType?: string
+  durationMs?: number
+  createdAt?: number
+  transcript?: string
+  url?: string | null
+}
+export interface DriveNoteDto {
+  id: string
+  title: string
+  body: string
+  noteType: string
+  colorKey: string
+  isPinned: boolean
+  isArchived: boolean
+  isTrashed: boolean
+  isLocked: boolean
+  reminderTimeMillis?: number | null
+  locationName?: string | null
+  locationAddress?: string | null
+  locationLat?: number | null
+  locationLng?: number | null
+  locationRadiusMeters?: number
+  sourceFingerprint?: string | null
+  createdAt: number
+  updatedAt: number
+  tagIds?: string[]
+  checklist?: DriveChecklistDto[]
+  sensitiveKey?: string | null
+  // v2
+  attachments?: DriveAttachmentDto[] | null
+  recurrenceRule?: string | null
+  nextResetAt?: number | null
+  lastResetAt?: number | null
+  sourceUrl?: string | null
+  sourceLabel?: string | null
+}
+export interface DriveSyncBundle {
+  schemaVersion?: number
+  exportedAt?: number
+  tags?: DriveTagDto[]
+  notes?: DriveNoteDto[]
+  vault?: VaultKeyMaterial | null
+  // v2
+  deletedNotes?: Tombstone[] | null
+}
+
+const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW']
+
+export function attachmentFromDto(d: DriveAttachmentDto): Attachment {
+  return {
+    id: d.id,
+    type: (ATTACHMENT_TYPES as string[]).includes(d.type) ? (d.type as AttachmentType) : 'IMAGE',
+    caption: d.caption ?? '',
+    mimeType: d.mimeType ?? '',
+    durationMs: d.durationMs ?? 0,
+    createdAt: d.createdAt ?? 0,
+    transcript: d.transcript ?? '',
+    ...(d.url ? { url: d.url } : {}),
+  }
+}
+
+export function attachmentToDto(a: Attachment): DriveAttachmentDto {
+  return {
+    id: a.id, type: a.type, caption: a.caption, mimeType: a.mimeType, durationMs: a.durationMs,
+    createdAt: a.createdAt, transcript: a.transcript, ...(a.url ? { url: a.url } : {}),
+  }
+}
+
+export function noteToDto(n: Note): DriveNoteDto {
+  return {
+    id: n.id, title: n.title, body: n.body, noteType: n.noteType, colorKey: n.colorKey,
+    isPinned: n.isPinned, isArchived: n.isArchived, isTrashed: n.isTrashed, isLocked: n.isLocked,
+    reminderTimeMillis: n.reminderTimeMillis, locationName: n.locationName, locationAddress: n.locationAddress,
+    locationLat: n.locationLat, locationLng: n.locationLng, locationRadiusMeters: n.locationRadiusMeters,
+    sourceFingerprint: n.sourceFingerprint, createdAt: n.createdAt, updatedAt: n.updatedAt,
+    tagIds: n.tagIds,
+    checklist: [...n.checklist].sort((a, b) => a.sortOrder - b.sortOrder).map((c) => ({ id: c.id, text: c.text, isChecked: c.isChecked, sortOrder: c.sortOrder, indentLevel: c.indentLevel })),
+    sensitiveKey: n.sensitiveKey,
+    attachments: n.attachments.map(attachmentToDto),
+    recurrenceRule: n.recurrenceRule, nextResetAt: n.nextResetAt, lastResetAt: n.lastResetAt,
+    sourceUrl: n.sourceUrl, sourceLabel: n.sourceLabel,
+  }
+}
+
+/** A note from a remote DTO. Fields the DTO doesn't carry are taken from [base] (the local copy). */
+export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?: Note): Note {
+  const b = base ?? newNote({ id: d.id })
+  return {
+    ...b,
+    id: d.id,
+    title: d.title ?? '',
+    body: d.body ?? '',
+    noteType: d.noteType === 'CHECKLIST' ? 'CHECKLIST' : 'TEXT',
+    colorKey: d.colorKey ?? 'DEFAULT',
+    isPinned: !!d.isPinned,
+    isArchived: !!d.isArchived,
+    isTrashed: !!d.isTrashed,
+    trashedAt: d.isTrashed ? (b.isTrashed ? b.trashedAt ?? d.updatedAt : d.updatedAt) : null,
+    isLocked: !!d.isLocked,
+    reminderTimeMillis: d.reminderTimeMillis ?? null,
+    locationName: d.locationName ?? null,
+    locationAddress: d.locationAddress ?? null,
+    locationLat: d.locationLat ?? null,
+    locationLng: d.locationLng ?? null,
+    locationRadiusMeters: d.locationRadiusMeters ?? 150,
+    sourceFingerprint: d.sourceFingerprint ?? null,
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+    sensitiveKey: d.sensitiveKey ?? null,
+    tagIds: [...new Set((d.tagIds ?? []).map((t) => tagMap.get(t) ?? t))],
+    checklist: (d.checklist ?? []).map((c) => ({ id: c.id, text: c.text ?? '', isChecked: !!c.isChecked, sortOrder: c.sortOrder ?? 0, indentLevel: c.indentLevel ?? 0 })),
+    attachments: d.attachments != null ? d.attachments.map(attachmentFromDto) : b.attachments,
+    recurrenceRule: d.recurrenceRule !== undefined ? d.recurrenceRule ?? null : b.recurrenceRule,
+    nextResetAt: d.nextResetAt !== undefined ? d.nextResetAt ?? null : b.nextResetAt,
+    lastResetAt: d.lastResetAt !== undefined ? d.lastResetAt ?? null : b.lastResetAt,
+    sourceUrl: d.sourceUrl !== undefined ? d.sourceUrl ?? null : b.sourceUrl,
+    sourceLabel: d.sourceLabel !== undefined ? d.sourceLabel ?? null : b.sourceLabel,
+  }
+}
+
+export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[]): DriveSyncBundle {
+  return {
+    schemaVersion: 1,
+    exportedAt: Date.now(),
+    tags: tags.map((t) => ({ id: t.id, name: t.name, ...(t.parentId ? { parentId: t.parentId } : {}), colorHex: t.colorHex, createdAt: t.createdAt })),
+    notes: notes.map(noteToDto),
+    ...(vault ? { vault } : {}),
+    deletedNotes: tombstones,
+  }
+}
+
+export interface MergeInput {
+  notes: Note[]
+  tags: Tag[]
+  tombstones: Tombstone[]
+}
+
+export interface MergeResult {
+  /** Notes created or replaced by the remote copy. */
+  upserted: Note[]
+  /** Local notes deleted because the remote side deleted them. */
+  deleted: string[]
+  /** Tags new to this device. */
+  newTags: Tag[]
+  tombstones: Tombstone[]
+  vault: VaultKeyMaterial | null
+  /** Remote note ids mapped to local tag ids (for tests and debugging). */
+  tagMap: Map<string, string>
+}
+
+/**
+ * Last-write-wins merge on `updatedAt`, like GoogleDriveSyncManager.mergeRemoteBundleJson.
+ * Tags are matched by id, then by name under the same parent (Android used to give synced tags
+ * new ids), so the same tag never appears twice.
+ */
+export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Date.now()): MergeResult {
+  const tagMap = new Map<string, string>()
+  const byId = new Map(local.tags.map((t) => [t.id, t]))
+  const allTags = [...local.tags]
+  const newTags: Tag[] = []
+  let pending = [...(remote.tags ?? [])]
+  for (let pass = 0; pass <= (remote.tags?.length ?? 0) && pending.length; pass++) {
+    const next: DriveTagDto[] = []
+    for (const dto of pending) {
+      const parentRemote = dto.parentId ?? null
+      if (parentRemote && !tagMap.has(parentRemote) && !byId.has(parentRemote)) { next.push(dto); continue }
+      const parent = parentRemote ? tagMap.get(parentRemote) ?? parentRemote : null
+      if (byId.has(dto.id)) { tagMap.set(dto.id, dto.id); continue }
+      const same = allTags.find((t) => t.name.trim().toLowerCase() === dto.name.trim().toLowerCase() && (t.parentId ?? null) === parent)
+      if (same) { tagMap.set(dto.id, same.id); continue }
+      const tag: Tag = { id: dto.id, name: dto.name.trim(), parentId: parent, colorHex: dto.colorHex ?? DEFAULT_TAG_COLOR, createdAt: dto.createdAt ?? now }
+      allTags.push(tag)
+      byId.set(tag.id, tag)
+      newTags.push(tag)
+      tagMap.set(dto.id, tag.id)
+    }
+    // Parents that never arrive: keep those tags at the top level.
+    pending = next.length === pending.length ? next.map((d) => ({ ...d, parentId: null })) : next
+  }
+
+  const tombs = new Map<string, number>()
+  for (const t of [...local.tombstones, ...(remote.deletedNotes ?? [])]) {
+    if (now - t.deletedAt > TOMBSTONE_TTL_MS) continue
+    tombs.set(t.id, Math.max(tombs.get(t.id) ?? 0, t.deletedAt))
+  }
+
+  const localById = new Map(local.notes.map((n) => [n.id, n]))
+  const deleted: string[] = []
+  for (const n of local.notes) {
+    const t = tombs.get(n.id)
+    if (t != null && t >= n.updatedAt) deleted.push(n.id)
+  }
+  const upserted: Note[] = []
+  for (const dto of remote.notes ?? []) {
+    const t = tombs.get(dto.id)
+    if (t != null && t >= dto.updatedAt) continue
+    const mine = localById.get(dto.id)
+    if (!mine || dto.updatedAt > mine.updatedAt) upserted.push(noteFromDto(dto, tagMap, mine))
+  }
+  // A note edited after it was deleted elsewhere comes back: drop its tombstone.
+  for (const n of [...local.notes, ...upserted]) {
+    const t = tombs.get(n.id)
+    if (t != null && t < n.updatedAt) tombs.delete(n.id)
+  }
+  return {
+    upserted,
+    deleted,
+    newTags,
+    tombstones: [...tombs.entries()].map(([id, deletedAt]) => ({ id, deletedAt })),
+    vault: remote.vault ?? null,
+    tagMap,
+  }
+}

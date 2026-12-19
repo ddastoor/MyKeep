@@ -1,0 +1,247 @@
+// Google sign-in (Google Identity Services token flow) and two-way sync with the Android app
+// through the same files in the Google Drive appDataFolder.
+import * as db from '../db'
+import * as store from '../store'
+import { BUNDLE_FILE, MEDIA_PREFIX, buildBundle, mergeBundle, type DriveSyncBundle } from './bundle'
+
+export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email'].join(' ')
+const API = 'https://www.googleapis.com'
+
+/** The web OAuth client id: set at build time, or pasted on the Sync screen. */
+export function clientId(): string {
+  return localStorage.getItem('mykeep.clientId') || (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || ''
+}
+export function setClientId(id: string) {
+  if (id.trim()) localStorage.setItem('mykeep.clientId', id.trim())
+  else localStorage.removeItem('mykeep.clientId')
+}
+
+interface Token { value: string; expiresAt: number }
+let token: Token | null = (() => {
+  try {
+    const t = JSON.parse(sessionStorage.getItem('mykeep.token') ?? 'null') as Token | null
+    return t && t.expiresAt > Date.now() + 60_000 ? t : null
+  } catch { return null }
+})()
+
+export function hasValidToken(): boolean {
+  return !!token && token.expiresAt > Date.now() + 60_000
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        oauth2: {
+          initTokenClient(cfg: {
+            client_id: string
+            scope: string
+            prompt?: string
+            login_hint?: string
+            callback: (r: { access_token?: string; expires_in?: number; error?: string; error_description?: string }) => void
+            error_callback?: (e: { type: string; message?: string }) => void
+          }): { requestAccessToken(o?: { prompt?: string; login_hint?: string }): void }
+          revoke(token: string, done?: () => void): void
+        }
+      }
+    }
+  }
+}
+
+let gisLoading: Promise<void> | null = null
+function loadGis(): Promise<void> {
+  if (window.google?.accounts?.oauth2) return Promise.resolve()
+  gisLoading ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = 'https://accounts.google.com/gsi/client'
+    s.async = true
+    s.onload = () => resolve()
+    s.onerror = () => { gisLoading = null; reject(new Error("Couldn't load Google sign-in. Check your connection.")) }
+    document.head.appendChild(s)
+  })
+  return gisLoading
+}
+
+/** Opens Google's sign-in popup. Must be called from a click. */
+export async function signIn(chooseAccount = false): Promise<void> {
+  const id = clientId()
+  if (!id) {
+    store.setSync({ kind: 'setup', message: 'Google sign-in for the web app is not set up yet.' })
+    throw new Error('Google sign-in for the web app is not set up yet.')
+  }
+  await loadGis()
+  await new Promise<void>((resolve, reject) => {
+    const client = window.google!.accounts.oauth2.initTokenClient({
+      client_id: id,
+      scope: SCOPES,
+      callback: (r) => {
+        if (r.error || !r.access_token) { reject(new Error(r.error_description || r.error || 'Google sign-in failed')); return }
+        token = { value: r.access_token, expiresAt: Date.now() + (r.expires_in ?? 3600) * 1000 }
+        sessionStorage.setItem('mykeep.token', JSON.stringify(token))
+        resolve()
+      },
+      error_callback: (e) => reject(new Error(e.type === 'popup_closed' ? 'Sign-in was cancelled.' : e.message || e.type)),
+    })
+    const email = store.getState().account.email
+    client.requestAccessToken(chooseAccount || !email ? { prompt: 'select_account' } : { prompt: '', login_hint: email })
+  })
+  try {
+    const info = await api<{ email?: string }>('/oauth2/v3/userinfo')
+    await store.setAccount({ email: info.email ?? null, lastSyncedAt: store.getState().account.lastSyncedAt })
+  } catch { /* the email is only for display */ }
+}
+
+export async function signOut() {
+  if (token) window.google?.accounts.oauth2.revoke(token.value)
+  token = null
+  sessionStorage.removeItem('mykeep.token')
+  await store.setAccount({ email: null, lastSyncedAt: null })
+  store.setSync({ kind: 'disconnected' })
+}
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+async function api<T>(path: string, init: RequestInit = {}, raw = false): Promise<T> {
+  if (!hasValidToken()) throw new HttpError(401, 'Google sign-in expired. Sign in again to sync.')
+  const res = await fetch(path.startsWith('http') ? path : API + path, {
+    ...init,
+    headers: { Authorization: `Bearer ${token!.value}`, ...(init.headers ?? {}) },
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    if (res.status === 401) { token = null; sessionStorage.removeItem('mykeep.token') }
+    throw new HttpError(res.status, explain(res.status, body))
+  }
+  if (raw) return res as unknown as T
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
+}
+
+function explain(status: number, body: string): string {
+  if (status === 401) return 'Google sign-in expired. Sign in again to sync.'
+  if (status === 403 && body.includes('SERVICE_DISABLED')) return "The Google Drive API isn't turned on for MyKeep's Google Cloud project."
+  if (status === 403 && /insufficient/i.test(body)) return 'MyKeep needs permission to use Google Drive. Sign in again and allow access.'
+  if (status === 429) return 'Google Drive is busy. Try again in a minute.'
+  return `Google Drive error ${status}`
+}
+
+interface DriveFile { id: string; name: string; modifiedTime?: string }
+
+async function listFiles(q: string): Promise<DriveFile[]> {
+  const out: DriveFile[] = []
+  let pageToken = ''
+  do {
+    const p = new URLSearchParams({ spaces: 'appDataFolder', q, fields: 'nextPageToken,files(id,name,modifiedTime)', pageSize: '1000' })
+    if (pageToken) p.set('pageToken', pageToken)
+    const r = await api<{ files: DriveFile[]; nextPageToken?: string }>(`/drive/v3/files?${p}`)
+    out.push(...r.files)
+    pageToken = r.nextPageToken ?? ''
+  } while (pageToken)
+  return out
+}
+
+async function createFile(name: string, content: Blob): Promise<DriveFile> {
+  const form = new FormData()
+  form.append('metadata', new Blob([JSON.stringify({ name, parents: ['appDataFolder'] })], { type: 'application/json' }))
+  form.append('file', content)
+  return api<DriveFile>('/upload/drive/v3/files?uploadType=multipart&fields=id,name', { method: 'POST', body: form })
+}
+
+async function updateFile(id: string, content: Blob): Promise<void> {
+  await api(`/upload/drive/v3/files/${id}?uploadType=media`, { method: 'PATCH', body: content, headers: { 'Content-Type': content.type } })
+}
+
+async function download(id: string): Promise<Response> {
+  return api<Response>(`/drive/v3/files/${id}?alt=media`, {}, true)
+}
+
+let running: Promise<void> | null = null
+
+/** Full two-way sync. Safe to call often: overlapping calls share one run. */
+export function syncNow(): Promise<void> {
+  running ??= doSync().finally(() => { running = null })
+  return running
+}
+
+async function doSync() {
+  if (!hasValidToken()) {
+    store.setSync(clientId() ? { kind: 'error', message: 'Sign in with Google to sync.' } : { kind: 'setup', message: 'Google sign-in for the web app is not set up yet.' })
+    return
+  }
+  store.setSync({ kind: 'syncing' })
+  try {
+    // 1. Pull the shared bundle and merge it (last write wins, deletions win over older edits).
+    const existing = (await listFiles(`name = '${BUNDLE_FILE}' and trashed = false`))[0]
+    let downloaded = 0
+    if (existing) {
+      const text = await (await download(existing.id)).text()
+      if (text.trim()) {
+        const remote = JSON.parse(text) as DriveSyncBundle
+        const s = store.getState()
+        const m = mergeBundle({ notes: s.stored, tags: s.tags, tombstones: s.tombstones }, remote)
+        downloaded = m.upserted.length + m.deleted.length
+        await store.applyRemote(m.upserted, m.deleted, m.newTags, m.tombstones)
+        if (m.vault && !s.vaultMaterial) await store.setVaultMaterial(m.vault)
+      }
+    }
+
+    // 2. Images, drawings and voice notes travel as their own files.
+    const media = await listFiles(`name contains '${MEDIA_PREFIX}' and trashed = false`)
+    const remoteMedia = new Map(media.map((f) => [f.name.slice(MEDIA_PREFIX.length), f]))
+    const localBlobs = new Set(await db.blobKeys())
+    const s = store.getState()
+    const wanted = new Set<string>()
+    for (const n of s.stored) for (const a of n.attachments) if (a.type !== 'LINK_PREVIEW') wanted.add(a.id)
+    for (const id of wanted) {
+      if (localBlobs.has(id) && !remoteMedia.has(id)) {
+        const blob = await db.getBlob(id)
+        if (blob) await createFile(MEDIA_PREFIX + id, blob)
+      } else if (!localBlobs.has(id) && remoteMedia.has(id)) {
+        const blob = await (await download(remoteMedia.get(id)!.id)).blob()
+        await db.putBlob(id, blob)
+        store.blobsArrived()
+      }
+    }
+    // Media no note uses any more, once it is a day old (another device may be mid-sync).
+    for (const [id, f] of remoteMedia) {
+      if (wanted.has(id)) continue
+      if (f.modifiedTime && Date.now() - Date.parse(f.modifiedTime) > 86_400_000) {
+        await api(`/drive/v3/files/${f.id}`, { method: 'DELETE' }).catch(() => undefined)
+      }
+    }
+
+    // 3. Push the merged result.
+    const after = store.getState()
+    const bundle = buildBundle(after.stored, after.tags, after.vaultMaterial, after.tombstones)
+    const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' })
+    if (existing) await updateFile(existing.id, blob)
+    else await createFile(BUNDLE_FILE, blob)
+
+    const at = Date.now()
+    await store.setAccount({ email: after.account.email, lastSyncedAt: at })
+    store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
+    lastSyncedRevision = after.revision
+  } catch (e) {
+    store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+  }
+}
+
+let lastSyncedRevision = -1
+let timer: number | undefined
+
+/** Syncs a few seconds after each change, every 2 minutes, and when the tab comes back. */
+export function startAutoSync() {
+  store.subscribe(() => {
+    const s = store.getState()
+    if (!hasValidToken() || s.revision === lastSyncedRevision || s.sync.kind === 'syncing') return
+    clearTimeout(timer)
+    timer = window.setTimeout(() => void syncNow(), 4000)
+  })
+  setInterval(() => { if (hasValidToken() && document.visibilityState === 'visible') void syncNow() }, 120_000)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && hasValidToken()) void syncNow()
+  })
+  if (hasValidToken()) void syncNow()
+}

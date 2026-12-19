@@ -1,0 +1,391 @@
+import { useMemo, useRef, useState } from 'react'
+import * as store from '../store'
+import * as drive from '../sync/drive'
+import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type NoteTemplate, type Tag } from '../model'
+import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
+import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
+import { Icon } from './Icon'
+import { Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
+import { NoteCard } from './NoteCard'
+import { TagColorPicker, flattenTags } from './pickers'
+import { freshNotes } from './NoteEditor'
+
+// ---------------- Tags ----------------
+export function TagsScreen() {
+  const tags = store.useStore((s) => s.tags)
+  const stored = store.useStore((s) => s.stored)
+  const flat = useMemo(() => flattenTags(tags), [tags])
+  const [editing, setEditing] = useState<Tag | 'new' | null>(null)
+  const menu = useMenu()
+  const counts = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const n of stored) if (!n.isTrashed) for (const t of n.tagIds) m.set(t, (m.get(t) ?? 0) + 1)
+    return m
+  }, [stored])
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h1 className="page-title">Hierarchical tags</h1>
+        <button type="button" className="btn primary" data-testid="new-tag" onClick={() => setEditing('new')}><Icon name="add" size={18} /><span>New tag</span></button>
+      </div>
+      <p className="page-sub">Nest tags like folders: a note tagged <em>Work › Projects</em> also shows under <em>Work</em>. Type <code className="inline">Work/Projects/Q4</code> to create a whole path.</p>
+      <div className="panel">
+        {flat.length === 0 && <p className="muted">No tags yet.</p>}
+        {flat.map(({ tag, depth }) => (
+          <div key={tag.id} className="tag-row" style={{ paddingInlineStart: 8 + depth * 22 }}>
+            <span className="tag-dot" style={{ background: tagColorCss(tag.colorHex) }} />
+            <button type="button" className="name" style={{ border: 'none', background: 'none', textAlign: 'start', padding: '6px 0' }} onClick={() => go(`tag/${tag.id}`)}>{tag.name}</button>
+            <span className="count">{counts.get(tag.id) ?? 0}</span>
+            <button type="button" className="icon-btn sm" aria-label={`Actions for ${tag.name}`} onClick={(e) => menu.open(e.currentTarget, [
+              { label: 'Show notes', icon: 'bulb', onClick: () => go(`tag/${tag.id}`) },
+              { label: 'Edit', icon: 'edit', onClick: () => setEditing(tag) },
+              { label: 'Add sub-tag', icon: 'add', onClick: async () => { const name = prompt('Sub-tag name'); if (name?.trim()) await store.createTag(name, tag.id, tag.colorHex) } },
+              { label: 'Delete', icon: 'delete', danger: true, onClick: () => { if (confirm(`Delete “${tag.name}”? Notes keep their other tags, and sub-tags move up a level.`)) void store.deleteTag(tag.id) } },
+            ])}><Icon name="more" size={18} /></button>
+          </div>
+        ))}
+      </div>
+      {editing && <TagEditDialog tag={editing === 'new' ? null : editing} tags={tags} onClose={() => setEditing(null)} />}
+      {menu.node}
+    </div>
+  )
+}
+
+function TagEditDialog({ tag, tags, onClose }: { tag: Tag | null; tags: Tag[]; onClose: () => void }) {
+  const [name, setName] = useState(tag?.name ?? '')
+  const [parent, setParent] = useState<string>(tag?.parentId ?? '')
+  const [color, setColor] = useState(tag?.colorHex ?? DEFAULT_TAG_COLOR)
+  const banned = tag ? store.descendantIds(tag.id, tags) : new Set<string>()
+  return (
+    <Dialog title={tag ? 'Edit tag' : 'New tag'} onClose={onClose} footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" disabled={!name.trim()} data-testid="save-tag" onClick={async () => {
+        if (tag) await store.updateTag(tag.id, { name, parentId: parent || null, colorHex: color })
+        else if (name.includes('/') && !parent) await store.ensureTagPath(name, color)
+        else await store.createTag(name, parent || null, color)
+        onClose()
+      }}>Save</button>
+    </>}>
+      <label className="field"><span>Name</span><input className="input" value={name} autoFocus onChange={(e) => setName(e.target.value)} data-testid="tag-name" /></label>
+      <label className="field"><span>Inside</span>
+        <select className="input" value={parent} onChange={(e) => setParent(e.target.value)}>
+          <option value="">Top level</option>
+          {flattenTags(tags).filter(({ tag: t }) => !banned.has(t.id)).map(({ tag: t, depth }) => <option key={t.id} value={t.id}>{'— '.repeat(depth)}{t.name}</option>)}
+        </select>
+      </label>
+      <div className="field"><span>Color</span><TagColorPicker value={color} onPick={setColor} /></div>
+    </Dialog>
+  )
+}
+
+// ---------------- Templates ----------------
+export function TemplatesScreen({ dark }: { dark: boolean }) {
+  const templates = store.useStore((s) => s.templates)
+  const [editing, setEditing] = useState<NoteTemplate | null>(null)
+  const cats = [...new Set(templates.map((t) => t.category))]
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h1 className="page-title">Smart templates</h1>
+        <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
+          <Icon name="add" size={18} /><span>New template</span>
+        </button>
+      </div>
+      {cats.map((cat) => (
+        <div key={cat}>
+          <div className="section-label">{cat}</div>
+          <div className="panels">
+            {templates.filter((t) => t.category === cat).map((t) => {
+              const c = noteColor(t.defaultColorKey)
+              return (
+                <div key={t.id} className="template-card" style={{ ['--note-bg' as string]: dark ? c.darkBg : c.lightBg, ['--note-border' as string]: dark ? c.darkBorder : c.lightBorder }}>
+                  <h4>{t.name}</h4>
+                  <span className="muted small">{t.description}</span>
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <button type="button" className="btn primary" data-testid="use-template" onClick={async () => { const n = await store.createFromTemplate(t); freshNotes.add(n.id); go('notes'); openNote(n.id) }}>Use</button>
+                    {!t.isBuiltIn && <button type="button" className="btn" onClick={() => setEditing(t)}>Edit</button>}
+                    {!t.isBuiltIn && <button type="button" className="btn text" onClick={() => store.deleteTemplate(t.id)}>Delete</button>}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+      {editing && (
+        <Dialog title={editing.name ? 'Edit template' : 'New template'} onClose={() => setEditing(null)} footer={<>
+          <button type="button" className="btn text" onClick={() => setEditing(null)}>Cancel</button>
+          <button type="button" className="btn primary" disabled={!editing.name.trim()} onClick={async () => { await store.saveTemplate(editing); setEditing(null) }}>Save</button>
+        </>}>
+          <label className="field"><span>Name</span><input className="input" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
+          <label className="field"><span>Description</span><input className="input" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} /></label>
+          <label className="field"><span>Category</span><input className="input" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} /></label>
+          <label className="field"><span>Note title</span><input className="input" value={editing.defaultTitle} onChange={(e) => setEditing({ ...editing, defaultTitle: e.target.value })} /></label>
+          <label className="field"><span>Note text (Markdown)</span><textarea className="input" value={editing.defaultBody} onChange={(e) => setEditing({ ...editing, defaultBody: e.target.value })} /></label>
+          <label className="field"><span>Checklist items, one per line (makes it a checklist)</span>
+            <textarea className="input" value={(JSON.parse(editing.defaultChecklistJson) as { text: string }[]).map((i) => i.text).join('\n')}
+              onChange={(e) => {
+                const lines = e.target.value.split('\n')
+                setEditing({ ...editing, defaultNoteType: lines.some((l) => l.trim()) ? 'CHECKLIST' : 'TEXT', defaultChecklistJson: JSON.stringify(lines.map((text) => ({ text, isChecked: false, indentLevel: 0 }))) })
+              }} />
+          </label>
+          <label className="field"><span>Color</span>
+            <select className="input" value={editing.defaultColorKey} onChange={(e) => setEditing({ ...editing, defaultColorKey: e.target.value })}>
+              {NOTE_COLORS.map((c) => <option key={c.key} value={c.key}>{c.name}</option>)}
+            </select>
+          </label>
+        </Dialog>
+      )}
+    </div>
+  )
+}
+
+// ---------------- Timeline ----------------
+export function TimelineScreen({ dark }: { dark: boolean }) {
+  const s = store.useStore((x) => x)
+  const notes = store.displayNotes(s)
+  const [field, setField] = useState<'CREATED' | 'EDITED'>('EDITED')
+  const days = useMemo(() => groupTimeline(notes, field), [notes, field])
+  const storedById = new Map(s.stored.map((n) => [n.id, n]))
+  return (
+    <div>
+      <h1 className="page-title">Timeline</h1>
+      <div className="chips">
+        <button type="button" className={`chip${field === 'EDITED' ? ' selected' : ''}`} onClick={() => setField('EDITED')}>Last edited</button>
+        <button type="button" className={`chip${field === 'CREATED' ? ' selected' : ''}`} onClick={() => setField('CREATED')}>Created</button>
+      </div>
+      {days.length === 0 && <p className="muted">No notes yet.</p>}
+      {days.map((d) => (
+        <section key={d.dayStart}>
+          <div className="timeline-day">
+            <h3>{new Date(d.dayStart).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h3>
+            <span className="muted small">{d.notes.length} note{d.notes.length === 1 ? '' : 's'}</span>
+          </div>
+          <div className="grid">
+            {d.notes.map((n) => <NoteCard key={n.id} note={n} open={store.isOpen(storedById.get(n.id)!, s)} tags={s.tags} dark={dark} selected={false} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />)}
+          </div>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+// ---------------- Duplicates ----------------
+export function DuplicatesScreen({ dark }: { dark: boolean }) {
+  const s = store.useStore((x) => x)
+  const notes = store.displayNotes(s)
+  const [threshold, setThreshold] = useState(0.8)
+  const groups = useMemo(() => findDuplicates(notes, threshold), [notes, threshold])
+  const settings = s.settings
+  const stale = useMemo(() => staleNotes(notes, settings.autoArchiveMonths), [notes, settings.autoArchiveMonths])
+  return (
+    <div>
+      <h1 className="page-title">Duplicate finder</h1>
+      <p className="page-sub">Notes that say (nearly) the same thing. Merging keeps everything: lines and items only in the copies are added to the note you keep, and the copies go to Trash.</p>
+      <label className="field" style={{ maxWidth: 420 }}><span>How similar: {Math.round(threshold * 100)}%</span>
+        <input type="range" min={0.5} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+      </label>
+      {groups.length === 0 && <div className="panel"><p className="muted">No duplicates found.</p></div>}
+      {groups.map((g) => (
+        <div key={g.primary.id} className="panel">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <strong>{g.duplicates.length + 1} notes, {Math.round(g.similarity * 100)}% alike</strong>
+            <button type="button" className="btn primary" onClick={() => store.mergeInto(g.primary.id, g.duplicates.map((d) => d.id))}><Icon name="merge" size={18} /><span>Merge</span></button>
+          </div>
+          <div className="grid" style={{ marginTop: 12 }}>
+            {[g.primary, ...g.duplicates].map((n) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={n.id === g.primary.id} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />)}
+          </div>
+        </div>
+      ))}
+      <h2 className="page-title" style={{ fontSize: 22, marginTop: 24 }}>Auto-archive</h2>
+      <div className="panel">
+        <label className="field" style={{ maxWidth: 420 }}><span>Archive notes nobody opened or edited for</span>
+          <select className="input" value={settings.autoArchiveMonths} onChange={(e) => store.updateSettings({ autoArchiveMonths: Number(e.target.value) })}>
+            <option value={0}>Off</option><option value={3}>3 months</option><option value={6}>6 months</option><option value={12}>12 months</option>
+          </select>
+        </label>
+        {stale.length > 0 && (
+          <div className="row">
+            <span className="muted">{stale.length} note{stale.length === 1 ? '' : 's'} would be archived now.</span>
+            <button type="button" className="btn" onClick={() => store.archiveNotes(stale.map((n) => n.id))}>Archive them</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---------------- Import / export ----------------
+export function ImportScreen() {
+  const [busy, setBusy] = useState('')
+  const [result, setResult] = useState<ImportSummary | null>(null)
+  const [err, setErr] = useState('')
+  const takeout = useRef<HTMLInputElement>(null)
+  const backup = useRef<HTMLInputElement>(null)
+  return (
+    <div>
+      <h1 className="page-title">Import and export</h1>
+      <div className="panels">
+        <div className="panel">
+          <img src={`${import.meta.env.BASE_URL}takeout-banner.jpg`} alt="" style={{ width: '100%', borderRadius: 14, marginBottom: 10 }} />
+          <h3>Google Keep Takeout</h3>
+          <p className="muted">Pick the Takeout <strong>.zip</strong> (or a single Keep <strong>.json</strong>). Labels become tags (<em>Work/Q4</em> nests), images and audio come along, and notes already imported are skipped.</p>
+          <ol className="steps small">
+            <li>Go to <a href="https://takeout.google.com/" target="_blank" rel="noopener noreferrer">takeout.google.com</a>, choose only <strong>Keep</strong>, and export.</li>
+            <li>Download the .zip and pick it here.</li>
+          </ol>
+          <button type="button" className="btn primary" disabled={!!busy} onClick={() => takeout.current?.click()}><Icon name="upload" size={18} /><span>{busy || 'Choose Takeout file'}</span></button>
+          <input ref={takeout} type="file" accept=".zip,.json,application/zip,application/json" hidden data-testid="takeout-input" onChange={async (e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (!f) return
+            setErr(''); setResult(null); setBusy('Importing…')
+            try { setResult(await importTakeoutFile(f, setBusy)) } catch (x) { setErr(x instanceof Error ? x.message : String(x)) }
+            setBusy('')
+          }} />
+          {result && (
+            <div className="smart-date" style={{ display: 'block' }} data-testid="import-result">
+              Imported <strong>{result.importedNotes}</strong> notes, skipped {result.skippedDuplicates} already imported, created {result.tagsCreated} tags and {result.attachmentsExtracted} attachments.
+              {result.errors.map((e2, i) => <div key={i} className="error-text">{e2}</div>)}
+            </div>
+          )}
+          {err && <p className="error-text">{err}</p>}
+        </div>
+        <div className="panel">
+          <h3>Backup</h3>
+          <p className="muted">A JSON backup has every note and tag in the same format as Google Drive sync. Locked and sensitive notes stay encrypted.</p>
+          <div className="row">
+            <button type="button" className="btn" onClick={exportJsonBundle}><Icon name="download" size={18} /><span>Download backup</span></button>
+            <button type="button" className="btn" onClick={() => backup.current?.click()}><Icon name="upload" size={18} /><span>Restore backup</span></button>
+          </div>
+          <input ref={backup} type="file" accept=".json,application/json" hidden onChange={async (e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (!f) return
+            try { const n = await importJsonBundle(f); store.toast(`Restored ${n} notes`) } catch { store.toast("That file isn't a MyKeep backup") }
+          }} />
+          <h3 style={{ marginTop: 18 }}>Markdown</h3>
+          <p className="muted">Every note as a Markdown file (Obsidian-friendly), with images and audio in an attachments folder.</p>
+          <button type="button" className="btn" onClick={async () => { const skipped = await exportMarkdownZip(); if (skipped) store.toast(`${skipped} locked note${skipped === 1 ? ' was' : 's were'} left out. Unlock them to include them.`) }}>
+            <Icon name="download" size={18} /><span>Download Markdown .zip</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------------- Sync ----------------
+export function SyncScreen() {
+  const sync = store.useStore((s) => s.sync)
+  const account = store.useStore((s) => s.account)
+  const [err, setErr] = useState('')
+  const [cid, setCid] = useState(drive.clientId())
+  const signedIn = drive.hasValidToken()
+  const configured = !!drive.clientId()
+  const origin = location.origin
+  return (
+    <div>
+      <h1 className="page-title">Google Drive sync</h1>
+      <p className="page-sub">The web app and the Android app share one copy of your notes in your Google Drive's hidden app folder. Edits on either side show up on the other after a sync. Images, sketches and voice notes sync too.</p>
+      <div className="panel" data-testid="sync-panel">
+        <div className="status-line">
+          <Icon name={sync.kind === 'synced' ? 'cloud_done' : sync.kind === 'error' || sync.kind === 'setup' ? 'cloud_off' : 'cloud'} />
+          <strong style={{ flex: 1, minWidth: 160 }}>
+            {sync.kind === 'syncing' ? 'Syncing…' : sync.kind === 'synced' ? `Synced ${formatWhen(sync.at)}` : signedIn ? 'Signed in' : account.email ? 'Sign in again to sync' : 'Not connected'}
+          </strong>
+          {signedIn ? (
+            <>
+              <button type="button" className="btn primary" disabled={sync.kind === 'syncing'} onClick={() => drive.syncNow()}><Icon name="sync" size={18} /><span>Sync now</span></button>
+              <button type="button" className="btn" onClick={() => drive.signOut()}>Sign out</button>
+            </>
+          ) : (
+            <button type="button" className="btn primary" disabled={!configured} data-testid="google-sign-in" onClick={async () => {
+              setErr('')
+              try { await drive.signIn(!account.email); await drive.syncNow() } catch (e) { setErr(e instanceof Error ? e.message : String(e)) }
+            }}>Sign in with Google</button>
+          )}
+        </div>
+        {account.email && <p className="muted small">Account: {account.email}{account.lastSyncedAt ? ` · last synced ${formatWhen(account.lastSyncedAt)}` : ''}</p>}
+        {sync.kind === 'synced' && <p className="muted small">{sync.downloaded} change{sync.downloaded === 1 ? '' : 's'} pulled from Drive, {sync.uploaded} notes saved to Drive.</p>}
+        {sync.kind === 'error' && <p className="error-text">{sync.message}</p>}
+        {err && <p className="error-text">{err}</p>}
+        <p className="muted small">Use the same Google account as the phone app. Sync runs a few seconds after each change, every two minutes, and when you come back to the tab. Google asks you to sign in again after about an hour.</p>
+      </div>
+      {!configured && (
+        <div className="panel">
+          <h3>One-time setup</h3>
+          <p>Google sign-in for the web needs a “Web application” OAuth client in MyKeep's Google Cloud project, with this site as an authorized JavaScript origin:</p>
+          <p><code className="inline">{origin}</code></p>
+        </div>
+      )}
+      <details className="panel">
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Advanced: OAuth client ID</summary>
+        <p className="muted small">Leave this empty to use the client built into this version. Paste a different Web client ID to test another Google Cloud project.</p>
+        <div className="row">
+          <input className="input" value={cid} placeholder="xxxxxxxx.apps.googleusercontent.com" onChange={(e) => setCid(e.target.value)} />
+          <button type="button" className="btn" onClick={() => { drive.setClientId(cid); store.toast('Client ID saved'); location.reload() }}>Save</button>
+        </div>
+      </details>
+    </div>
+  )
+}
+
+// ---------------- Settings ----------------
+export function SettingsScreen() {
+  const settings = store.useStore((s) => s.settings)
+  const count = store.useStore((s) => s.stored.length)
+  const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  const [, force] = useState(0)
+  return (
+    <div>
+      <h1 className="page-title">Settings</h1>
+      <div className="panels">
+        <div className="panel">
+          <h3>Appearance</h3>
+          <label className="field"><span>Theme</span>
+            <select className="input" value={settings.theme} onChange={(e) => store.updateSettings({ theme: e.target.value as store.Theme })} data-testid="theme-select">
+              <option value="system">Match the system</option><option value="light">Light paper</option><option value="dark">Dark paper</option>
+            </select>
+          </label>
+          <label className="field"><span>Notes layout</span>
+            <select className="input" value={settings.layout} onChange={(e) => store.updateSettings({ layout: e.target.value as 'grid' | 'list' })}>
+              <option value="grid">Grid</option><option value="list">List</option>
+            </select>
+          </label>
+        </div>
+        <div className="panel">
+          <h3>Checklists</h3>
+          <label className="row"><input type="checkbox" checked={settings.moveCheckedToBottom} onChange={(e) => store.updateSettings({ moveCheckedToBottom: e.target.checked })} /> <span>Move ticked items to the bottom</span></label>
+        </div>
+        <div className="panel">
+          <h3>Reminders</h3>
+          <p className="muted small">Browser notifications appear while MyKeep is open in a tab (it can be in the background).</p>
+          <p>Notifications: <strong>{perm === 'granted' ? 'allowed' : perm === 'denied' ? 'blocked in browser settings' : perm === 'unsupported' ? 'not supported here' : 'not asked yet'}</strong></p>
+          {perm === 'default' && <button type="button" className="btn" onClick={async () => { await Notification.requestPermission(); force((x) => x + 1) }}>Allow notifications</button>}
+        </div>
+        <div className="panel">
+          <h3>Vault</h3>
+          <label className="field"><span>Lock the vault after the tab is hidden for</span>
+            <select className="input" value={settings.vaultAutoLockMinutes} onChange={(e) => store.updateSettings({ vaultAutoLockMinutes: Number(e.target.value) })}>
+              <option value={0}>Only when the page reloads</option><option value={1}>1 minute</option><option value={5}>5 minutes</option><option value={15}>15 minutes</option>
+            </select>
+          </label>
+        </div>
+        <div className="panel">
+          <h3>About</h3>
+          <p className="row">MyKeep for the web <VersionChip /></p>
+          <p className="muted small">The version matches the Android app. The chip downloads that version's APK from GitHub Releases.</p>
+          <p className="row"><a className="btn" href={`https://github.com/${__GITHUB_REPO__}`} target="_blank" rel="noopener noreferrer"><Icon name="github" size={18} /><span>Source on GitHub</span></a></p>
+          <p className="muted small">{count} notes stored in this browser.</p>
+        </div>
+        <div className="panel">
+          <h3>This browser</h3>
+          <p className="muted small">Removes every note, attachment and setting from this browser. Notes already synced to Google Drive stay there.</p>
+          <button type="button" className="btn danger" onClick={() => { if (confirm('Remove all MyKeep data from this browser?')) void store.signOutAndForget() }}>Clear local data</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+

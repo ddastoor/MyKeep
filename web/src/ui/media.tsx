@@ -1,0 +1,251 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Icon } from './Icon'
+import { Dialog, formatDuration } from './common'
+import type { Attachment } from '../model'
+import * as store from '../store'
+
+// ---------------- Drawing ----------------
+interface Stroke { color: string; width: number; points: [number, number][]; erase: boolean }
+const PENS = ['#1F1D1A', '#C2593F', '#3E6B5C', '#4A6FA5', '#B5852A', '#7B5EA7']
+const W = 1200, H = 900
+
+export function DrawingDialog({ onClose, onSave }: { onClose: () => void; onSave: (png: Blob, strokes: number) => Promise<void> | void }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [strokes, setStrokes] = useState<Stroke[]>([])
+  const [redo, setRedo] = useState<Stroke[]>([])
+  const [color, setColor] = useState(PENS[0])
+  const [width, setWidth] = useState(6)
+  const [erase, setErase] = useState(false)
+  const current = useRef<Stroke | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const paint = (list: Stroke[]) => {
+    const ctx = canvas.current?.getContext('2d')
+    if (!ctx) return
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect(0, 0, W, H)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const s of list) {
+      ctx.strokeStyle = s.erase ? '#FFFFFF' : s.color
+      ctx.lineWidth = s.width
+      ctx.beginPath()
+      s.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
+      if (s.points.length === 1) ctx.lineTo(s.points[0][0] + 0.1, s.points[0][1])
+      ctx.stroke()
+    }
+  }
+  useEffect(() => paint(strokes), [strokes])
+
+  const pos = (e: React.PointerEvent): [number, number] => {
+    const r = canvas.current!.getBoundingClientRect()
+    return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H]
+  }
+  return (
+    <Dialog title="Sketch" onClose={onClose} wide testId="drawing-dialog" footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" disabled={!strokes.length || saving} data-testid="drawing-save" onClick={() => {
+        setSaving(true)
+        canvas.current!.toBlob(async (b) => { if (b) await onSave(b, strokes.length); setSaving(false) }, 'image/png')
+      }}>Attach sketch</button>
+    </>}>
+      <div className="row" style={{ marginBottom: 10 }}>
+        {PENS.map((p) => (
+          <button key={p} type="button" className={`swatch${!erase && color === p ? ' selected' : ''}`} style={{ background: p, width: 32, height: 32 }}
+            aria-label={`Pen color ${p}`} onClick={() => { setColor(p); setErase(false) }} />
+        ))}
+        <button type="button" className={`icon-btn${erase ? ' active' : ''}`} aria-label="Eraser" title="Eraser" aria-pressed={erase} onClick={() => setErase(!erase)}><Icon name="delete" /></button>
+        <label className="row small muted" style={{ gap: 6 }}>Size
+          <input type="range" min={2} max={30} value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label="Pen size" />
+        </label>
+        <span style={{ flex: 1 }} />
+        <button type="button" className="icon-btn" aria-label="Undo stroke" disabled={!strokes.length} onClick={() => { setRedo([strokes[strokes.length - 1], ...redo]); setStrokes(strokes.slice(0, -1)) }}><Icon name="undo" /></button>
+        <button type="button" className="icon-btn" aria-label="Redo stroke" disabled={!redo.length} onClick={() => { setStrokes([...strokes, redo[0]]); setRedo(redo.slice(1)) }}><Icon name="redo" /></button>
+        <button type="button" className="icon-btn" aria-label="Clear canvas" disabled={!strokes.length} onClick={() => { setRedo([]); setStrokes([]) }}><Icon name="delete_forever" /></button>
+      </div>
+      <div className="draw-canvas-wrap">
+        <canvas ref={canvas} width={W} height={H} data-testid="drawing-canvas"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId)
+            current.current = { color, width: erase ? width * 3 : width, erase, points: [pos(e)] }
+            setRedo([])
+            setStrokes((s) => [...s, current.current!])
+          }}
+          onPointerMove={(e) => {
+            if (!current.current) return
+            current.current.points.push(pos(e))
+            setStrokes((s) => [...s.slice(0, -1), { ...current.current! }])
+          }}
+          onPointerUp={() => { current.current = null }}
+          onPointerCancel={() => { current.current = null }}
+        />
+      </div>
+    </Dialog>
+  )
+}
+
+// ---------------- Voice ----------------
+type SpeechRec = { continuous: boolean; interimResults: boolean; lang: string; start(): void; stop(): void; onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null; onerror: (() => void) | null }
+
+function pickMime(): string {
+  const prefs = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
+  return prefs.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) ?? ''
+}
+
+export function VoiceDialog({ onClose, onSave }: { onClose: () => void; onSave: (blob: Blob, durationMs: number, transcript: string) => Promise<void> | void }) {
+  const [phase, setPhase] = useState<'idle' | 'recording' | 'done' | 'error'>('idle')
+  const [error, setError] = useState('')
+  const [elapsed, setElapsed] = useState(0)
+  const [transcript, setTranscript] = useState('')
+  const [interim, setInterim] = useState('')
+  const [blob, setBlob] = useState<Blob | null>(null)
+  const [url, setUrl] = useState<string | null>(null)
+  const rec = useRef<MediaRecorder | null>(null)
+  const speech = useRef<SpeechRec | null>(null)
+  const started = useRef(0)
+  const stream = useRef<MediaStream | null>(null)
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => {
+    clearInterval(timer.current)
+    stream.current?.getTracks().forEach((t) => t.stop())
+    try { speech.current?.stop() } catch { /* already stopped */ }
+  }, [])
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+
+  const start = async () => {
+    setError('')
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream.current = s
+      const mime = pickMime()
+      const r = new MediaRecorder(s, mime ? { mimeType: mime } : undefined)
+      const chunks: Blob[] = []
+      r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+      r.onstop = () => {
+        const b = new Blob(chunks, { type: (r.mimeType || mime || 'audio/webm').split(';')[0] })
+        setBlob(b)
+        setUrl(URL.createObjectURL(b))
+        setPhase('done')
+        s.getTracks().forEach((t) => t.stop())
+      }
+      r.start(250)
+      rec.current = r
+      started.current = Date.now()
+      setElapsed(0)
+      timer.current = window.setInterval(() => setElapsed(Date.now() - started.current), 200)
+      setPhase('recording')
+      const SR = (window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec })
+      const Ctor = SR.SpeechRecognition ?? SR.webkitSpeechRecognition
+      if (Ctor) {
+        const sp = new Ctor()
+        sp.continuous = true
+        sp.interimResults = true
+        sp.lang = navigator.language || 'en-US'
+        sp.onresult = (e) => {
+          let fin = ''
+          let tmp = ''
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const res = e.results[i]
+            if (res.isFinal) fin += res[0].transcript
+            else tmp += res[0].transcript
+          }
+          if (fin) setTranscript((t) => (t + ' ' + fin).trim())
+          setInterim(tmp)
+        }
+        sp.onerror = () => undefined
+        try { sp.start(); speech.current = sp } catch { /* speech optional */ }
+      }
+    } catch (e) {
+      setPhase('error')
+      setError(e instanceof DOMException && e.name === 'NotAllowedError' ? 'Microphone permission was denied. Allow it in the address bar and try again.' : "Couldn't start recording on this device.")
+    }
+  }
+  const stop = () => {
+    clearInterval(timer.current)
+    setElapsed(Date.now() - started.current)
+    rec.current?.stop()
+    try { speech.current?.stop() } catch { /* ignore */ }
+    setInterim('')
+  }
+  return (
+    <Dialog title="Voice note" onClose={onClose} testId="voice-dialog" footer={<>
+      <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" disabled={phase !== 'done' || !blob} data-testid="voice-save" onClick={() => blob && onSave(blob, elapsed, transcript.trim())}>Save voice note</button>
+    </>}>
+      <div style={{ display: 'grid', placeItems: 'center', gap: 12, padding: '12px 0' }}>
+        <div style={{ fontFamily: 'var(--mono)', fontSize: 32 }} aria-live="polite">{formatDuration(elapsed)}</div>
+        {phase === 'recording' ? (
+          <button type="button" className="fab" style={{ background: 'var(--error)' }} aria-label="Stop recording" data-testid="voice-stop" onClick={stop}><Icon name="stop" size={28} /></button>
+        ) : (
+          <button type="button" className="fab" aria-label={phase === 'done' ? 'Record again' : 'Start recording'} data-testid="voice-start" onClick={start}><Icon name="mic" size={28} /></button>
+        )}
+        <span className="muted small">{phase === 'recording' ? 'Recording… tap stop when you are done.' : phase === 'done' ? 'Listen back, then save.' : 'Tap the microphone to start.'}</span>
+      </div>
+      {url && <audio controls src={url} style={{ width: '100%' }} />}
+      {(transcript || interim) && (
+        <label className="field"><span>Transcript (added to the note text, and used by search)</span>
+          <textarea className="input" value={transcript + (interim ? ' ' + interim : '')} onChange={(e) => setTranscript(e.target.value)} />
+        </label>
+      )}
+      {error && <p className="error-text">{error}</p>}
+    </Dialog>
+  )
+}
+
+// ---------------- Image viewer ----------------
+export function ImageViewer({ images, index, onClose, onDelete }: { images: Attachment[]; index: number; onClose: () => void; onDelete?: (a: Attachment) => void }) {
+  const [i, setI] = useState(index)
+  const [url, setUrl] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(false)
+  const a = images[i]
+  useEffect(() => { let live = true; store.attachmentUrl(a.id).then((u) => live && setUrl(u)); return () => { live = false } }, [a.id])
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onClose() }
+      if (e.key === 'ArrowRight') setI((x) => Math.min(images.length - 1, x + 1))
+      if (e.key === 'ArrowLeft') setI((x) => Math.max(0, x - 1))
+    }
+    window.addEventListener('keydown', k, true)
+    return () => window.removeEventListener('keydown', k, true)
+  }, [images.length, onClose])
+  return createPortal(
+    <div className="viewer" role="dialog" aria-label="Image viewer" data-testid="image-viewer">
+      <div className="bar">
+        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="back" /></button>
+        <span className="grow">{a.caption || (a.type === 'DRAWING' ? 'Sketch' : 'Image')} · {i + 1} / {images.length}</span>
+        {url && <a className="icon-btn" href={url} download={a.caption || `mykeep-${a.id.slice(0, 8)}`} aria-label="Download"><Icon name="download" /></a>}
+        {onDelete && <button type="button" className="icon-btn" aria-label="Remove image" onClick={() => { onDelete(a); onClose() }}><Icon name="delete" /></button>}
+      </div>
+      <div className="stage" onClick={() => setZoom(!zoom)}>
+        {url && <img src={url} alt={a.caption || 'Image'} style={zoom ? { maxWidth: 'none', maxHeight: 'none' } : undefined} />}
+      </div>
+      {images.length > 1 && (
+        <div className="bar" style={{ justifyContent: 'center' }}>
+          <button type="button" className="icon-btn" aria-label="Previous image" disabled={i === 0} onClick={() => setI(i - 1)}><Icon name="back" /></button>
+          <button type="button" className="icon-btn" aria-label="Next image" disabled={i === images.length - 1} onClick={() => setI(i + 1)} style={{ transform: 'scaleX(-1)' }}><Icon name="back" /></button>
+        </div>
+      )}
+    </div>,
+    document.body,
+  )
+}
+
+/** Downscales very large photos so they sync quickly, like the phone app's attachment copies. */
+export async function prepareImage(file: Blob): Promise<Blob> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.size < 1_500_000) return file
+  try {
+    const bmp = await createImageBitmap(file)
+    const max = 2560
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height))
+    if (scale === 1 && file.size < 4_000_000) return file
+    const c = document.createElement('canvas')
+    c.width = Math.round(bmp.width * scale)
+    c.height = Math.round(bmp.height * scale)
+    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
+    return await new Promise<Blob>((res) => c.toBlob((b) => res(b ?? file), 'image/jpeg', 0.88))
+  } catch {
+    return file
+  }
+}
