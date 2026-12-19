@@ -197,4 +197,78 @@ class MyKeepMigrationTest {
             db.close()
         }
     }
+
+    /**
+     * The broadest guard: fills *every column of every table* that existed in v1 (the schema of the
+     * first public release, 1.0.0) with distinct values, upgrades through the production database
+     * builder, and checks that each value is still there. A migration that recreates a table and
+     * forgets a column, truncates text or drops a table fails this.
+     */
+    @Test
+    fun `every v1 table and column survives the upgrade to the latest version unchanged`() {
+        val v1 = JSONObject(schemaFile(1).readText()).getJSONObject("database").getJSONArray("entities")
+        val expected = linkedMapOf<String, Map<String, Any?>>()
+
+        fun valueFor(table: String, column: String, affinity: String, notNull: Boolean, n: Int): Any? = when {
+            table == "notes" && column == "id" -> "n1"
+            table == "tags" && column == "id" -> "t1"
+            column == "noteId" -> "n1"
+            column == "tagId" -> "t1"
+            column == "parentId" -> null
+            affinity == "TEXT" && column == "id" -> "$table-1"
+            affinity == "TEXT" -> "$table.$column · ünïcödé ✓ 日本語"
+            affinity == "REAL" -> 10.5 + n
+            affinity == "INTEGER" -> if (column.startsWith("is") || column.startsWith("auto")) 1L else 1_000L + n
+            !notNull -> null
+            else -> "x"
+        }
+
+        createDatabaseAtVersion(1) {
+            for (i in 0 until v1.length()) {
+                val entity = v1.getJSONObject(i)
+                val table = entity.getString("tableName")
+                val fields = entity.getJSONArray("fields")
+                val row = linkedMapOf<String, Any?>()
+                for (j in 0 until fields.length()) {
+                    val f = fields.getJSONObject(j)
+                    val column = f.getString("columnName")
+                    row[column] = valueFor(table, column, f.getString("affinity"), f.optBoolean("notNull"), j)
+                }
+                val cv = android.content.ContentValues()
+                row.forEach { (k, v) ->
+                    when (v) {
+                        null -> cv.putNull(k)
+                        is String -> cv.put(k, v)
+                        is Long -> cv.put(k, v)
+                        is Double -> cv.put(k, v)
+                    }
+                }
+                insertOrThrow(table, null, cv)
+                expected[table] = row
+            }
+        }
+
+        val db = MyKeepDatabase.build(context, dbName)
+        try {
+            val sql = db.openHelper.readableDatabase
+            assertEquals(ALL_MIGRATIONS.size + 1, sql.version)
+            expected.forEach { (table, row) ->
+                sql.query("SELECT ${row.keys.joinToString { "`$it`" }} FROM `$table`").use { c ->
+                    assertEquals("row count in $table", 1, c.count)
+                    c.moveToFirst()
+                    row.keys.forEachIndexed { idx, column ->
+                        val actual: Any? = when (c.getType(idx)) {
+                            android.database.Cursor.FIELD_TYPE_NULL -> null
+                            android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(idx)
+                            android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(idx)
+                            else -> c.getString(idx)
+                        }
+                        assertEquals("$table.$column", row[column], actual)
+                    }
+                }
+            }
+        } finally {
+            db.close()
+        }
+    }
 }
