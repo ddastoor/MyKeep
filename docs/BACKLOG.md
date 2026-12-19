@@ -107,4 +107,7 @@ Requested by DD on 2026-12-19. Status: backlog.
    or one by one.
 5. Applied changes are saved with version history, so each note can be undone.
 
-Locked and sensitive notes are never included. Images aren't sent, only their captions and OCR text.
+Locked and sensitive notes are left out by default. The user can choose to include them: MyKeep
+then asks for explicit permission ("Send 2 sensitive notes to Gemini? Their text will leave this
+device."), and each sensitive note needs its own PIN/password before it is unlocked and sent.
+Images aren't sent, only their captions and OCR text.
