@@ -4,7 +4,7 @@
 // the user can review each change. Kept in step with the Android format so either app reads it.
 import { sortedChecklist, type Note, type Tag } from '../model'
 
-export type GeminiTask = 'SUMMARIZE' | 'MERGE' | 'TODOS' | 'ORGANIZE' | 'REWRITE' | 'TRANSLATE' | 'CUSTOM'
+export type GeminiTask = 'SUMMARIZE' | 'MERGE' | 'TODOS' | 'ORGANIZE' | 'REWRITE' | 'TRANSLATE' | 'EXPAND' | 'CUSTOM'
 export const TASKS: { id: GeminiTask; label: string; description: string; needsInput: boolean; inputHint: string }[] = [
   { id: 'SUMMARIZE', label: 'Summarize', description: 'One new note with the key points of all the notes', needsInput: false, inputHint: '' },
   { id: 'MERGE', label: 'Merge and de-duplicate', description: 'Combine notes about the same thing, archive the originals', needsInput: false, inputHint: '' },
@@ -12,6 +12,7 @@ export const TASKS: { id: GeminiTask; label: string; description: string; needsI
   { id: 'ORGANIZE', label: 'Organize and tag', description: 'Tags and clearer titles; finished notes to Archive', needsInput: false, inputHint: '' },
   { id: 'REWRITE', label: 'Rewrite', description: 'Clearer, tidier text with every fact kept', needsInput: true, inputHint: 'Style (optional), e.g. shorter, more formal, bullet points' },
   { id: 'TRANSLATE', label: 'Translate', description: 'The same notes in another language', needsInput: true, inputHint: 'Language, e.g. Hindi' },
+  { id: 'EXPAND', label: 'Expand', description: 'Turn short notes into fuller ones, nothing invented', needsInput: true, inputHint: 'What to add (optional), e.g. steps, examples' },
   { id: 'CUSTOM', label: 'Custom instruction', description: 'Tell Gemini what to do', needsInput: true, inputHint: 'e.g. Make a packing list from these trip notes' },
 ]
 export const taskInfo = (t: GeminiTask) => TASKS.find((x) => x.id === t)!
@@ -51,6 +52,11 @@ export function taskInstruction(task: GeminiTask, input: string, existingTags: s
     case 'ORGANIZE': {
       let s = 'Help me organize these notes. For each note suggest 1 to 3 short tags in "addTags" (use "Parent/Child" for a nested tag) and, if its title is missing or unclear, a better "title". Do not change any body text or checklist items. Put notes that are clearly finished or out of date in "archive".'
       if (existingTags.length) s += ` Reuse my existing tags where they fit: ${existingTags.join(', ')}.`
+      return s
+    }
+    case 'EXPAND': {
+      let s = 'Expand each short note into a fuller, well organized note: spell out abbreviations, add headings or bullet points and helpful structure, and turn fragments into full sentences. Keep every fact, number, name, date and link, and do not invent facts. Return each expanded note in "update" with the same id. Keep checklists as checklists.'
+      if (extra) s += ` Also: ${extra}.`
       return s
     }
     case 'REWRITE': {

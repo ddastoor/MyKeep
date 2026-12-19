@@ -6,6 +6,7 @@ import { DAY_NAMES, describeRecurrence, parseRecurrence, type Recurrence } from 
 import { parseSmartDate } from '../domain/smartDate'
 import { Icon } from './Icon'
 import { Dialog } from './common'
+import { followUpOptions } from '../domain/insights'
 
 export function ColorPicker({ value, dark, onPick }: { value: string | null; dark: boolean; onPick: (key: string) => void }) {
   return (
@@ -127,6 +128,10 @@ export function ReminderDialog({ note, onClose, onSave }: { note: Note; onClose:
         {quick('Tonight', at(0, 20))}
         {quick('Tomorrow morning', at(1, 9))}
         {quick('Next week', at(7, 9))}
+      </div>
+      <p className="muted small">Follow up:</p>
+      <div className="chips" data-testid="follow-up-chips">
+        {followUpOptions().map((f) => <button key={f.id} type="button" className="chip" onClick={() => onSave(f.at)}>{f.label.replace('Follow up in ', 'In ')}</button>)}
       </div>
       <label className="field"><span>Date and time</span>
         <input className="input" type="datetime-local" value={value} onChange={(e) => setValue(e.target.value)} />

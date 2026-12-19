@@ -419,7 +419,7 @@ private fun TaskCard(task: GeminiTask, input: String, onTask: (GeminiTask) -> Un
             OutlinedTextField(
                 value = input,
                 onValueChange = onInput,
-                label = { Text(if (task == GeminiTask.TRANSLATE) "Language" else if (task == GeminiTask.CUSTOM) "Instruction" else "Style") },
+                label = { Text(if (task == GeminiTask.TRANSLATE) "Language" else if (task == GeminiTask.CUSTOM) "Instruction" else if (task == GeminiTask.EXPAND) "What to add" else "Style") },
                 placeholder = { Text(task.inputHint) },
                 singleLine = task != GeminiTask.CUSTOM,
                 modifier = Modifier.fillMaxWidth().testTag("gemini_task_input"),

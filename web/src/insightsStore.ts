@@ -1,0 +1,93 @@
+// Device preferences and actions for the knowledge and insight features (Ask MyKeep, dashboard,
+// habits, journal, clipboard). Kept apart from store.ts; the notes themselves go through it.
+import { useSyncExternalStore } from 'react'
+import * as db from './db'
+import * as store from './store'
+import type { Note } from './model'
+import {
+  CLIPBOARD_FINGERPRINT, HABIT_FINGERPRINT, addClip, findJournal, journalKey, journalPrompt, journalTitle, normalizeDashboard,
+  pushRecentSearch, toggleHabitDay, type DashboardCard,
+} from './domain/insights'
+
+export interface InsightPrefs {
+  recentSearches: string[]
+  /** Dashboard cards in the order shown; cards not listed are hidden. Null = default. */
+  dashboardCards: string[] | null
+  /** Create today's journal entry automatically when MyKeep opens. */
+  autoJournal: boolean
+  /** Ask for the passkey when MyKeep opens (whole-app lock). */
+  appLock: boolean
+  /** Newest clip already offered from another device, so it is offered once. */
+  lastClipSeen: string
+}
+const DEFAULTS: InsightPrefs = { recentSearches: [], dashboardCards: null, autoJournal: false, appLock: false, lastClipSeen: '' }
+const KEY = 'insightPrefs'
+
+let prefs: InsightPrefs = DEFAULTS
+const listeners = new Set<() => void>()
+let loaded: Promise<void> | null = null
+
+export function loadPrefs(): Promise<void> {
+  loaded ??= db.kvGet<Partial<InsightPrefs>>(KEY).then((p) => { prefs = { ...DEFAULTS, ...(p ?? {}) }; listeners.forEach((l) => l()) }).catch(() => undefined)
+  return loaded
+}
+export function getPrefs(): InsightPrefs { return prefs }
+export function usePrefs(): InsightPrefs {
+  return useSyncExternalStore((l) => { listeners.add(l); void loadPrefs(); return () => listeners.delete(l) }, () => prefs)
+}
+export async function updatePrefs(patch: Partial<InsightPrefs>) {
+  prefs = { ...prefs, ...patch }
+  listeners.forEach((l) => l())
+  await db.kvSet(KEY, prefs)
+}
+
+export function rememberSearch(q: string) {
+  const next = pushRecentSearch(prefs.recentSearches, q)
+  if (next !== prefs.recentSearches && next.join('\n') !== prefs.recentSearches.join('\n')) void updatePrefs({ recentSearches: next })
+}
+
+export function dashboardCards(): DashboardCard[] {
+  return normalizeDashboard(prefs.dashboardCards)
+}
+
+// ---------------- Journal ----------------
+/** Opens today's journal entry, creating it with today's prompt when needed. */
+export async function openOrCreateJournal(now = Date.now()): Promise<{ note: Note; created: boolean }> {
+  const existing = findJournal(store.displayNotes(), now)
+  if (existing) return { note: existing, created: false }
+  const note = await store.createNote({ title: journalTitle(now), body: `${journalPrompt(now)}\n\n`, sourceFingerprint: journalKey(now) }, 'Journal entry')
+  return { note, created: true }
+}
+
+// ---------------- Habits ----------------
+export async function createHabit(name: string): Promise<Note> {
+  return store.createNote({ title: name.trim(), body: '', sourceFingerprint: HABIT_FINGERPRINT, colorKey: 'GREEN' }, 'New habit')
+}
+
+export async function toggleHabit(id: string, day: string) {
+  const n = store.noteById(id)
+  if (!n) return
+  await store.saveNote({ ...n, body: toggleHabitDay(n.body, day) })
+}
+
+// ---------------- Cross-device clipboard ----------------
+export function deviceName(): string {
+  const ua = navigator.userAgent
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser'
+  const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : ''
+  return `Web (${browser}${os ? ` on ${os}` : ''})`
+}
+
+export function clipboardNote(): Note | null {
+  return store.displayNotes().find((n) => n.sourceFingerprint === CLIPBOARD_FINGERPRINT && !n.isTrashed) ?? null
+}
+
+/** Adds [text] to the synced Clipboard note, which the phone offers to copy. */
+export async function sendClip(text: string) {
+  if (!text.trim()) return
+  const existing = clipboardNote()
+  const body = addClip(existing?.body ?? '', text, deviceName())
+  if (existing) await store.saveNote({ ...existing, body })
+  else await store.createNote({ title: 'Clipboard', body, sourceFingerprint: CLIPBOARD_FINGERPRINT, isPinned: false }, 'Clipboard')
+  await updatePrefs({ lastClipSeen: body.split('\n')[0] })
+}

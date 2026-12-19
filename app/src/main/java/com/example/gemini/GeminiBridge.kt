@@ -28,6 +28,7 @@ enum class GeminiTask(val label: String, val description: String, val needsInput
     ORGANIZE("Organize and tag", "Tags and clearer titles; finished notes to Archive"),
     REWRITE("Rewrite", "Clearer, tidier text with every fact kept", needsInput = true),
     TRANSLATE("Translate", "The same notes in another language", needsInput = true),
+    EXPAND("Expand", "Turn short notes into fuller ones, nothing invented", needsInput = true),
     CUSTOM("Custom instruction", "Tell Gemini what to do", needsInput = true);
 
     /** Hint shown in the extra input field, for tasks that take one. */
@@ -35,6 +36,7 @@ enum class GeminiTask(val label: String, val description: String, val needsInput
         get() = when (this) {
             REWRITE -> "Style (optional), e.g. shorter, more formal, bullet points"
             TRANSLATE -> "Language, e.g. Hindi"
+            EXPAND -> "What to add (optional), e.g. steps, examples"
             CUSTOM -> "e.g. Make a packing list from these trip notes"
             else -> ""
         }
@@ -112,6 +114,15 @@ object GeminiPrompt {
                         "with the same id. Keep checklists as checklists."
                 )
                 if (extra.isNotEmpty()) append(" Style: ").append(extra).append('.')
+            }
+            GeminiTask.EXPAND -> buildString {
+                append(
+                    "Expand each short note into a fuller, well organized note: spell out abbreviations, add headings or bullet " +
+                        "points and helpful structure, and turn fragments into full sentences. Keep every fact, number, name, date " +
+                        "and link, and do not invent facts. Return each expanded note in \"update\" with the same id. Keep " +
+                        "checklists as checklists."
+                )
+                if (extra.isNotEmpty()) append(" Also: ").append(extra).append('.')
             }
             GeminiTask.TRANSLATE ->
                 "Translate each note (title, text and checklist items) into ${extra.ifEmpty { "English" }}. Keep the meaning, " +

@@ -21,6 +21,7 @@ import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, Webc
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
+import { NoteInsights } from './insights'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
 type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
@@ -581,6 +582,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
+          {!focus && !draft.isTrashed && <NoteInsights note={draft} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
+            ? { checklist: [...items, newChecklistItem(`[[${t}]]`, { sortOrder: items.length })] }
+            : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined} />}
           {focus && <p className="muted small" style={{ marginTop: 24 }}>{stats.words} words · {stats.characters} characters · {stats.readingMinutes} min read</p>}
         </div>
 

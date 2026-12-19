@@ -10,6 +10,7 @@ import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
 import { MergeNotesDialog } from './screens'
 import { OnThisDayCard } from './capture'
+import { matchesSearch, parseSearch } from '../domain/insights'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
 
@@ -60,19 +61,22 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
   const clearFilters = () => { setFilter('all'); setColor(null); setDate('any'); setTagFilter(null); onQuery?.('') }
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const parsed = parseSearch(query)
+    // in:all searches Archive and Trash as well (from the Notes view).
+    const everywhere = parsed.everywhere && (mode === 'notes' || mode === 'tag')
     return notes.filter((n) => {
-      if (mode === 'trash') { if (!n.isTrashed) return false }
+      if (everywhere) { /* every section */ }
+      else if (mode === 'trash') { if (!n.isTrashed) return false }
       else if (n.isTrashed) return false
-      if (mode === 'archive' && !n.isArchived) return false
-      if ((mode === 'notes' || mode === 'reminders') && n.isArchived) return false
+      if (!everywhere && mode === 'archive' && !n.isArchived) return false
+      if (!everywhere && (mode === 'notes' || mode === 'reminders') && n.isArchived) return false
       if (mode === 'reminders' && n.reminderTimeMillis == null && !hasLocation(n)) return false
       if (mode === 'vault' && !n.isLocked) return false
       if (tagScope && !n.tagIds.some((t) => tagScope.has(t))) return false
       if (!matches(n, filter)) return false
       if (!inDateRange(n, date)) return false
       if (color && noteColor(n.colorKey).key !== color) return false
-      if (q && !noteSearchText(n).toLowerCase().includes(q)) return false
+      if (!matchesSearch(n, parsed, noteSearchText(n))) return false
       return true
     }).sort((a, b) => (mode === 'reminders' ? (a.reminderTimeMillis ?? Infinity) - (b.reminderTimeMillis ?? Infinity) : b.updatedAt - a.updatedAt))
   }, [notes, mode, filter, color, query, tagScope, date])

@@ -18,6 +18,8 @@ import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
 import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
 import { parseMapsShare } from './domain/capture'
+import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, SearchSuggestions, StatsScreen, openJournal, openRandom } from './ui/insights'
+import * as insightPrefs from './insightsStore'
 
 const NAV = [
   { id: 'notes', label: 'Notes', icon: 'bulb' },
@@ -34,6 +36,12 @@ const NAV = [
   { id: 'shared', label: 'Shared lists', icon: 'group' },
   { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
   { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
+  { id: 'ask', label: 'Ask MyKeep', icon: 'ask' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+  { id: 'habits', label: 'Habits', icon: 'habit' },
+  { id: 'graph', label: 'Graph', icon: 'hub' },
+  { id: 'map', label: 'Map', icon: 'map' },
+  { id: 'stats', label: 'Statistics', icon: 'stats' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ] as const
 
@@ -56,6 +64,7 @@ export function App() {
   const wide = useMediaQuery('(min-width: 840px)')
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
+  const [searchFocus, setSearchFocus] = useState(false)
   const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos'>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
   const install = useInstall()
@@ -98,6 +107,12 @@ export function App() {
       void newNote('TEXT', { title: p.get('title') ?? '', body: text })
     }
   }, [ready]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Daily journal: create today's entry on open when the user turned that on.
+  useEffect(() => {
+    if (!ready) return
+    void insightPrefs.loadPrefs().then(() => { if (insightPrefs.getPrefs().autoJournal) void insightPrefs.openOrCreateJournal() })
+  }, [ready])
 
   // Keyboard shortcuts like Google Keep: c = new note, l = new list, t = today's note, / = search,
   // ? = list of shortcuts, Ctrl/Cmd+K = jump to a note (also from inside a note).
@@ -192,6 +207,8 @@ export function App() {
             ))}
             <hr />
             <button type="button" className="drawer-item" data-testid="drawer-daily" onClick={() => { setDrawer(false); void openDaily() }}><Icon name="today" /><span>Today's note</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-journal" onClick={() => { setDrawer(false); void openJournal() }}><Icon name="journal" /><span>Today's journal</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-random" onClick={() => { setDrawer(false); openRandom(store.displayNotes()) }}><Icon name="shuffle" /><span>Random note</span></button>
             <button type="button" className="drawer-item" onClick={() => { setDrawer(false); setOverlay('switcher') }}><Icon name="jump" /><span>Jump to a note</span></button>
             {install.canPrompt && !install.installed && <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void install.install() }}><Icon name="install" /><span>Install app</span></button>}
             <hr />
@@ -206,8 +223,11 @@ export function App() {
           {!wide && !query && view === 'notes' ? null : null}
           <label className="search">
             <Icon name="search" />
-            <input id="search" type="search" placeholder={tagName ? `Search in ${tagName}` : 'Search your notes'} value={query} onChange={(e) => { setQuery(e.target.value); if (!isNotesView && view !== 'vault') go('notes') }} aria-label="Search your notes" />
+            <input id="search" type="search" placeholder={tagName ? `Search in ${tagName}` : 'Search your notes'} value={query} onClick={() => setSearchFocus(true)} onChange={(e) => { setQuery(e.target.value); setSearchFocus(true); if (!isNotesView && view !== 'vault') go('notes') }} aria-label="Search your notes"
+              onFocus={() => setSearchFocus(true)} onBlur={() => { setSearchFocus(false); if (query.trim()) insightPrefs.rememberSearch(query) }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { insightPrefs.rememberSearch(query); setSearchFocus(false) } else if (e.key === 'Escape') setSearchFocus(false) }} />
             {query && <button type="button" className="icon-btn sm" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="close" size={18} /></button>}
+            {searchFocus && <SearchSuggestions query={query} onPick={(q) => { setQuery(q); insightPrefs.rememberSearch(q); if (!isNotesView) go('notes') }} onClose={() => setSearchFocus(false)} />}
           </label>
           <div className="actions">
             {!wide && <VersionChip />}
@@ -238,6 +258,12 @@ export function App() {
           {view === 'import' && <ImportScreen />}
           {view === 'sync' && <SyncScreen />}
           {view === 'settings' && <SettingsScreen />}
+          {view === 'ask' && <AskScreen key={route.path.join('/') + location.hash.split('?')[1]} />}
+          {view === 'dashboard' && <DashboardScreen />}
+          {view === 'habits' && <HabitsScreen />}
+          {view === 'graph' && <GraphScreen dark={dark} />}
+          {view === 'map' && <MapScreen />}
+          {view === 'stats' && <StatsScreen />}
           {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (
@@ -270,6 +296,8 @@ export function App() {
               { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
               { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
+              { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournal() },
+              { label: 'New habit', icon: 'habit', onClick: () => go('habits') },
               { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
               { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
               { label: 'Import a WhatsApp chat', icon: 'upload', testId: 'fab-whatsapp', onClick: () => setCapture('whatsapp') },
