@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.google.contacts.ContactMentions
+import com.example.google.ui.GoogleAppsNoteDialog
+import com.example.google.ui.GoogleLinksStrip
+import com.example.google.ui.PersonNotesDialog
 import com.example.ui.components.ReadingMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -53,6 +57,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -244,6 +249,8 @@ fun NoteDetailScreen(
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showShareLiveDialog by remember { mutableStateOf(false) }
+    var showGoogleAppsDialog by remember { mutableStateOf(false) }
+    var openPerson by remember { mutableStateOf<com.example.data.local.NoteContactEntity?>(null) }
 
     val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
     val transcribingIds by viewModel.transcribingAttachmentIds.collectAsStateWithLifecycle()
@@ -674,6 +681,15 @@ fun NoteDetailScreen(
                                     modifier = Modifier.testTag("menu_share_live"),
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Google apps…") },
+                                leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showGoogleAppsDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_google_apps"),
+                            )
                             DropdownMenuItem(
                                 text = { Text("Send via Gmail") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
@@ -1282,6 +1298,13 @@ fun NoteDetailScreen(
                 )
             }
 
+            // Calendar event, Google Doc, Gmail source and @mentioned people
+            GoogleLinksStrip(
+                note = currentDetails.note,
+                onShowMessage = { viewModel.emitMessage(it) },
+                onOpenPerson = { openPerson = it },
+            )
+
             // Hierarchical Tags Strip
             if (currentDetails.tags.isNotEmpty()) {
                 FlowRow(
@@ -1380,6 +1403,41 @@ fun NoteDetailScreen(
                 }
             },
             onDismiss = { showTagDialog = false },
+        )
+    }
+
+    if (showGoogleAppsDialog) {
+        GoogleAppsNoteDialog(
+            details = currentDetails,
+            onDismiss = { showGoogleAppsDialog = false },
+            onShowMessage = { viewModel.emitMessage(it) },
+            beforeExport = { if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false) },
+            onMention = { name ->
+                if (mode == NoteInteractionMode.EDIT) {
+                    bodyDraft = ContactMentions.appendMention(bodyDraft, name)
+                } else {
+                    scope.launch {
+                        viewModel.repository.saveNoteEdits(
+                            note = currentDetails.note.copy(body = ContactMentions.appendMention(currentDetails.note.body, name)),
+                            checklistItems = currentDetails.sortedChecklist,
+                            recordVersion = true,
+                            versionLabel = "Mentioned $name",
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    openPerson?.let { person ->
+        PersonNotesDialog(
+            person = person,
+            onDismiss = { openPerson = null },
+            onOpenNote = { id ->
+                openPerson = null
+                if (id != noteId) onOpenNote(id, false)
+            },
+            onShowMessage = { viewModel.emitMessage(it) },
         )
     }
 

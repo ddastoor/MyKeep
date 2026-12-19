@@ -504,6 +504,7 @@ fun MyKeepApp(
                                 repository = viewModel.repository,
                                 onBack = { navController.popBackStack() },
                                 onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                             )
                         }
 

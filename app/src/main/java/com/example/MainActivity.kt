@@ -30,6 +30,8 @@ import com.example.ui.OpenNoteRequest
 import com.example.integrations.NotificationChannels
 import com.example.ui.MyKeepApp
 import com.example.ui.MyKeepViewModel
+import com.example.google.GoogleAppsHooks
+import com.example.google.gmail.GmailCapture
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -98,6 +100,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.runDueRecurringResets()
+        GoogleAppsHooks.onAppResumed(this)
     }
 
     /** Keeps a paired Wear OS watch up to date while the app is open. */
@@ -112,6 +115,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        GoogleAppsHooks.onAppStopped(this)
         // Update the Markdown (Obsidian) folder when the user leaves the app, if they turned that on.
         val appContext = applicationContext
         ConnectGraph.appScope.launch {
@@ -136,6 +140,12 @@ class MainActivity : FragmentActivity() {
         val notifNoteId = intent.getStringExtra(NotificationChannels.EXTRA_NOTE_ID)
         if (!notifNoteId.isNullOrBlank()) {
             deepLinkNoteId = notifNoteId
+            return
+        }
+
+        // mykeep://note/<id> links, e.g. "Open this note in MyKeep" in a Google Doc
+        GoogleAppsHooks.noteIdFromDeepLink(intent)?.let {
+            deepLinkNoteId = it
             return
         }
 
@@ -172,6 +182,9 @@ class MainActivity : FragmentActivity() {
                             sharedImageUris = listOfNotNull(imageUri),
                         )
                         deepLinkNoteId = id
+                        if (GmailCapture.isFromGmail(referrer?.host, callingPackage)) {
+                            GoogleAppsHooks.captureEmailSource(this@MainActivity, id, subject, text)
+                        }
                     }
                 }
             }

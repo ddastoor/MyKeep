@@ -106,6 +106,14 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
+            <!-- mykeep://note/<id>: the link back to a note from Google Docs and other apps -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mykeep" android:host="note" />
+            </intent-filter>
+
             <!-- Long-press launcher shortcuts: new note, new checklist, text from a photo -->
             <meta-data
                 android:name="android.app.shortcuts"

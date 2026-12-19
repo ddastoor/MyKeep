@@ -236,6 +236,9 @@ interface MyKeepDao {
 
     @Query("SELECT * FROM note_contacts ORDER BY displayName COLLATE NOCASE")
     fun observeAllNoteContacts(): Flow<List<NoteContactEntity>>
+
+    @Query("SELECT * FROM note_contacts")
+    suspend fun getAllNoteContactsOnce(): List<NoteContactEntity>
 }
 
 /** v1 -> v2: lock screen pins, voice transcripts and live shared checklists. Keeps all notes. */

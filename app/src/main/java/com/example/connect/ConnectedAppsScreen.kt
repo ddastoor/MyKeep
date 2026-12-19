@@ -81,6 +81,8 @@ import com.example.connect.places.SavedPlace
 import com.example.connect.wear.WearBridge
 import com.example.data.local.NoteWithDetails
 import com.example.data.repository.NotesRepository
+import com.example.google.ui.GoogleAppsCard
+import com.example.google.ui.PersonNotesDialog
 import com.example.integrations.LocationReminderManager
 import com.example.ui.components.MyKeepModalDialog
 import com.google.android.gms.wearable.Wearable
@@ -97,9 +99,12 @@ fun ConnectedAppsScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Opens a note, e.g. from a person's page in Google apps. */
+    onOpenNote: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val settings = remember { ConnectSettings(context) }
+    var openPerson by remember { mutableStateOf<com.example.data.local.NoteContactEntity?>(null) }
     val state by settings.state.collectAsState(initial = ConnectState())
     val notes by repository.allNotesFlow.collectAsState(initial = emptyList())
     val placesStore = remember { PlacesStore.get(context) }
@@ -136,6 +141,7 @@ fun ConnectedAppsScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                GoogleAppsCard(onShowMessage = onShowMessage, onOpenPerson = { openPerson = it })
                 PlacesCard(
                     places = places.places,
                     links = places.links,
@@ -169,6 +175,15 @@ fun ConnectedAppsScreen(
                         onShowMessage(error ?: "Saved ${place.name}. Link notes to it to see them when you arrive.")
                     }
                 },
+            )
+        }
+
+        openPerson?.let { person ->
+            PersonNotesDialog(
+                person = person,
+                onDismiss = { openPerson = null },
+                onOpenNote = { id -> openPerson = null; onOpenNote(id) },
+                onShowMessage = onShowMessage,
             )
         }
 

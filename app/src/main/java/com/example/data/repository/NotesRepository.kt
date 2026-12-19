@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.google.contacts.ContactMentions
 import com.example.data.local.AttachmentEntity
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.CrossAppSyncLogEntity
@@ -254,12 +255,25 @@ class NotesRepository(
             }
         }
 
+        linkKnownMentions(note.id, updated.body)
+
         val oldTitle = existing?.note?.title.orEmpty()
         if (oldTitle.isNotBlank() && updated.title.isNotBlank() &&
             NoteLinks.normalize(oldTitle) != NoteLinks.normalize(updated.title)
         ) {
             updateLinksAfterRename(note.id, oldTitle, updated.title)
         }
+    }
+
+    /** Links people already known from other notes whose "@Name" is typed in [body]. */
+    private suspend fun linkKnownMentions(noteId: String, body: String) {
+        if (!body.contains('@')) return
+        val known = dao.getAllNoteContactsOnce()
+        if (known.isEmpty()) return
+        val linked = known.filter { it.noteId == noteId }.map { it.contactKey }.toSet()
+        ContactMentions.findKnownMentions(body, known)
+            .filter { it.contactKey !in linked }
+            .forEach { dao.upsertNoteContact(it.copy(noteId = noteId, createdAt = System.currentTimeMillis())) }
     }
 
     /**
