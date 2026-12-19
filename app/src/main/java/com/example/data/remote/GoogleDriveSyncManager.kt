@@ -1,5 +1,8 @@
 package com.example.data.remote
 
+import com.example.domain.SyncConflict
+import com.example.domain.DeviceName
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -33,6 +36,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
@@ -151,6 +155,12 @@ data class DriveNoteDto(
     val expiresAt: Long? = null,
     val doneAt: Long? = null,
     val destructAt: Long? = null,
+    /** Tags the note is pinned in; null (older apps) keeps the local value. */
+    val pinnedInTags: List<String>? = null,
+    /** Device that last changed the note, e.g. "Pixel 8" or "Web (Chrome on Windows)". */
+    val lastEditedBy: String? = null,
+    /** The other side of a sync conflict (JSON, see [com.example.domain.SyncConflict]); null when none. */
+    val conflict: String? = null,
 )
 
 sealed class DriveSyncStatus {
@@ -486,6 +496,7 @@ class GoogleDriveSyncManager(
                     existingFile.id
                 }
 
+                repository.stampEditedBy(DeviceName.current)
                 repository.markNotesClean(localNotes.map { it.note.id })
 
                 // Images and voice notes go after the notes themselves, so a large first upload
@@ -561,7 +572,19 @@ class GoogleDriveSyncManager(
      * on another device are deleted here too, unless they were edited here after that.
      * Returns how many notes were created, updated or deleted locally.
      */
+    /** Notes found changed on both sides in the last merge. */
+    @Volatile
+    var conflictsFound: Int = 0
+        private set
+
+    private fun snapshotOf(n: NoteWithDetails, device: String) = SyncConflict.Snapshot(
+        n.note.title, n.note.body, n.note.noteType,
+        n.sortedChecklist.map { SyncConflict.Item(it.text, it.isChecked, it.indentLevel) },
+        n.note.updatedAt, device,
+    )
+
     suspend fun mergeRemoteBundleJson(json: String): Int {
+        conflictsFound = 0
         val bundle = runCatching { bundleAdapter.fromJson(json) }.getOrNull() ?: return 0
         bundle.vault?.let { preferencesRepository.adoptVaultKeyMaterial(VaultKeyMaterial(it.keySalt, it.wrappedKey)) }
         val now = System.currentTimeMillis()
@@ -622,9 +645,40 @@ class GoogleDriveSyncManager(
         var applied = toDelete.size
         val stillHere = localNotes.filter { it.note.id !in toDelete }.associate { it.note.id to it.note.updatedAt }
             .toMutableMap()
+        val lastSyncedAt = preferencesRepository.preferencesFlow.first().driveLastSyncedAt
         for (remote in bundle.notes) {
             if (tombstones[remote.id]?.let { it >= remote.updatedAt } == true) continue
             val local = localById[remote.id]?.takeIf { it.note.id !in toDelete }
+            // Edited here and on another device since the last sync: last write still wins, but the
+            // other copy is kept in conflictJson so the user can compare and choose. The note's time
+            // moves on by 1 ms so the other device picks up the conflict too.
+            if (local != null && local.note.conflictJson == null && remote.conflict == null &&
+                SyncConflict.isConflict(
+                    localDirty = local.note.isDirty,
+                    isPrivate = local.note.isPrivate || remote.isLocked || remote.sensitiveKey != null,
+                    remoteUpdatedAt = remote.updatedAt,
+                    lastSyncedAt = lastSyncedAt,
+                    differs = SyncConflict.contentDiffers(
+                        local.note.title, local.note.body, local.sortedChecklist.map { it.text to it.isChecked },
+                        remote.title, remote.body, remote.checklist.sortedBy { it.sortOrder }.map { it.text to it.isChecked },
+                    ),
+                )
+            ) {
+                if (remote.updatedAt > local.note.updatedAt) {
+                    applyRemoteNote(remote, local, tagMap, v2, conflictWith = SyncConflict.toJson(snapshotOf(local, DeviceName.current)))
+                    stillHere[remote.id] = remote.updatedAt + 1
+                } else {
+                    val theirs = SyncConflict.Snapshot(
+                        remote.title, remote.body, remote.noteType,
+                        remote.checklist.sortedBy { it.sortOrder }.map { SyncConflict.Item(it.text, it.isChecked, it.indentLevel) },
+                        remote.updatedAt, remote.lastEditedBy ?: "another device",
+                    )
+                    repository.setSyncConflict(local.note.id, SyncConflict.toJson(theirs), local.note.updatedAt + 1)
+                }
+                conflictsFound++
+                applied++
+                continue
+            }
             if (local != null && remote.updatedAt <= local.note.updatedAt) continue
             applyRemoteNote(remote, local, tagMap, v2)
             stillHere[remote.id] = remote.updatedAt
@@ -666,6 +720,8 @@ class GoogleDriveSyncManager(
         local: NoteWithDetails?,
         tagMap: Map<String, String>,
         v2: Boolean,
+        /** Set when this is a conflict: the local copy's snapshot, kept beside the remote text. */
+        conflictWith: String? = null,
     ) {
         val base = local?.note ?: NoteEntity(id = remote.id)
         // Fields an older bundle doesn't carry keep their local values.
@@ -697,8 +753,11 @@ class GoogleDriveSyncManager(
             doneAt = v2Field(remote.doneAt, base.doneAt),
             destructAt = v2Field(remote.destructAt, base.destructAt),
             createdAt = remote.createdAt,
-            updatedAt = remote.updatedAt,
-            isDirty = false,
+            updatedAt = if (conflictWith != null) remote.updatedAt + 1 else remote.updatedAt,
+            isDirty = conflictWith != null,
+            pinnedInTags = remote.pinnedInTags?.map { tagMap[it] ?: it }?.distinct()?.joinToString(",") ?: base.pinnedInTags,
+            lastEditedBy = remote.lastEditedBy ?: base.lastEditedBy,
+            conflictJson = conflictWith ?: remote.conflict,
         )
         val items = remote.checklist.map {
             ChecklistItemEntity(
@@ -849,6 +908,9 @@ class GoogleDriveSyncManager(
         expiresAt = note.expiresAt,
         doneAt = note.doneAt,
         destructAt = note.destructAt,
+        pinnedInTags = note.pinnedTagIds.toList(),
+        lastEditedBy = if (note.isDirty) DeviceName.current else note.lastEditedBy,
+        conflict = note.conflictJson,
     )
 }
 
