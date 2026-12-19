@@ -211,6 +211,37 @@ Notes:
 - Habits, journal entries and the clipboard note are ordinary notes marked by `sourceFingerprint`
   (`habit`, `journal:YYYY-MM-DD`, `clipboard`), so Drive sync carries them with no format change.
 
+## Messaging, Google apps, browser and everyday capture (items 1–13, phone and web)
+
+Requested by DD on 2026-12-19 ("build out all 50"). Status: **built in 1.18.0**. Shared logic lives in
+`app/.../domain/CaptureTools.kt` and `web/src/domain/capture.ts` (same test cases on both sides).
+On Android most of it is under note ⋮ › **Send & capture…** and drawer › **Capture & expiry**; on the web
+under note ⋮, the **+** button and the **Expiry tracker** page.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 1 | **Send list to WhatsApp** as a ☐/☑ list; **tick off from a reply** pasted back ("☑ Milk", "got eggs and bread", "rice ✅") | built | built (opens wa.me) |
+| 2 | **Import a WhatsApp chat export** (.txt or .zip) as a checklist (one item per line, no repeats) or as the whole chat; filter by sender | built: share the export to MyKeep, or pick the file in Capture & expiry | built: + › Import a WhatsApp chat |
+| 3 | **Tap-to-act text:** Call and WhatsApp for phone numbers, Maps for addresses, Pay for UPI IDs, Directions for a note's place | built | built; calls and UPI payments are **phone only** (on a computer the chip copies the number or UPI ID) |
+| 4 | **Google Photos picker** | built: opens the Google Photos app's picker (system photo picker if Photos isn't installed) | built with the Google Photos Picker API (needs the API turned on, see below) |
+| 5 | **Google Maps places:** sharing a place saves its name, address, map link and a Directions button | built: share from Google Maps to MyKeep | built: + › Place from Google Maps (paste the link), or share to the installed web app |
+| 6 | **Reminders on the web** reach the computer as browser notifications | n/a (already native) | built earlier; now asks for notification permission the first time a reminder or expiry is set. **Web limit:** only while a MyKeep tab is open |
+| 7 | **Chrome extension:** save page, selection, link, image or screenshot; notes in the side panel | **web only** (Android has no browser extensions; use Share › MyKeep) | built in `extension/`, zipped into every GitHub release |
+| 8 | **Paste and drag in images:** into a note, or anywhere on the notes screen for a new note | **web only** (Android uses Share and the image picker) | built |
+| 9 | **Slash commands:** `/` for checklist item, date, time, tomorrow, heading, list, table, quote, code, divider, note link, expiry date, template | built (note body) | built (note body) |
+| 10 | **Expiry tracker:** an "Expires: 12 Mar 2027" line (or ⋮ › Set expiry date, or `/expiry`) gets a reminder 30 days before, once per date; tracker lists expired, within 30 days and later | built | built |
+| 11 | **On this day:** notes written on today's date in earlier years, on top of Notes; hide for today | built | built |
+| 12 | **Shortcut to one note** | built: pinned home-screen shortcut (mykeep://note/…) | built: desktop shortcut file (.url / .webloc / .desktop) or drag the link |
+| 13 | **Share via QR:** the note travels inside a link to MyKeep for the web, so any phone's camera can open and save it | built | built; the receiving page is `#/qr?d=…` |
+
+Notes:
+- No database change: the expiry date is a line in the note text, so it syncs and can be edited as text.
+- QR codes hold text only (title, body, list items, ticks); long notes are shortened to fit.
+- **Google Photos on the web** needs the Google Photos Picker API enabled in the MyKeep Cloud project
+  (https://console.cloud.google.com/apis/library/photospicker.googleapis.com?project=mykeep-518207) and the
+  `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` scope added on the OAuth consent screen
+  (https://console.cloud.google.com/auth/scopes?project=mykeep-518207). Until then the web dialog says the API isn't turned on.
+
 ## Organising, capture, lists, time, housekeeping and sharing (items 14–32, phone and web)
 
 Requested by DD on 2026-12-19 ("build out all 50 features"). Status: **built**. Most live under a new

@@ -564,6 +564,8 @@ export function listenForExtensionClips() {
     const d = e.data as { type?: string; dataUrl?: string; title?: string; url?: string } | null
     if (e.origin !== location.origin || e.source !== window || d?.type !== 'mykeep-clip-image' || !d.dataUrl?.startsWith('data:image/')) return
     void (async () => {
+      // The extension posts as soon as the tab has loaded, which can be before the notes are open.
+      while (!store.getState().ready) await new Promise((r) => setTimeout(r, 100))
       const blob = await (await fetch(d.dataUrl!)).blob()
       let host = d.url ?? ''
       try { host = new URL(d.url ?? '').hostname.replace(/^www\./, '') } catch { /* keep */ }
