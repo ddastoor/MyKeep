@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.flow.first
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -148,7 +151,35 @@ fun MyKeepApp(
 
     LaunchedEffect(initialOpenNoteId) {
         if (!initialOpenNoteId.isNullOrBlank()) {
+            // The NavHost is composed inside BoxWithConstraints (a subcomposition), so on a cold
+            // start from a reminder notification this effect can run before the nav graph exists.
+            // Navigating then throws "Navigation graph has not been set". Wait for the graph.
+            navController.currentBackStackEntryFlow.first()
             navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
+        }
+    }
+
+    /**
+     * Back out of the drawing/voice capture screens. A note that was created just for the capture
+     * and is still empty (nothing drawn, recorded or typed) is deleted instead of being left behind
+     * as a blank "Sketch" / "Voice Note".
+     */
+    fun cancelCapture(noteId: String) {
+        scope.launch(Dispatchers.Main.immediate) {
+            // Only notes started from the Home capture bar are throwaway; a capture opened from an
+            // existing note's editor must never delete that note.
+            val startedFromHome = navController.previousBackStackEntry?.destination?.route == Routes.HOME
+            val details = viewModel.repository.getNoteOnce(noteId)
+            val isEmpty = startedFromHome && details != null &&
+                details.attachments.isEmpty() &&
+                details.note.body.isBlank() &&
+                details.checklistItems.isEmpty()
+            val popped = navController.popBackStack()
+            if (isEmpty) {
+                viewModel.repository.deleteNotePermanently(noteId)
+            } else if (!popped || navController.currentDestination?.route == Routes.HOME) {
+                navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
+            }
         }
     }
 
@@ -387,6 +418,7 @@ fun MyKeepApp(
                             arguments = listOf(navArgument("noteId") { type = NavType.StringType })
                         ) { entry ->
                             val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            BackHandler { cancelCapture(noteId) }
                             DrawingCanvasScreen(
                                 noteId = noteId,
                                 viewModel = viewModel,
@@ -397,7 +429,8 @@ fun MyKeepApp(
                                             navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
                                         }
                                     }
-                                }
+                                },
+                                onCancel = { cancelCapture(noteId) },
                             )
                         }
 
@@ -406,6 +439,7 @@ fun MyKeepApp(
                             arguments = listOf(navArgument("noteId") { type = NavType.StringType })
                         ) { entry ->
                             val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            BackHandler { cancelCapture(noteId) }
                             VoiceNoteScreen(
                                 noteId = noteId,
                                 viewModel = viewModel,
@@ -416,7 +450,8 @@ fun MyKeepApp(
                                             navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
                                         }
                                     }
-                                }
+                                },
+                                onCancel = { cancelCapture(noteId) },
                             )
                         }
                     }
@@ -436,7 +471,9 @@ fun MyKeepApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxHeight()
-                            .statusBarsPadding(),
+                            .statusBarsPadding()
+                            // Short landscape screens can't fit every destination; let the rail scroll.
+                            .verticalScroll(rememberScrollState()),
                     ) {
                         NavigationRailItem(
                             selected = homeState.filter.section == NavSection.NOTES,
@@ -482,15 +519,16 @@ fun MyKeepApp(
                         )
                         NavigationRailItem(
                             selected = false,
-                            onClick = { navController.navigate(Routes.DUPLICATES) },
-                            icon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicates") },
-                            label = { Text("Duplicates") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
                             onClick = { navController.navigate(Routes.VAULT) },
                             icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
                             label = { Text("Vault") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.DUPLICATES) },
+                            icon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicates") },
+                            label = { Text("Duplicates") },
+                            modifier = Modifier.testTag("rail_duplicates"),
                         )
                     }
                     Box(modifier = Modifier.weight(1f)) {
@@ -633,9 +671,16 @@ private fun MyKeepDrawerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("HIERARCHICAL TAGS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "TAGS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
                 Text(
                     text = "Manage",
+                    maxLines = 1,
+                    softWrap = false,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
@@ -664,17 +709,22 @@ private fun MyKeepDrawerSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
                                             .background(Color(node.tag.colorHex))
                                     )
-                                    Text(node.tag.name)
+                                    Text(node.tag.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(
                                     text = "${node.totalNoteCount}",
+                                    modifier = Modifier.padding(start = 8.dp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
