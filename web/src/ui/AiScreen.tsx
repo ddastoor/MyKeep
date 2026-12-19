@@ -13,7 +13,7 @@ import { isPrivate, sortedChecklist } from '../model'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 import { ConfirmDialog, Dialog, openNote } from './common'
-import { WebcamDialog, prepareImage, useWebcamForPhotos } from './media'
+import { CameraDialog, canUseCamera, prepareImage } from './media'
 
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
@@ -241,7 +241,7 @@ function AiChat() {
   const [context, setContext] = useState(() => { const x = pendingContext; pendingContext = null; return x })
   const [images, setImages] = useState<{ img: AiImage; url: string }[]>([])
   const [webcam, setWebcam] = useState(false)
-  const useWebcam = useWebcamForPhotos()
+  const useWebcam = canUseCamera()
   const fileInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
@@ -299,7 +299,7 @@ function AiChat() {
       {c.entries.length > 0 && <div style={{ textAlign: 'right' }}><button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button></div>}
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
-      {webcam && <WebcamDialog onClose={() => setWebcam(false)} onSave={async (b) => { await addImages([b]); setWebcam(false) }} />}
+      {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
   )
 }

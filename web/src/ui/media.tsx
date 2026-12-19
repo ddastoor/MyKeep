@@ -327,8 +327,8 @@ export type CameraCapture = { kind: 'photo'; blob: Blob } | { kind: 'video'; blo
  * The camera: a still photo, or a short video (720p, up to a minute) with sound, from the webcam
  * or the phone's camera. The same choices as the phone app's camera button.
  */
-export function CameraDialog({ onClose, onSave, initialMode = 'photo' }: { onClose: () => void; onSave: (capture: CameraCapture) => Promise<void> | void; initialMode?: 'photo' | 'video' }) {
-  const videoOk = useMemo(canRecordVideo, [])
+export function CameraDialog({ onClose, onSave, initialMode = 'photo', photoOnly = false }: { onClose: () => void; onSave: (capture: CameraCapture) => Promise<void> | void; initialMode?: 'photo' | 'video'; photoOnly?: boolean }) {
+  const videoOk = useMemo(() => !photoOnly && canRecordVideo(), [photoOnly])
   const [mode, setMode] = useState<'photo' | 'video'>(videoOk ? initialMode : 'photo')
   const [deviceId, setDeviceId] = useState<string>('')
   const [shot, setShot] = useState<Blob | null>(null)
