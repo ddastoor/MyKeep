@@ -163,3 +163,50 @@ Locked and sensitive notes are left out by default. The user can choose to inclu
 then asks for explicit permission ("Send 2 sensitive notes to Gemini? Their text will leave this
 device."), and each sensitive note needs its own PIN/password before it is unlocked and sent.
 Images aren't sent, only their captions and OCR text.
+
+## Knowledge, insights and privacy features (phone and web)
+
+Requested by DD on 2026-12-19 (the "MyKeep — Feature Ideas" list). Items already in MyKeep, or being
+built by the time-saver, messaging, organising and editing threads, were skipped: Markdown, checklists,
+templates, colours, pins, version history and compare/restore, saved searches, date/tag/colour/type
+filters, nested and multiple tags, smart folders, note links and backlinks, Gemini summarize, rewrite,
+translate, tag and to-do tasks, duplicate finder, widget, Quick Settings tile, share sheet, voice notes
+and transcripts, document scanning, image OCR on capture, sensitive notes and the vault, auto-lock,
+hidden notification previews, daily note, recurring reminders, Google Calendar, Drive sync and
+conflicts, sync status, backups, JSON/Markdown/HTML/PDF export, read mode and focus mode, timeline,
+on this day, recent notes, keyboard shortcuts.
+
+Status: **in progress**. Platform notes say where the two apps differ.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 1 | **Ask MyKeep:** ask a question in plain words; MyKeep ranks passages across all notes on the device (BM25), answers with the best sentences and cites each source note with the supporting passage. "Ask Gemini with these sources" sends the question plus the cited passages through the Gemini bridge for a written answer. | on-device | on-device |
+| 2 | **Related notes and suggested connections:** a panel in each note listing similar notes (shared words, tags, people and places), with one tap to insert a [[link]] | yes | yes |
+| 3 | **Knowledge graph:** notes as dots, links, backlinks and strong similarities as lines; tap a dot to open the note | Compose canvas | SVG |
+| 4 | **Entity extraction:** people, places, dates, amounts, emails, phone numbers and topics found in a note, shown under Insights and searchable | on-device rules | on-device rules |
+| 5 | **Automatic tag suggestions:** tags used on the most similar notes are suggested in the editor | yes | yes |
+| 6 | **Expand a short note** as a Gemini bridge task, next to Summarize and Rewrite | yes | yes |
+| 7 | **Better search:** "exact phrase" in quotes, `in:all` / "Search everywhere" toggle for Archive and Trash, text inside PDFs, documents and recognised images, recent search history and suggestions while typing | yes | yes |
+| 8 | **PDF and document attachments:** attach PDF, TXT, Markdown, CSV or other files; text is extracted for search and Ask MyKeep; a preview opens the file | text via PdfRenderer-free parser | text via pdf.js |
+| 9 | **Handwriting and image text recognition:** "Recognise text" on a drawing or image stores the text for search | ML Kit | Tesseract.js (downloads its model on first use) |
+| 10 | **Receipt recognition:** recognised text that looks like a receipt suggests merchant, date and total as the title and a Receipts tag | yes | yes |
+| 11 | **Encrypted backups and password-protected exports:** export all notes (or the current selection) as a file encrypted with a password (AES-GCM, PBKDF2, same scheme as the vault); import it on either app | yes | yes |
+| 12 | **Biometric app lock:** the whole app asks for fingerprint/face (or the device PIN) when opened | BiometricPrompt | passkey (WebAuthn), like the web vault |
+| 13 | **Habit tracking:** habits with a tick per day, streaks and a 12-week grid; each habit is a synced note | yes | yes |
+| 14 | **Daily journal:** one journal entry per day with a prompt, optionally created automatically; Reading journal and Project journal templates | yes | yes |
+| 15 | **Daily summary and dashboard:** today's reminders, overdue items, open daily-note tasks, habits left today, a resurfaced note and stats, with cards the user can show, hide and reorder | yes | yes |
+| 16 | **Follow-up reminders:** "Follow up in 3 days / 1 week / 2 weeks" in the reminder picker | yes | yes |
+| 17 | **Note activity statistics:** notes per month, words written, busiest days, top tags, longest streak | yes | yes |
+| 18 | **Random note and daily resurfacing:** open a random note; one older note resurfaced each day | yes | yes |
+| 19 | **Map view:** notes with a place on an OpenStreetMap map | OSM tiles | OSM tiles |
+| 20 | **Custom note covers:** pick an image attachment or a colour gradient as the card's cover | yes | yes |
+| 21 | **Custom note ordering:** drag notes into your own order (Sort: Custom) | yes | yes |
+| 22 | **Undo and redo in the editor** (the web has it; Android catches up) | yes | already built |
+| 23 | **Floating quick note:** a small always-on-top window for jotting | bubble-style overlay activity | Document Picture-in-Picture (Chrome, Edge) |
+| 24 | **Cross-device clipboard:** "Send clipboard to my devices" puts the text in a synced Clipboard note; the other app offers to copy the newest clip | yes | yes |
+
+Notes:
+- Everything runs on the device; nothing needs a paid backend. Gemini answers go through the existing
+  copy-and-paste bridge.
+- Habits, journal entries and the clipboard note are ordinary notes marked by `sourceFingerprint`
+  (`habit`, `journal:YYYY-MM-DD`, `clipboard`), so Drive sync carries them with no format change.
