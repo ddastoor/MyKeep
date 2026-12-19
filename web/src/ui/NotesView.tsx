@@ -9,6 +9,7 @@ import { askGeminiAbout } from './GeminiScreen'
 import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
 import { MergeNotesDialog } from './screens'
+import { OnThisDayCard } from './capture'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
 
@@ -129,6 +130,7 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
 
   return (
     <div className={selecting ? 'selecting' : ''}>
+      {mode === 'notes' && !query && !selecting && <OnThisDayCard />}
       {selecting && (
         <div className="selbar" data-testid="selection-bar">
           <button type="button" className="icon-btn" aria-label="Cancel selection" onClick={clear}><Icon name="close" /></button>

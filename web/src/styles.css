@@ -514,3 +514,22 @@ kbd {
 .drive-file { display: flex; gap: 12px; align-items: center; text-align: left; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 12px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .drive-file:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
 .drive-file > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- Messaging and capture (ui/capture.tsx) ---- */
+.plain-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
+.plain-list label { display: flex; gap: 8px; align-items: center; }
+.act-row { margin: 10px 0 4px; }
+.act-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-chip span { overflow: hidden; text-overflow: ellipsis; }
+.expiry-row { display: flex; gap: 12px; align-items: center; width: 100%; text-align: start; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--outline); background: var(--surface); color: inherit; }
+.expiry-row .grow { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.expiry-row .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expiry-row.expired { border-color: var(--error); }
+.expiry-row.soon { background: var(--secondary-container); color: var(--on-secondary-container); }
+.on-this-day { border: 1px solid var(--outline); background: var(--surface); border-radius: 16px; padding: 10px 14px; margin: 0 auto 16px; max-width: 600px; }
+.otd-head { display: flex; align-items: center; gap: 8px; }
+.otd-item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: none; background: none; color: inherit; padding: 6px 0; text-align: start; min-width: 0; }
+.otd-item .title { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-menu { min-width: 240px; }
+.slash-menu button { display: flex !important; align-items: center; }
+.note-link-drag { font-weight: 600; word-break: break-word; }

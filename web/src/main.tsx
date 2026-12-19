@@ -4,14 +4,17 @@ import * as store from './store'
 import { startAutoSync } from './sync/drive'
 import { loadSharedLists } from './sync/sharedLists'
 import { startReminders } from './reminders'
+import { listenForExtensionClips, startExpiryWatcher } from './ui/capture'
 import './styles.css'
 
 createRoot(document.getElementById('root')!).render(<App />)
+listenForExtensionClips()
 
 store.init().then(async () => {
   await loadSharedLists()
   startAutoSync()
   void startReminders()
+  startExpiryWatcher()
 }).catch((e) => {
   console.error(e)
   document.getElementById('root')!.innerHTML =

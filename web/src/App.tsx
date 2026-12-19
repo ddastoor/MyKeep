@@ -16,6 +16,8 @@ import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
+import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
+import { parseMapsShare } from './domain/capture'
 
 const NAV = [
   { id: 'notes', label: 'Notes', icon: 'bulb' },
@@ -30,6 +32,7 @@ const NAV = [
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
   { id: 'shared', label: 'Shared lists', icon: 'group' },
+  { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
   { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ] as const
@@ -53,7 +56,7 @@ export function App() {
   const wide = useMediaQuery('(min-width: 840px)')
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos'>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
@@ -80,7 +83,10 @@ export function App() {
     if (action === 'new') void newNote('TEXT')
     else if (action === 'list') void newNote('CHECKLIST')
     else if (action === 'daily') void openDaily()
-    else if (url && /^https?:/i.test(url)) {
+    else if (parseMapsShare(`${text}\n${url}`, p.get('title'))) {
+      // A place shared from Google Maps: name, address and a Directions button.
+      void createPlaceNote(parseMapsShare(`${text}\n${url}`, p.get('title'))!).then((n) => { openNote(n.id); store.toast('Place saved') })
+    } else if (url && /^https?:/i.test(url)) {
       // A clipped or shared web page: selected text as the note, the page as its source.
       let host = url
       try { host = new URL(url).hostname.replace(/^www\./, '') } catch { /* keep the url */ }
@@ -115,6 +121,23 @@ export function App() {
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   })
+
+  // Paste a screenshot or drop image files anywhere on the notes screen: a new note with them.
+  useEffect(() => {
+    const busy = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null
+      return !!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) || !!document.querySelector('[data-testid="note-editor"], .dialog-wrap')
+    }
+    const images = (files: FileList | undefined | null) => [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
+    const fromFiles = async (files: File[]) => { const n = await newNoteFromImages(files); if (n) { openNote(n.id); store.toast(files.length === 1 ? 'New note with your image' : `New note with ${files.length} images`) } }
+    const onPaste = (e: ClipboardEvent) => { if (busy(e.target)) return; const f = images(e.clipboardData?.files); if (f.length) { e.preventDefault(); void fromFiles(f) } }
+    const onOver = (e: DragEvent) => { if (!busy(e.target) && e.dataTransfer?.types.includes('Files')) e.preventDefault() }
+    const onDrop = (e: DragEvent) => { if (busy(e.target)) return; const f = images(e.dataTransfer?.files); if (f.length) { e.preventDefault(); void fromFiles(f) } }
+    window.addEventListener('paste', onPaste)
+    window.addEventListener('dragover', onOver)
+    window.addEventListener('drop', onDrop)
+    return () => { window.removeEventListener('paste', onPaste); window.removeEventListener('dragover', onOver); window.removeEventListener('drop', onDrop) }
+  }, [])
 
   // Lock the vault after the tab has been hidden for a while.
   useEffect(() => {
@@ -210,10 +233,12 @@ export function App() {
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
           {view === 'gemini' && <GeminiScreen />}
           {view === 'shared' && <SharedListsScreen />}
+          {view === 'expiry' && <ExpiryScreen />}
+          {view === 'qr' && <QrReceiveScreen />}
           {view === 'import' && <ImportScreen />}
           {view === 'sync' && <SyncScreen />}
           {view === 'settings' && <SettingsScreen />}
-          {!NAV.some((n) => n.id === view) && view !== 'tag' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
+          {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (
           <div className="capture" role="group" aria-label="Take a note">
@@ -245,6 +270,9 @@ export function App() {
               { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
               { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
+              { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
+              { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
+              { label: 'Import a WhatsApp chat', icon: 'upload', testId: 'fab-whatsapp', onClick: () => setCapture('whatsapp') },
             ])}><Icon name="add" size={28} /></button>
           </div>
         )}
@@ -277,6 +305,9 @@ export function App() {
         await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
         store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
       }} />}
+      {capture === 'whatsapp' && <WhatsAppImportDialog onClose={() => setCapture(null)} />}
+      {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
+      {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
       <Toasts />
       {menu.node}
     </div>

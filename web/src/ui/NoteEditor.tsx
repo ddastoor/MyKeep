@@ -20,6 +20,7 @@ import { downloadHtml, sendToGoogleDocs } from '../sync/googleDocs'
 import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
+import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
 type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
@@ -99,6 +100,13 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const [cursor, setCursor] = useState(0)
+  const [capPanel, setCapPanel] = useState<CapturePanel>(null)
+  const [googlePhotos, setGooglePhotos] = useState(false)
+  const slash = useSlashCommands({
+    value: draft.body, cursor, enabled: mode === 'edit',
+    textarea: () => bodyRef.current,
+    onChange: (text, pos) => { edit({ body: text }, false); setCursor(pos) },
+  })
   useAutoGrow(titleRef, draft.title + mode)
   useAutoGrow(bodyRef, draft.body + mode + focus)
 
@@ -355,6 +363,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     ]),
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
+    ...captureMenuItems(draft, setCapPanel, () => save()),
     ...(draft.noteType === 'CHECKLIST' && !draft.isTrashed && !isPrivate(draft) ? [{
       label: sharedLink ? 'Live shared list…' : 'Share list live…', icon: 'group', testId: 'menu-share-live', onClick: async () => { await save(); setPanel('sharelive') },
     }] : []),
@@ -482,6 +491,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   onChange={(e) => { edit({ body: e.target.value }); setCursor(e.target.selectionStart) }}
                   onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
                   onKeyDown={(e) => {
+                    if (slash.onKeyDown(e)) return
                     if (suggestions.length && linkQuery && (e.key === 'Tab' || e.key === 'Enter')) {
                       e.preventDefault()
                       const title = suggestions[0].title.trim()
@@ -492,7 +502,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                       requestAnimationFrame(() => { bodyRef.current?.setSelectionRange(pos, pos); setCursor(pos) })
                     }
                   }} />
-                {suggestions.length > 0 && linkQuery && (
+                {slash.node}
+                {!slash.open && suggestions.length > 0 && linkQuery && (
                   <div className="suggest" role="listbox" aria-label="Link to a note">
                     {suggestions.map((n, i) => (
                       <button key={n.id} type="button" className={i === 0 ? 'on' : ''} onMouseDown={(e) => {
@@ -544,6 +555,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             </div>
           )}
 
+          {mode === 'read' && !draft.isTrashed && <TapToActRow note={draft} />}
           {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {links.map((a) => (
             <div key={a.id} className="att-row">
@@ -594,6 +606,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="icon-btn" aria-label="Note color" title="Color" data-testid="tool-color" onClick={() => setPanel('color')}><Icon name="palette" /></button>
             <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
+            <button type="button" className="icon-btn" aria-label="Add from Google Photos" title="Google Photos" data-testid="tool-google-photos" onClick={() => setGooglePhotos(true)}><Icon name="picture" /></button>
             <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
             <button type="button" className="icon-btn" aria-label="Scan a document" title="Scan" data-testid="tool-scan" onClick={() => setPanel('scan')}><Icon name="scan" /></button>
             <button type="button" className="icon-btn" aria-label="Add sketch drawing" title="Sketch" data-testid="tool-drawing" onClick={() => setPanel('drawing')}><Icon name="brush" /></button>
@@ -612,7 +625,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {panel === 'tags' && <Dialog title="Hierarchical tags" onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) setDraft((d) => ({ ...d, tagIds: n.tagIds, updatedAt: n.updatedAt })) }}>
         <TagPickerForDraft id={id} save={save} />
       </Dialog>}
-      {panel === 'reminder' && <ReminderDialog note={draft} onClose={() => setPanel(null)} onSave={(ms) => { void commit({ reminderTimeMillis: ms }); setPanel(null) }} />}
+      {panel === 'reminder' && <ReminderDialog note={draft} onClose={() => setPanel(null)} onSave={(ms) => { void commit({ reminderTimeMillis: ms }); if (ms != null) askForNotifications(); setPanel(null) }} />}
       {panel === 'location' && <LocationDialog note={draft} onClose={() => setPanel(null)} onSave={(p) => {
         void commit(p ?? { locationName: null, locationAddress: null, locationLat: null, locationLng: null, isGeofenceActive: false })
         setPanel(null)
@@ -665,6 +678,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         </>}><p>This note and its attachments will be deleted on every device.</p></Dialog>
       )}
       {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
+      {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
+      {googlePhotos && <GooglePhotosDialog onClose={() => setGooglePhotos(false)} onFiles={(files) => addFiles(files)} />}
       {menu.node}
     </div>
   )
