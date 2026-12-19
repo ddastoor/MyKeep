@@ -112,6 +112,9 @@ interface MyKeepDao {
     @Query("DELETE FROM attachments WHERE id = :attachmentId")
     suspend fun deleteAttachment(attachmentId: String)
 
+    @Query("UPDATE attachments SET transcript = :transcript WHERE id = :attachmentId")
+    suspend fun setAttachmentTranscript(attachmentId: String, transcript: String)
+
     // Version history
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVersion(version: NoteVersionEntity)
@@ -151,7 +154,36 @@ interface MyKeepDao {
 
     @Query("DELETE FROM cross_app_sync_logs")
     suspend fun clearSyncLogs()
+
+    // Lock screen notes
+    @Transaction
+    @Query("SELECT * FROM notes WHERE pinnedToLockScreen = 1 AND isTrashed = 0")
+    suspend fun getLockScreenNotes(): List<NoteWithDetails>
+
+    @Query("UPDATE notes SET pinnedToLockScreen = :pinned WHERE id = :noteId")
+    suspend fun setPinnedToLockScreen(noteId: String, pinned: Boolean)
+
+    // Live shared checklists
+    @Query("SELECT * FROM shared_checklists")
+    fun observeSharedChecklists(): Flow<List<SharedChecklistEntity>>
+
+    @Query("SELECT * FROM shared_checklists")
+    suspend fun getSharedChecklists(): List<SharedChecklistEntity>
+
+    @Query("SELECT * FROM shared_checklists WHERE noteId = :noteId")
+    suspend fun getSharedChecklist(noteId: String): SharedChecklistEntity?
+
+    @Query("SELECT * FROM shared_checklists WHERE driveFileId = :fileId LIMIT 1")
+    suspend fun findSharedChecklistByFileId(fileId: String): SharedChecklistEntity?
+
+    @Upsert
+    suspend fun upsertSharedChecklist(entity: SharedChecklistEntity)
+
+    @Query("DELETE FROM shared_checklists WHERE noteId = :noteId")
+    suspend fun deleteSharedChecklist(noteId: String)
 }
+
+/** v1 -> v2: lock screen pins, voice transcripts and live shared checklists. Keeps all notes. */
 
 @Database(
     entities = [
@@ -163,8 +195,9 @@ interface MyKeepDao {
         NoteVersionEntity::class,
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
+        SharedChecklistEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -201,11 +234,6 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-/**
- * Every schema migration, in order. Room keeps user data across app updates only if each version
- * step has a migration here: bump the @Database version, add a Migration and list it, and add a
- * test in MyKeepMigrationTest against the exported schema in app/schemas.
- */
 /** v2 → v3: notes.lastOpenedAt for auto-archive. Existing notes count as opened when last edited. */
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -214,4 +242,28 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+/**
+ * v3 → v4: lock-screen notes, voice transcripts and live shared checklists.
+ * Voice notes recorded before v4 kept a short transcript excerpt in the caption.
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN pinnedToLockScreen INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE attachments ADD COLUMN transcript TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shared_checklists` (" +
+                "`noteId` TEXT NOT NULL, `driveFileId` TEXT NOT NULL, `isOwner` INTEGER NOT NULL, " +
+                "`baseSnapshotJson` TEXT NOT NULL, `baseTitle` TEXT NOT NULL, `lastSyncedAt` INTEGER NOT NULL, " +
+                "`sharedWith` TEXT NOT NULL, PRIMARY KEY(`noteId`), " +
+                "FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+        )
+        db.execSQL("UPDATE attachments SET transcript = caption WHERE type = 'VOICE'")
+    }
+}
+
+/**
+ * Every schema migration, in order. Room keeps user data across app updates only if each version
+ * step has a migration here: bump the @Database version, add a Migration and list it, and add a
+ * test in MyKeepMigrationTest against the exported schema in app/schemas.
+ */
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)

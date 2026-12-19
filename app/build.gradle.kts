@@ -168,6 +168,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
   implementation(libs.play.services.auth)
+  implementation(libs.mlkit.document.scanner)
   implementation(libs.androidx.biometric)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

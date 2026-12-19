@@ -18,6 +18,16 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.data.local.SharedChecklistEntity
+import com.example.data.sharing.SharedChecklistSync
+import com.example.data.sharing.SharedListAuth
+import com.example.integrations.LockScreenNotes
+import com.example.integrations.VoiceTranscriber
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.DriveSyncStatus
@@ -110,6 +120,14 @@ data class UiEvent(
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
 )
+
+/** Text spoken in a note's voice recordings, for search. */
+fun voiceTranscriptText(details: NoteWithDetails): String =
+    details.attachments
+        .filter { it.type == AttachmentType.VOICE && it.transcript.isNotBlank() }
+        .joinToString(" ") { it.transcript }
+
+private const val SHARED_LIST_POLL_MS = 30_000L
 
 class MyKeepViewModel(
     val repository: NotesRepository,
@@ -321,8 +339,10 @@ class MyKeepViewModel(
                 val tagText = details.tags.joinToString(" ") { breadcrumbs[it.id] ?: it.name }
                 val checklistText = if (details.note.isLocked && !vaultUnlocked) "" else details.checklistItems.joinToString(" ") { it.text }
                 val bodyText = if (details.note.isLocked && !vaultUnlocked) "" else details.note.body
+                val voiceText = if (details.note.isLocked && !vaultUnlocked) "" else voiceTranscriptText(details)
                 details.note.title.lowercase().contains(query) ||
                     bodyText.lowercase().contains(query) ||
+                    voiceText.lowercase().contains(query) ||
                     checklistText.lowercase().contains(query) ||
                     tagText.lowercase().contains(query) ||
                     (details.note.locationName?.lowercase()?.contains(query) == true) ||
@@ -532,7 +552,12 @@ class MyKeepViewModel(
         return noteId
     }
 
-    suspend fun copyUriToAttachment(noteId: String, uri: Uri, type: String): AttachmentEntity? =
+    suspend fun copyUriToAttachment(
+        noteId: String,
+        uri: Uri,
+        type: String,
+        caption: String? = null,
+    ): AttachmentEntity? =
         withContext(Dispatchers.IO) {
             runCatching {
                 val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }
@@ -544,7 +569,7 @@ class MyKeepViewModel(
                     noteId = noteId,
                     type = type,
                     localPath = file.absolutePath,
-                    caption = uri.lastPathSegment ?: "Attachment",
+                    caption = caption ?: uri.lastPathSegment ?: "Attachment",
                     mimeType = appContext.contentResolver.getType(uri) ?: "image/jpeg",
                 )
                 repository.addAttachment(att)
@@ -949,6 +974,250 @@ class MyKeepViewModel(
             repository.deleteTemplate(templateId)
             emitMessage("Template removed")
         }
+    }
+
+
+    // ---- Pin to lock screen ----
+
+    /** Last text posted per pinned note, so a notification is only re-posted when it changes. */
+    private val lockScreenRendered = mutableMapOf<String, String>()
+
+    private suspend fun refreshLockScreenNotes(notes: List<NoteWithDetails>) {
+        val pinned = notes.filter { it.note.pinnedToLockScreen && !it.note.isTrashed }
+        val pinnedIds = pinned.map { it.note.id }.toSet()
+        (lockScreenRendered.keys - pinnedIds).forEach { id ->
+            LockScreenNotes.cancel(appContext, id)
+            lockScreenRendered.remove(id)
+        }
+        pinned.forEach { details ->
+            val signature = details.note.title + "\u0000" + details.note.isLocked + "\u0000" +
+                LockScreenNotes.renderLines(details).joinToString("\n")
+            if (lockScreenRendered[details.note.id] != signature) {
+                LockScreenNotes.show(appContext, details)
+                lockScreenRendered[details.note.id] = signature
+            }
+        }
+    }
+
+    fun setPinnedToLockScreen(details: NoteWithDetails, pinned: Boolean) {
+        viewModelScope.launch {
+            if (pinned && details.note.isLocked) {
+                emitMessage("Vault notes can't be shown on the lock screen.")
+                return@launch
+            }
+            repository.setPinnedToLockScreen(details.note.id, pinned)
+            if (!pinned) {
+                LockScreenNotes.cancel(appContext, details.note.id)
+                lockScreenRendered.remove(details.note.id)
+                emitMessage("Removed from the lock screen")
+            } else if (!LockScreenNotes.canPostNotifications(appContext)) {
+                emitMessage("Allow notifications for MyKeep to see this note on the lock screen.")
+            } else {
+                emitMessage("Pinned to the lock screen")
+            }
+        }
+    }
+
+    // ---- Document scanning ----
+
+    /** Attaches scanned pages to a note in page order. Returns how many were saved. */
+    suspend fun addScannedPages(noteId: String, pages: List<Uri>): Int {
+        var saved = 0
+        pages.forEachIndexed { index, uri ->
+            val att = copyUriToAttachment(
+                noteId = noteId,
+                uri = uri,
+                type = AttachmentType.IMAGE,
+                caption = "Scanned page ${index + 1}",
+            )
+            if (att != null) saved++
+        }
+        return saved
+    }
+
+    suspend fun createNoteFromScan(pages: List<Uri>): String {
+        val stamp = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        val noteId = createNewNote(title = "Scan · $stamp")
+        val saved = addScannedPages(noteId, pages)
+        emitMessage(if (saved == 1) "Scanned 1 page" else "Scanned $saved pages")
+        return noteId
+    }
+
+    // ---- Voice note transcripts ----
+
+    private val _transcribingAttachmentIds = MutableStateFlow<Set<String>>(emptySet())
+    val transcribingAttachmentIds: StateFlow<Set<String>> = _transcribingAttachmentIds.asStateFlow()
+
+    fun canTranscribeRecordings(): Boolean = VoiceTranscriber.isSupported(appContext)
+
+    /** Transcribes a voice recording so search can find what was said in it. */
+    fun transcribeVoiceAttachment(attachment: AttachmentEntity, quiet: Boolean = false) {
+        if (attachment.id in _transcribingAttachmentIds.value) return
+        _transcribingAttachmentIds.value = _transcribingAttachmentIds.value + attachment.id
+        viewModelScope.launch {
+            try {
+                when (val outcome = VoiceTranscriber.transcribe(appContext, File(attachment.localPath), attachment.durationMs)) {
+                    is VoiceTranscriber.Outcome.Text -> {
+                        repository.setAttachmentTranscript(attachment.id, outcome.transcript)
+                        if (!quiet) emitMessage("Transcribed. Search now finds words in this recording.")
+                    }
+                    is VoiceTranscriber.Outcome.Unavailable -> if (!quiet) emitMessage(outcome.reason)
+                }
+            } finally {
+                _transcribingAttachmentIds.value = _transcribingAttachmentIds.value - attachment.id
+            }
+        }
+    }
+
+    // ---- Live shared checklists (Google Drive) ----
+
+    val sharedListSync: SharedChecklistSync = repository.createSharedChecklistSync()
+
+    val sharedLists: StateFlow<Map<String, SharedChecklistEntity>> = sharedListSync.sharedListsFlow
+        .map { list -> list.associateBy { it.noteId } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val _sharedListErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val sharedListErrors: StateFlow<Map<String, String>> = _sharedListErrors.asStateFlow()
+
+    /** The shared note open in EDIT mode; remote changes wait until editing ends. */
+    @Volatile
+    private var editingSharedNoteId: String? = null
+
+    private var pendingSharedListAction: (suspend (String) -> Unit)? = null
+
+    fun setEditingNote(noteId: String?) {
+        editingSharedNoteId = noteId
+    }
+
+    private fun runWithDriveToken(
+        needsJoinScope: Boolean,
+        onNeedsConsent: (IntentSenderRequest) -> Unit,
+        action: suspend (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            when (val auth = SharedListAuth.request(appContext, needsJoinScope)) {
+                is SharedListAuth.Token -> action(auth.accessToken)
+                is SharedListAuth.NeedsConsent -> {
+                    pendingSharedListAction = action
+                    onNeedsConsent(IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build())
+                }
+                is SharedListAuth.Failed -> emitMessage(auth.message)
+            }
+        }
+    }
+
+    /** Call with the result of the Google consent screen opened by a shared-list action. */
+    fun onSharedListConsentResult(activity: Activity, data: Intent?) {
+        val action = pendingSharedListAction ?: return
+        pendingSharedListAction = null
+        val token = SharedListAuth.tokenFromConsentResult(activity, data)
+        if (token.isNullOrBlank()) {
+            emitMessage("Google Drive access wasn't granted.")
+            return
+        }
+        viewModelScope.launch { action(token) }
+    }
+
+    fun shareChecklistLive(
+        noteId: String,
+        emails: List<String>,
+        onNeedsConsent: (IntentSenderRequest) -> Unit,
+    ) {
+        runWithDriveToken(needsJoinScope = false, onNeedsConsent = onNeedsConsent) { token ->
+            sharedListSync.startSharing(noteId, emails, token)
+                .onSuccess {
+                    val who = emails.filter { it.contains("@") }
+                    emitMessage(if (who.isEmpty()) "Live list is on. Invite people to edit it." else "Shared live with ${who.joinToString()}")
+                }
+                .onFailure { emitMessage(it.message ?: "Couldn't share the list.") }
+        }
+    }
+
+    fun joinSharedChecklist(
+        linkOrId: String,
+        onNeedsConsent: (IntentSenderRequest) -> Unit,
+        onJoined: (String) -> Unit,
+    ) {
+        runWithDriveToken(needsJoinScope = true, onNeedsConsent = onNeedsConsent) { token ->
+            sharedListSync.join(linkOrId, token)
+                .onSuccess { noteId ->
+                    emitMessage("Joined the shared list")
+                    withContext(Dispatchers.Main.immediate) { onJoined(noteId) }
+                }
+                .onFailure { emitMessage(it.message ?: "Couldn't open that shared list.") }
+        }
+    }
+
+    fun stopSharingChecklist(noteId: String) {
+        viewModelScope.launch {
+            sharedListSync.stopSharing(noteId)
+            emitMessage("This phone stopped syncing the list. The note stays here.")
+        }
+    }
+
+    /** Syncs shared lists without showing any Google screens; lists needing consent are skipped. */
+    fun syncSharedListsNow(onlyNoteId: String? = null, reportResult: Boolean = false) {
+        viewModelScope.launch { syncSharedLists(onlyNoteId, reportResult) }
+    }
+
+    private suspend fun syncSharedLists(onlyNoteId: String? = null, reportResult: Boolean = false) {
+        val lists = sharedListSync.allShared().filter { onlyNoteId == null || it.noteId == onlyNoteId }
+        for (entity in lists) {
+            if (entity.noteId == editingSharedNoteId) continue
+            val auth = SharedListAuth.request(appContext, needsJoinScope = !entity.isOwner)
+            if (auth !is SharedListAuth.Token) {
+                val msg = (auth as? SharedListAuth.Failed)?.message ?: "Open the list and tap Sync to reconnect Google Drive."
+                _sharedListErrors.value = _sharedListErrors.value + (entity.noteId to msg)
+                if (reportResult) emitMessage(msg)
+                continue
+            }
+            sharedListSync.sync(entity, auth.accessToken)
+                .onSuccess {
+                    _sharedListErrors.value = _sharedListErrors.value - entity.noteId
+                    if (reportResult) emitMessage("List is up to date")
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Sync failed"
+                    _sharedListErrors.value = _sharedListErrors.value + (entity.noteId to msg)
+                    if (reportResult) emitMessage(msg)
+                }
+        }
+    }
+
+    /** Pull from Drive while the app is open, and push soon after this phone edits a shared list. */
+    @OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun startSharedListSyncLoops() {
+        viewModelScope.launch {
+            sharedListSync.sharedListsFlow
+                .map { it.isNotEmpty() }
+                .distinctUntilChanged()
+                .collectLatest { hasLists ->
+                    while (hasLists) {
+                        syncSharedLists()
+                        delay(SHARED_LIST_POLL_MS)
+                    }
+                }
+        }
+        viewModelScope.launch {
+            repository.allNotesFlow
+                .debounce(1_500)
+                .collect {
+                    val changed = sharedListSync.allShared().filter {
+                        it.noteId != editingSharedNoteId && sharedListSync.hasLocalChanges(it)
+                    }
+                    changed.forEach { syncSharedLists(onlyNoteId = it.noteId) }
+                }
+        }
+    }
+
+    // Declared after the properties it uses, which Kotlin initializes in order.
+    init {
+        viewModelScope.launch {
+            repository.allNotesFlow.collect { refreshLockScreenNotes(it) }
+        }
+        startSharedListSyncLoops()
     }
 
     class Factory(

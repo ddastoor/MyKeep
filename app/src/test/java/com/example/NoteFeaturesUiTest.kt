@@ -164,7 +164,7 @@ class NoteFeaturesUiTest {
         waitForTag("mode_toggle_edit")
         composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         waitForTag("dock_focus_button")
-        composeRule.onNodeWithTag("dock_focus_button").performClick()
+        composeRule.onNodeWithTag("dock_focus_button").performScrollTo().performClick()
         waitForTag("focus_mode")
 
         composeRule.onNodeWithTag("focus_body_input").performTextInput("one two three")

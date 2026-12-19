@@ -54,6 +54,8 @@ data class NoteEntity(
     val isDirty: Boolean = true,
     /** When the note was last opened. Used by auto-archive; added in database version 2. */
     @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
+    /** Shown as a persistent notification that is readable on the lock screen. */
+    @ColumnInfo(defaultValue = "0") val pinnedToLockScreen: Boolean = false,
 )
 
 @Entity(
@@ -134,6 +136,34 @@ data class AttachmentEntity(
     val mimeType: String = "",
     val durationMs: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Full speech-to-text transcript of a voice recording, used by search. */
+    @ColumnInfo(defaultValue = "") val transcript: String = "",
+)
+
+/**
+ * A checklist note that is shared live through a JSON file in Google Drive.
+ * [baseSnapshotJson] is the list as it was at the last successful sync; it is the common
+ * ancestor used for the three-way merge of local and remote edits.
+ */
+@Entity(
+    tableName = "shared_checklists",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+)
+data class SharedChecklistEntity(
+    @PrimaryKey val noteId: String,
+    val driveFileId: String,
+    val isOwner: Boolean,
+    val baseSnapshotJson: String = "[]",
+    val baseTitle: String = "",
+    val lastSyncedAt: Long = 0L,
+    val sharedWith: String = "",
 )
 
 @Entity(

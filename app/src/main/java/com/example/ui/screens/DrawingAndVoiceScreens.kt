@@ -577,16 +577,20 @@ fun VoiceNoteScreen(
                         }
                         val file = recordedFile
                         if (file != null && file.exists()) {
-                            viewModel.repository.addAttachment(
-                                AttachmentEntity(
-                                    noteId = noteId,
-                                    type = AttachmentType.VOICE,
-                                    localPath = file.absolutePath,
-                                    caption = transcript.take(40).ifBlank { "Voice Recording" },
-                                    mimeType = "audio/mp4",
-                                    durationMs = elapsedMs,
-                                )
+                            val attachment = AttachmentEntity(
+                                noteId = noteId,
+                                type = AttachmentType.VOICE,
+                                localPath = file.absolutePath,
+                                caption = transcript.take(40).ifBlank { "Voice Recording" },
+                                mimeType = "audio/mp4",
+                                durationMs = elapsedMs,
+                                transcript = transcript.trim(),
                             )
+                            viewModel.repository.addAttachment(attachment)
+                            // Nothing was dictated: transcribe the recording itself so search can find it.
+                            if (transcript.isBlank() && viewModel.canTranscribeRecordings()) {
+                                viewModel.transcribeVoiceAttachment(attachment, quiet = true)
+                            }
                         }
                         viewModel.emitMessage("Voice note saved")
                         onDone()

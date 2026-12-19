@@ -135,4 +135,66 @@ class MyKeepMigrationTest {
             db.close()
         }
     }
+
+    @Test
+    fun `a populated version 1 database upgrades to the latest version with notes, voice transcripts and tags intact`() {
+        createDatabaseAtVersion(1) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   locationRadiusMeters, isGeofenceActive, autoSyncCalendar, createdAt, updatedAt, isDirty)
+                   VALUES ('n1', 'Car memo', 'Errands', 'TEXT', 'DEFAULT', 0, 0, 0, 0, 150.0, 0, 0, 100, 300, 0)"""
+            )
+            execSQL(
+                """INSERT INTO attachments (id, noteId, type, localPath, caption, mimeType, durationMs, createdAt)
+                   VALUES ('a1', 'n1', 'VOICE', '/x/memo.m4a', 'pick up the dry cleaning', 'audio/mp4', 4000, 1)"""
+            )
+            execSQL(
+                """INSERT INTO attachments (id, noteId, type, localPath, caption, mimeType, durationMs, createdAt)
+                   VALUES ('a2', 'n1', 'IMAGE', '/x/photo.jpg', 'receipt', 'image/jpeg', 0, 2)"""
+            )
+            execSQL("INSERT INTO tags (id, name, parentId, colorHex, createdAt) VALUES ('t1', 'Errands', NULL, 0, 1)")
+            execSQL("INSERT INTO note_tag_cross_ref (noteId, tagId) VALUES ('n1', 't1')")
+        }
+
+        val db = openCurrent()
+        try {
+            assertEquals(4, db.openHelper.readableDatabase.version)
+            val details = runBlocking { db.dao().getNoteByIdOnce("n1") }!!
+            assertEquals("Car memo", details.note.title)
+            assertEquals("Errands", details.note.body)
+            assertEquals(300L, details.note.lastOpenedAt)
+            assertEquals(false, details.note.pinnedToLockScreen)
+            assertEquals(listOf("Errands"), details.tags.map { it.name })
+            val byId = details.attachments.associateBy { it.id }
+            assertEquals("pick up the dry cleaning", byId.getValue("a1").transcript)
+            assertEquals("", byId.getValue("a2").transcript)
+            assertEquals("receipt", byId.getValue("a2").caption)
+            // The new shared_checklists table exists and is usable.
+            assertTrue(runBlocking { db.dao().getSharedChecklists() }.isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a version 3 database gains lock-screen pins and voice transcripts`() {
+        createDatabaseAtVersion(3) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   locationRadiusMeters, isGeofenceActive, autoSyncCalendar, createdAt, updatedAt, isDirty, lastOpenedAt)
+                   VALUES ('n3', 'Shopping', '', 'CHECKLIST', 'DEFAULT', 0, 0, 0, 0, 150.0, 0, 0, 100, 200, 0, 777)"""
+            )
+            execSQL("INSERT INTO checklist_items (id, noteId, text, isChecked, sortOrder, indentLevel) VALUES ('i3', 'n3', 'Bread', 0, 0, 0)")
+        }
+
+        val db = openCurrent()
+        try {
+            val details = runBlocking { db.dao().getNoteByIdOnce("n3") }!!
+            assertEquals(777L, details.note.lastOpenedAt)
+            assertEquals(false, details.note.pinnedToLockScreen)
+            assertEquals(listOf("Bread"), details.sortedChecklist.map { it.text })
+        } finally {
+            db.close()
+        }
+    }
 }
