@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import com.example.ui.components.OnThisDayCard
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -661,6 +662,9 @@ fun HomeScreen(
                     else -> (maxWidth / (230.dp * fontScale)).toInt().coerceIn(2, 5)
                 }
 
+                // "On this day": notes from this date in earlier years, on the plain notes view only.
+                val showOnThisDay = uiState.filter.section == NavSection.NOTES && !uiState.filter.hasFilters && uiState.selectedNoteIds.isEmpty()
+                val onThisDayNotes = uiState.pinnedNotes + uiState.otherNotes
                 if (columns == 1) {
                     LazyColumn(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -669,6 +673,9 @@ fun HomeScreen(
                             .fillMaxSize()
                             .testTag("notes_list_container"),
                     ) {
+                        if (showOnThisDay) item(key = "on_this_day") {
+                            OnThisDayCard(notes = onThisDayNotes, onOpen = onNoteClick)
+                        }
                         if (uiState.pinnedNotes.isNotEmpty()) {
                             item(key = "header_pinned") {
                                 SectionLabel("PINNED")
@@ -720,6 +727,9 @@ fun HomeScreen(
                             .fillMaxSize()
                             .testTag("notes_grid_container"),
                     ) {
+                        if (showOnThisDay) item(span = StaggeredGridItemSpan.FullLine, key = "grid_on_this_day") {
+                            OnThisDayCard(notes = onThisDayNotes, onOpen = onNoteClick)
+                        }
                         if (uiState.pinnedNotes.isNotEmpty()) {
                             item(span = StaggeredGridItemSpan.FullLine, key = "grid_pinned") {
                                 SectionLabel("PINNED")

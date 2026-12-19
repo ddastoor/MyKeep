@@ -111,6 +111,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.automirrored.filled.Send
+import com.example.ui.components.CaptureToolsDialog
+import com.example.ui.components.TapToActRow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -324,6 +327,8 @@ private fun NoteDetailContent(
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showWhenDoneDialog by remember { mutableStateOf(false) }
+    var showCaptureTools by remember { mutableStateOf(false) }
+    val slashTemplates by viewModel.templatesFlow.collectAsStateWithLifecycle()
     var showShareLiveDialog by remember { mutableStateOf(false) }
     var showGoogleAppsDialog by remember { mutableStateOf(false) }
     var showPowerTools by remember { mutableStateOf(false) }
@@ -853,6 +858,16 @@ private fun NoteDetailContent(
                                     onLaunchExternalIntent(CrossAppSyncModule.buildGmailIntent(currentDetails))
                                 },
                                 modifier = Modifier.testTag("menu_send_gmail"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Send & capture…") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false)
+                                    showCaptureTools = true
+                                },
+                                modifier = Modifier.testTag("menu_capture_tools"),
                             )
                             DropdownMenuItem(
                                 text = { Text("Export to Google Docs / HTML") },
@@ -1527,8 +1542,17 @@ private fun NoteDetailContent(
                         colors = borderlessFieldColors(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier.fillMaxWidth(),
+                        slashTemplates = slashTemplates.map { t ->
+                            t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
+                                .filter { it.isNotBlank() }.joinToString("\n")
+                        },
                     )
                 }
+            }
+
+            // Call, WhatsApp, Maps, Directions and Pay buttons for what the note mentions.
+            if (mode == NoteInteractionMode.READ && !currentDetails.note.isTrashed) {
+                TapToActRow(details = currentDetails, modifier = Modifier.padding(vertical = 4.dp))
             }
 
             // Location & Google Maps / Street View Card
@@ -1836,6 +1860,10 @@ private fun NoteDetailContent(
             },
             onDismiss = { showRepeatDialog = false },
         )
+    }
+
+    if (showCaptureTools) {
+        CaptureToolsDialog(details = currentDetails, viewModel = viewModel, onDismiss = { showCaptureTools = false })
     }
 
     if (showWhenDoneDialog) {

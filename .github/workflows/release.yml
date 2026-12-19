@@ -111,6 +111,14 @@ jobs:
           cp "$src" "dist/$APK_NAME"
           cp "$wear_src" "dist/$WEAR_APK_NAME"
 
+      - name: Package the browser extension (computers only)
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
+        run: |
+          # Keep the extension's version in step with the app.
+          jq --arg v "$VERSION_NAME" '.version = $v' extension/manifest.json > extension/manifest.tmp && mv extension/manifest.tmp extension/manifest.json
+          (cd extension && zip -qr "../dist/mykeep-chrome-extension-$VERSION_NAME.zip" .)
+
       - name: Verify APK version matches the tag
         env:
           APK_NAME: ${{ steps.version.outputs.APK_NAME }}
@@ -153,7 +161,7 @@ jobs:
           notes=$(printf '%s\n' \
             "## MyKeep $VERSION_NAME" \
             "" \
-            "**Download:** [$APK_NAME]($base/$APK_NAME) (phone)  ·  [$WEAR_APK_NAME]($base/$WEAR_APK_NAME) (Wear OS watch)" \
+            "**Download:** [$APK_NAME]($base/$APK_NAME) (phone)  ·  [$WEAR_APK_NAME]($base/$WEAR_APK_NAME) (Wear OS watch)  ·  [mykeep-chrome-extension-$VERSION_NAME.zip]($base/mykeep-chrome-extension-$VERSION_NAME.zip) (Chrome/Edge clipper, see extension/README.md)" \
             "" \
             "| | |" \
             "|---|---|" \
@@ -162,7 +170,7 @@ jobs:
             "| Signing cert SHA-1 | \`$sha1\` |" \
             "" \
             "Open the APK on your Android device to install or update. It installs over earlier GitHub releases because they share the same signing key.")
-          gh release create "$TAG" "dist/$APK_NAME" "dist/$WEAR_APK_NAME" \
+          gh release create "$TAG" "dist/$APK_NAME" "dist/$WEAR_APK_NAME" "dist/mykeep-chrome-extension-$VERSION_NAME.zip" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MyKeep $TAG" \

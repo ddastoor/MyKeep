@@ -232,6 +232,7 @@ export function ClipperPanel() {
         <Icon name="bookmark" size={18} /><span>Save to MyKeep</span>
       </a></p>
       <p className="row"><button type="button" className="btn text" onClick={() => void copyText(href, 'Bookmarklet copied. Paste it as the address of a new bookmark.')}>Copy the bookmarklet instead</button></p>
+      <p className="muted small" data-testid="extension-info">Prefer a browser extension? The MyKeep clipper for Chrome and Edge also saves links, images and screenshots, and shows your notes in the side panel. <a href="https://github.com/ddastoor/MyKeep/releases/latest" target="_blank" rel="noopener noreferrer">Download it from the latest release</a> (computers only).</p>
       <p className="muted small">On your phone, use Share › MyKeep from any app, or select text and choose “Save to MyKeep”.</p>
     </div>
   )

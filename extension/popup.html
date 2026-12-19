@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MyKeep</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 0; width: 240px; color: #1f1b16; background: #fffdf9; }
+    h1 { font-size: 16px; margin: 12px 14px 6px; }
+    button { display: block; width: calc(100% - 16px); margin: 4px 8px; padding: 10px 12px; border: 1px solid #e3dacb; border-radius: 12px; background: #fff; text-align: left; font: inherit; cursor: pointer; }
+    button:hover { background: #f1eee8; }
+    p { color: #6b6358; font-size: 12px; margin: 8px 14px 12px; }
+  </style>
+</head>
+<body>
+  <h1>MyKeep</h1>
+  <button id="clip" type="button">Save this page or selection</button>
+  <button id="screenshot" type="button">Save a screenshot</button>
+  <button id="sidepanel" type="button">Open notes in the side panel</button>
+  <p>Right-click a page, link, image or selected text for more. Alt+Shift+K saves, Alt+Shift+S takes a screenshot.</p>
+  <script src="popup.js"></script>
+</body>
+</html>

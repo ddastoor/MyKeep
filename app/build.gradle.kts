@@ -172,6 +172,8 @@ dependencies {
   implementation(libs.play.services.location)
   implementation(libs.play.services.auth)
   implementation(libs.mlkit.document.scanner)
+  // QR codes for "Show as QR code" (pure Java, no camera needed).
+  implementation(libs.zxing.core)
   implementation(libs.androidx.biometric)
   // On-device OCR for "text from photos". The Latin model is delivered by Google Play services
   // (requested at install time in the manifest) instead of adding ~40 MB to the APK.
