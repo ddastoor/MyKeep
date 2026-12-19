@@ -161,6 +161,10 @@ data class DriveNoteDto(
     val lastEditedBy: String? = null,
     /** The other side of a sync conflict (JSON, see [com.example.domain.SyncConflict]); null when none. */
     val conflict: String? = null,
+    /** Card cover, `img:<attachment id>` or `grad:<name>`; null in older bundles means "keep local". Database v9. */
+    val coverKey: String? = null,
+    /** Position in the custom order; null in older bundles means "keep local". Database v9. */
+    val manualOrder: Double? = null,
 )
 
 sealed class DriveSyncStatus {
@@ -752,6 +756,8 @@ class GoogleDriveSyncManager(
             expiresAt = v2Field(remote.expiresAt, base.expiresAt),
             doneAt = v2Field(remote.doneAt, base.doneAt),
             destructAt = v2Field(remote.destructAt, base.destructAt),
+            coverKey = if (remote.coverKey != null || remote.manualOrder != null) remote.coverKey else base.coverKey,
+            manualOrder = remote.manualOrder ?: base.manualOrder,
             createdAt = remote.createdAt,
             updatedAt = if (conflictWith != null) remote.updatedAt + 1 else remote.updatedAt,
             isDirty = conflictWith != null,
@@ -911,6 +917,8 @@ class GoogleDriveSyncManager(
         pinnedInTags = note.pinnedTagIds.toList(),
         lastEditedBy = if (note.isDirty) DeviceName.current else note.lastEditedBy,
         conflict = note.conflictJson,
+        coverKey = note.coverKey,
+        manualOrder = note.manualOrder,
     )
 }
 
@@ -928,6 +936,13 @@ private fun extensionFor(mimeType: String): String = when (mimeType.substringBef
     "audio/ogg" -> "ogg"
     "audio/mpeg" -> "mp3"
     "audio/3gpp" -> "3gp"
+    "application/pdf" -> "pdf"
+    "text/plain" -> "txt"
+    "text/markdown" -> "md"
+    "text/csv" -> "csv"
+    "application/json" -> "json"
+    "text/html" -> "html"
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
     else -> "bin"
 }
 
@@ -941,5 +956,12 @@ private fun mimeFor(file: File): String = when (file.extension.lowercase()) {
     "ogg", "opus" -> "audio/ogg"
     "mp3" -> "audio/mpeg"
     "3gp" -> "audio/3gpp"
+    "pdf" -> "application/pdf"
+    "txt" -> "text/plain"
+    "md" -> "text/markdown"
+    "csv" -> "text/csv"
+    "json" -> "application/json"
+    "html", "htm" -> "text/html"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     else -> "application/octet-stream"
 }

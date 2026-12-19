@@ -20,6 +20,8 @@ object AttachmentType {
     const val DRAWING = "DRAWING"
     const val VOICE = "VOICE"
     const val LINK_PREVIEW = "LINK_PREVIEW"
+    /** A PDF or other document; its extracted text is kept in [AttachmentEntity.transcript] for search. */
+    const val DOCUMENT = "DOCUMENT"
 }
 
 @Entity(tableName = "notes")
@@ -93,6 +95,10 @@ data class NoteEntity(
      * a JSON snapshot (see [com.example.domain.SyncConflict]). Null when there is no conflict. Added in version 8.
      */
     val conflictJson: String? = null,
+    /** Card cover: `img:<attachment id>` or `grad:<name>`, see [com.example.domain.Insights]. Added in version 9. */
+    val coverKey: String? = null,
+    /** Position in the custom order (Sort: Custom); smaller comes first. Added in version 9. */
+    @ColumnInfo(defaultValue = "0") val manualOrder: Double = 0.0,
 ) {
     /** Tag ids this note is pinned in. */
     val pinnedTagIds: Set<String> get() = pinnedInTags.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
