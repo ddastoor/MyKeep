@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.ReadingMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import com.example.ui.theme.MonoText
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -346,7 +350,7 @@ fun NoteDetailScreen(
                 // overflow menu, so nothing gets squeezed off screen.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val fontScale = LocalDensity.current.fontScale
-                val compactTopBar = maxWidth < 280.dp + 150.dp * fontScale
+                val compactTopBar = maxWidth < 230.dp + 150.dp * fontScale
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -653,7 +657,7 @@ fun NoteDetailScreen(
                             } else {
                                 "INSERT · saves on READ or Back"
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MonoText.status,
                             color = modePillTextColor,
                             modifier = Modifier.padding(end = 12.dp),
                         )
@@ -662,7 +666,7 @@ fun NoteDetailScreen(
                                 text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks locked" else "Checks tappable",
                                 maxLines = 1,
                                 softWrap = false,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MonoText.status,
                                 color = modePillTextColor,
                                 modifier = Modifier
                                     .clickable {
@@ -817,6 +821,9 @@ fun NoteDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
+                // Comfortable reading measure (~70 characters) on tablets and landscape.
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = ReadingMaxWidth)
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
