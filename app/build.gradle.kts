@@ -6,6 +6,7 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
+  alias(libs.plugins.roborazzi)
 }
 
 // Single source of truth for the app version. Bump `mykeep.versionName` in gradle.properties
@@ -171,6 +172,10 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.roborazzi)
+  testImplementation(libs.roborazzi.compose)
+  testImplementation(libs.roborazzi.junit.rule)
+  testImplementation(libs.roborazzi.accessibility.check)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
@@ -180,4 +185,10 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// Headless UI checks (see TESTING.md). Pass -PlayoutLintStrict=true to fail tests on layout-lint
+// violations such as one-letter-per-line text, clipped text or squeezed buttons.
+tasks.withType<Test>().configureEach {
+  systemProperty("layoutLint.strict", providers.gradleProperty("layoutLintStrict").getOrElse("false"))
 }
