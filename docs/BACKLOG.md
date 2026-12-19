@@ -30,7 +30,7 @@ phone uses the camera, the web uses the computer's webcam.
 | Scan a document (webcam on a computer, like the phone's scanner) | built |
 | Send via Gmail, send to Google Docs, download as HTML | built |
 | Meeting notes from Calendar | to do (needs Calendar access for the web client) |
-| Live shared lists | to do (needs Drive file sharing from the browser) |
+| Live shared lists (which notes are linked travels in Drive sync, so phone and web share one file) | built (Android 1.14.0) |
 | Lock-screen pin, home-screen widgets, Wear, "Hey Google" | not possible in a browser |
 
 ### Goal

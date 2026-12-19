@@ -73,6 +73,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
         val DRIVE_LAST_SYNCED = longPreferencesKey("drive_last_synced_at")
         val DRIVE_DELETED_NOTES = stringPreferencesKey("drive_deleted_notes")
+        val DRIVE_STOPPED_SHARED_LISTS = stringPreferencesKey("drive_stopped_shared_lists")
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
         val AUTO_SYNC_TASKS = booleanPreferencesKey("auto_sync_tasks")
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
@@ -263,6 +264,22 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             noteIds.forEach { current[it] = maxOf(current[it] ?: 0L, deletedAt) }
             prefs[Keys.DRIVE_DELETED_NOTES] = encodeTombstones(current)
         }
+    }
+
+    /** Shared-list Drive file ids this person stopped syncing, with when, so every device stops. */
+    suspend fun stoppedSharedLists(): Map<String, Long> =
+        decodeTombstones(dataStore.data.first()[Keys.DRIVE_STOPPED_SHARED_LISTS])
+
+    suspend fun addStoppedSharedList(fileId: String, at: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            val current = decodeTombstones(prefs[Keys.DRIVE_STOPPED_SHARED_LISTS]).toMutableMap()
+            current[fileId] = maxOf(current[fileId] ?: 0L, at)
+            prefs[Keys.DRIVE_STOPPED_SHARED_LISTS] = encodeTombstones(current)
+        }
+    }
+
+    suspend fun setStoppedSharedLists(stopped: Map<String, Long>) {
+        dataStore.edit { prefs -> prefs[Keys.DRIVE_STOPPED_SHARED_LISTS] = encodeTombstones(stopped) }
     }
 
     suspend fun setSyncTombstones(tombstones: Map<String, Long>) {

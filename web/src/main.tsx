@@ -2,12 +2,14 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import * as store from './store'
 import { startAutoSync } from './sync/drive'
+import { loadSharedLists } from './sync/sharedLists'
 import { startReminders } from './reminders'
 import './styles.css'
 
 createRoot(document.getElementById('root')!).render(<App />)
 
-store.init().then(() => {
+store.init().then(async () => {
+  await loadSharedLists()
   startAutoSync()
   void startReminders()
 }).catch((e) => {

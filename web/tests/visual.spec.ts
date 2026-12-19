@@ -129,7 +129,7 @@ test('visual tour @visual', async ({ page }, info) => {
   await shot(page, info, '34_vault_pin')
   await page.keyboard.press('Escape')
 
-  for (const [route, name] of [['reminders', '40_reminders'], ['tags', '41_tags'], ['tag/t1', '42_tag_view'], ['archive', '43_archive'], ['trash', '44_trash'], ['import', '45_import'], ['sync', '46_sync'], ['templates', '47_templates'], ['vault', '48_vault'], ['timeline', '49_timeline'], ['duplicates', '50_duplicates'], ['settings', '51_settings']] as const) {
+  for (const [route, name] of [['reminders', '40_reminders'], ['tags', '41_tags'], ['tag/t1', '42_tag_view'], ['archive', '43_archive'], ['trash', '44_trash'], ['import', '45_import'], ['sync', '46_sync'], ['templates', '47_templates'], ['vault', '48_vault'], ['timeline', '49_timeline'], ['duplicates', '50_duplicates'], ['settings', '51_settings'], ['shared', '56_shared_lists']] as const) {
     await page.goto(`./#/${route}`)
     await expect(page.locator('main')).toBeVisible()
     await shot(page, info, name)

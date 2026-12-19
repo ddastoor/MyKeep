@@ -56,6 +56,21 @@ data class DriveSyncBundle(
     val vault: DriveVaultDto? = null,
     /** Notes deleted for good, so other devices delete them too (kept for 180 days). */
     val deletedNotes: List<DriveTombstoneDto>? = null,
+    /**
+     * Which notes are live shared lists, so the phone and the web app sync the same Drive file
+     * instead of each making its own. Missing (an older app) means "unknown": local links stay.
+     */
+    val sharedLists: List<DriveSharedListDto>? = null,
+    /** Shared-list files a device stopped syncing (id = Drive file id), so the others stop too. */
+    val stoppedSharedLists: List<DriveTombstoneDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class DriveSharedListDto(
+    val noteId: String,
+    val fileId: String,
+    val isOwner: Boolean,
+    val sharedWith: String = "",
 )
 
 @JsonClass(generateAdapter = true)
@@ -532,6 +547,11 @@ class GoogleDriveSyncManager(
             deletedNotes = preferencesRepository.syncTombstones()
                 .filter { now - it.value <= TOMBSTONE_TTL_MS }
                 .map { DriveTombstoneDto(it.key, it.value) },
+            sharedLists = repository.createSharedChecklistSync().allShared()
+                .map { DriveSharedListDto(it.noteId, it.driveFileId, it.isOwner, it.sharedWith) },
+            stoppedSharedLists = preferencesRepository.stoppedSharedLists()
+                .filter { now - it.value <= TOMBSTONE_TTL_MS }
+                .map { DriveTombstoneDto(it.key, it.value) },
         )
         return bundleAdapter.toJson(bundle)
     }
@@ -613,7 +633,32 @@ class GoogleDriveSyncManager(
         // A note edited after it was deleted elsewhere comes back, so its deletion is forgotten.
         tombstones.entries.removeAll { (id, at) -> stillHere[id]?.let { it > at } == true }
         preferencesRepository.setSyncTombstones(tombstones)
+        mergeSharedLists(bundle, now)
         return applied
+    }
+
+    /** Adopts the shared-list links another device made, and drops the ones it stopped. */
+    private suspend fun mergeSharedLists(bundle: DriveSyncBundle, now: Long) {
+        val stopped = mutableMapOf<String, Long>()
+        (preferencesRepository.stoppedSharedLists().map { it.key to it.value } +
+            bundle.stoppedSharedLists.orEmpty().map { it.id to it.deletedAt })
+            .filter { now - it.second <= TOMBSTONE_TTL_MS }
+            .forEach { (id, at) -> stopped[id] = maxOf(stopped[id] ?: 0L, at) }
+        preferencesRepository.setStoppedSharedLists(stopped)
+        val sharing = repository.createSharedChecklistSync()
+        sharing.allShared().filter { it.driveFileId in stopped }.forEach { sharing.stopSharing(it.noteId) }
+        for (remote in bundle.sharedLists.orEmpty()) {
+            if (remote.fileId in stopped) continue
+            val local = sharing.getShared(remote.noteId)
+            when {
+                local == null -> sharing.adoptLink(remote.noteId, remote.fileId, remote.isOwner, remote.sharedWith)
+                local.driveFileId == remote.fileId && remote.sharedWith.isNotBlank() -> {
+                    val people = (local.sharedWith.split(",") + remote.sharedWith.split(","))
+                        .map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+                    if (people != local.sharedWith) sharing.adoptLink(local.noteId, local.driveFileId, local.isOwner, people)
+                }
+            }
+        }
     }
 
     private suspend fun applyRemoteNote(

@@ -1679,8 +1679,9 @@ class MyKeepViewModel(
 
     fun stopSharingChecklist(noteId: String) {
         viewModelScope.launch {
+            sharedListSync.getShared(noteId)?.let { preferencesRepository.addStoppedSharedList(it.driveFileId) }
             sharedListSync.stopSharing(noteId)
-            emitMessage("This phone stopped syncing the list. The note stays here.")
+            emitMessage("Stopped syncing the list on your devices. The note stays here.")
         }
     }
 

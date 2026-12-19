@@ -4,7 +4,7 @@ import { shareNoteAs } from '../noteImage'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
-import { newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
+import { isPrivate, newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
 import { activeLinkQuery, backlinks, linkSuggestions, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
 import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
@@ -14,13 +14,15 @@ import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, us
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
 import * as whenDone from '../domain/whenDone'
 import { gmailComposeUrl } from '../domain/noteHtml'
+import { ShareLiveListDialog } from './SharedLists'
+import { useSharedLists } from '../sync/sharedLists'
 import { downloadHtml, sendToGoogleDocs } from '../sync/googleDocs'
 import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -73,6 +75,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const editable = mode === 'edit' && !draft.isTrashed
   const [focus, setFocus] = useState(false)
   const [panel, setPanel] = useState<Panel>(null)
+  const sharedLink = useSharedLists().links[id]
   const [viewer, setViewer] = useState<number | null>(null)
   const [past, setPast] = useState<Snapshot[]>([])
   const [future, setFuture] = useState<Snapshot[]>([])
@@ -352,6 +355,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     ]),
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
+    ...(draft.noteType === 'CHECKLIST' && !draft.isTrashed && !isPrivate(draft) ? [{
+      label: sharedLink ? 'Live shared list…' : 'Share list live…', icon: 'group', testId: 'menu-share-live', onClick: async () => { await save(); setPanel('sharelive') },
+    }] : []),
     { label: 'Send via Gmail', icon: 'mail', testId: 'menu-send-gmail', onClick: () => { window.open(gmailComposeUrl(draft.title.trim() || 'Shared from MyKeep', noteAsPlainText(draft)), '_blank', 'noopener') } },
     { label: 'Send to Google Docs', icon: 'doc', testId: 'menu-google-docs', onClick: async () => {
       await save()
@@ -618,6 +624,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         await addFiles([new File([photo], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
         setPanel(null)
       }} />}
+      {panel === 'sharelive' && <ShareLiveListDialog noteId={id} onClose={() => setPanel(null)} />}
       {panel === 'scan' && <ScanDialog onClose={() => setPanel(null)} onSave={async (pages) => {
         if (modeRef.current !== 'edit') { store.toast(READ_ONLY_MESSAGE); return }
         const atts: Attachment[] = []

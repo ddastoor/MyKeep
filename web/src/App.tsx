@@ -11,6 +11,7 @@ import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
 import { GeminiScreen } from './ui/GeminiScreen'
+import { SharedListsScreen } from './ui/SharedLists'
 import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
@@ -28,6 +29,7 @@ const NAV = [
   { id: 'vault', label: 'Vault', icon: 'lock' },
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
+  { id: 'shared', label: 'Shared lists', icon: 'group' },
   { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ] as const
@@ -207,6 +209,7 @@ export function App() {
           {view === 'timeline' && <TimelineScreen dark={dark} />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
           {view === 'gemini' && <GeminiScreen />}
+          {view === 'shared' && <SharedListsScreen />}
           {view === 'import' && <ImportScreen />}
           {view === 'sync' && <SyncScreen />}
           {view === 'settings' && <SettingsScreen />}
