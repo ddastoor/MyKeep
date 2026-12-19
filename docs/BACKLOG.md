@@ -58,7 +58,7 @@ A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from
 
 ## Time-saving features (phone and web)
 
-Requested by DD on 2026-12-19 ("all" of the list below). Status: **in progress**. Every item is built on
+Requested by DD on 2026-12-19 ("all" of the list below). Status: **built in 1.16.0** (web shipped first, Android in 1.16.0). Every item is built on
 both Android and the web app, as close to 1:1 as each platform allows.
 
 | # | Feature | Android | Web |
