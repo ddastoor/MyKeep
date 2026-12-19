@@ -64,6 +64,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import com.example.data.preferences.VaultKeyMismatchException
+import com.example.data.vault.VaultSession
+import javax.crypto.SecretKey
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -156,7 +159,10 @@ class MyKeepViewModel(
     val filterState: StateFlow<HomeFilterState> = _filterState.asStateFlow()
 
     private val _selectedNoteIds = MutableStateFlow<Set<String>>(emptySet())
-    private val _vaultUnlocked = MutableStateFlow(false)
+    /** Whether the vault is open. Shared with the notes repository, which decrypts while it is. */
+    private val _vaultUnlocked: StateFlow<Boolean> = VaultSession.state
+        .map { it.unlocked }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VaultSession.isUnlocked)
 
     private val _takeoutState = MutableStateFlow<TakeoutUiState>(TakeoutUiState.Idle)
     val takeoutState: StateFlow<TakeoutUiState> = _takeoutState.asStateFlow()
@@ -184,7 +190,7 @@ class MyKeepViewModel(
             selectedIds = selectedIds,
             prefs = prefs,
             syncStatus = driveSyncManager.syncStatus.value,
-            vaultUnlocked = _vaultUnlocked.value,
+            vaultUnlocked = VaultSession.isUnlocked,
         )
     }.combine(driveSyncManager.syncStatus) { state, syncStatus ->
         state.copy(driveSyncStatus = syncStatus)
@@ -1046,11 +1052,22 @@ class MyKeepViewModel(
         }
     }
 
+    override fun onCleared() {
+        // The vault key never outlives the screen that opened it.
+        VaultSession.lock()
+        super.onCleared()
+    }
+
     // Vault Lock / PIN
     fun setupVaultPin(pin: String) {
         viewModelScope.launch {
-            preferencesRepository.setVaultPin(pin)
-            _vaultUnlocked.value = true
+            val key = try {
+                preferencesRepository.setVaultPin(pin)
+            } catch (e: VaultKeyMismatchException) {
+                emitMessage("Your locked notes came from another device. Enter the vault PIN you use there.")
+                return@launch
+            }
+            openVault(key)
             emitMessage("Vault PIN configured")
         }
     }
@@ -1065,33 +1082,77 @@ class MyKeepViewModel(
         if (!ok) {
             val lockout = preferencesRepository.vaultLockoutRemainingMillis()
             if (lockout > 0) emitMessage("Too many wrong PINs. Vault locked for ${(lockout + 999) / 1000}s.")
+            return false
         }
-        if (ok) {
-            _vaultUnlocked.value = true
+        val key = preferencesRepository.openVaultKey(pin)
+        openVault(key)
+        if (key == null) {
+            emitMessage("Notes locked on another device need the vault PIN from that device.")
         }
-        return ok
+        return true
+    }
+
+    /** Opens the vault with [key], encrypts locked notes still stored in the clear, and refreshes fingerprint unlock. */
+    private suspend fun openVault(key: SecretKey?) {
+        VaultSession.unlock(key)
+        if (key == null) return
+        repository.sealLockedNotes()
+        if (preferencesRepository.preferencesFlow.first().biometricEnabled) {
+            preferencesRepository.storeBiometricVaultKey(key)
+        }
     }
 
     fun unlockVaultViaBiometric() {
-        _vaultUnlocked.value = true
-        emitMessage("Vault unlocked")
+        viewModelScope.launch {
+            val key = preferencesRepository.biometricVaultKey()
+            if (key == null) {
+                emitMessage("Enter your PIN once on this device to finish setting up fingerprint unlock.")
+                return@launch
+            }
+            openVault(key)
+            emitMessage("Vault unlocked")
+        }
     }
 
     fun lockVaultSession() {
-        _vaultUnlocked.value = false
+        VaultSession.lock()
         emitMessage("Vault locked")
     }
 
     fun clearVaultPin() {
         viewModelScope.launch {
+            // Removing the PIN removes the key, so encrypted notes are stored readable (and still locked) first.
+            if (!repository.unsealAllNotes()) {
+                emitMessage("Unlock the vault first: locked notes are encrypted with your PIN.")
+                return@launch
+            }
             preferencesRepository.clearVaultPin()
-            _vaultUnlocked.value = false
+            VaultSession.lock()
             emitMessage("Vault PIN removed")
         }
     }
 
+    /** Locks a note in the vault (encrypting it) or takes it out (decrypting it). */
+    fun setNoteLocked(noteId: String, locked: Boolean) {
+        viewModelScope.launch {
+            val applied = repository.updateNoteFlags(listOf(noteId), isLocked = locked)
+            emitMessage(
+                when {
+                    !applied -> "Unlock the vault first to take this note out of it."
+                    locked && VaultSession.key != null -> "Note locked and encrypted in the Private Vault"
+                    locked -> "Note locked. It's encrypted the next time you unlock the vault."
+                    else -> "Removed vault lock from note"
+                }
+            )
+        }
+    }
+
     fun setBiometricEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setBiometricEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setBiometricEnabled(enabled)
+            val key = VaultSession.key
+            if (enabled && key != null) preferencesRepository.storeBiometricVaultKey(key)
+        }
     }
 
     fun saveCustomTemplate(template: NoteTemplateEntity) {

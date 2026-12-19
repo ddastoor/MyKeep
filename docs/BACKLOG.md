@@ -65,3 +65,49 @@ Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (
   own PIN or password; each sensitive note can have a different one.
 - Unlocking one note does not unlock others, and the note re-locks when you leave it.
 - Removing the sensitive status asks for the note's password first.
+
+## Smart merge suggestions
+
+Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
+
+- Scan all notes and suggest groups that belong together, based on shared keywords and entities
+  (for example "Aadhaar", a PAN or account number, a person's name), tags and similar titles.
+- The user picks which notes in a suggested group to merge (or adds/removes notes).
+- Ask for the merged note's title, pre-filled with a sensible default (the shared keyword or the
+  oldest note's title).
+- Merged note combines bodies, checklist items, attachments and tags in date order.
+- The user chooses to keep or delete (move to Trash) the original notes; undo is available.
+
+## Reminders with "when done" and self-destruct
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+- Every note can have a reminder (time, repeating, or place) plus a **When done** choice:
+  Keep, Archive, or **Self-destruct**.
+- "Done" comes from: tapping **Done** on the reminder notification, ticking the last checklist
+  item, or a set expiry date ("self-destruct on 31 Dec").
+- Self-destruct is safe by default: a countdown badge on the card, a "self-destructs in 24 h,
+  Keep?" notification, then the note goes to Trash (restorable for 7 days), never straight to
+  permanent delete.
+- Pinned, locked and sensitive notes ask before self-destructing.
+
+## Gemini bridge (round trip through the Gemini app)
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+1. Select some or all notes, tap **Ask Gemini**, pick a task: Summarize, Merge and de-duplicate,
+   Pull out to-dos as a checklist, Organize and tag, Rewrite or translate, or a custom instruction.
+2. MyKeep builds one message: a tested prompt plus the notes in a compact Markdown format with a
+   stable id per note, and shares it to the Gemini app (Android share sheet; falls back to copy).
+   Large selections are split into numbered parts.
+3. The prompt makes Gemini answer with a single fenced `mykeep` block: updated notes by id, new
+   notes, suggested tags, and notes it suggests archiving.
+4. Share Gemini's reply back to MyKeep (or just copy it; the clipboard catcher spots the block).
+   MyKeep shows a preview: new notes, before/after for edited notes, proposed archives. Approve all
+   or one by one.
+5. Applied changes are saved with version history, so each note can be undone.
+
+Locked and sensitive notes are left out by default. The user can choose to include them: MyKeep
+then asks for explicit permission ("Send 2 sensitive notes to Gemini? Their text will leave this
+device."), and each sensitive note needs its own PIN/password before it is unlocked and sent.
+Images aren't sent, only their captions and OCR text.

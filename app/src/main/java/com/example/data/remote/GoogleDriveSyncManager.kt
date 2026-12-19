@@ -14,6 +14,8 @@ import com.example.data.local.TagEntity
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.NotesRepository
 import android.accounts.Account
+import com.example.data.preferences.VaultKeyMaterial
+import com.example.data.vault.hasPlainLockedText
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
@@ -40,6 +42,14 @@ data class DriveSyncBundle(
     val exportedAt: Long = System.currentTimeMillis(),
     val tags: List<DriveTagDto> = emptyList(),
     val notes: List<DriveNoteDto> = emptyList(),
+    /** The PIN-wrapped vault key, so another device can open locked notes once the PIN is entered there. */
+    val vault: DriveVaultDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class DriveVaultDto(
+    val keySalt: String,
+    val wrappedKey: String,
 )
 
 @JsonClass(generateAdapter = true)
@@ -424,8 +434,14 @@ class GoogleDriveSyncManager(
             }
         }
 
+    /**
+     * The bundle uploaded to Drive (and used for JSON export). Locked notes go out only encrypted:
+     * the stored ciphertext is used, never the decrypted view, and a locked note that hasn't been
+     * encrypted yet (the vault hasn't been opened since it was locked) is left out until it is.
+     */
     suspend fun exportLocalBundleJson(): String {
-        val notes = repository.getAllNotesOnce()
+        val notes = repository.getAllNotesStoredOnce().filterNot { it.hasPlainLockedText() }
+        val vaultKey = preferencesRepository.vaultKeyMaterial()
         val tags = repository.getAllTagsOnce()
         val bundle = DriveSyncBundle(
             exportedAt = System.currentTimeMillis(),
@@ -439,6 +455,7 @@ class GoogleDriveSyncManager(
                 )
             },
             notes = notes.map { it.toDriveDto() },
+            vault = vaultKey?.let { DriveVaultDto(keySalt = it.salt, wrappedKey = it.wrappedKey) },
         )
         return bundleAdapter.toJson(bundle)
     }
@@ -449,6 +466,7 @@ class GoogleDriveSyncManager(
      */
     suspend fun mergeRemoteBundleJson(json: String): Int {
         val bundle = runCatching { bundleAdapter.fromJson(json) }.getOrNull() ?: return 0
+        bundle.vault?.let { preferencesRepository.adoptVaultKeyMaterial(VaultKeyMaterial(it.keySalt, it.wrappedKey)) }
 
         // Upsert tags in topological order (parents first)
         val remainingTags = bundle.tags.toMutableList()
