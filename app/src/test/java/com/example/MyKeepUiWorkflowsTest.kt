@@ -447,7 +447,7 @@ class MyKeepUiWorkflowsTest {
         waitForTag("note_overflow_button")
         composeRule.onNodeWithTag("note_overflow_button").performClick()
         waitForTag("menu_archive_note")
-        composeRule.onNodeWithTag("menu_archive_note").performClick()
+        composeRule.onNodeWithTag("menu_archive_note").performScrollTo().performClick()
         waitForTag("open_drawer_button")
 
         // Navigate to Archive drawer section -> verify note appears there
@@ -462,7 +462,7 @@ class MyKeepUiWorkflowsTest {
         waitForTag("note_overflow_button")
         composeRule.onNodeWithTag("note_overflow_button").performClick()
         waitForTag("menu_trash_note")
-        composeRule.onNodeWithTag("menu_trash_note").performClick()
+        composeRule.onNodeWithTag("menu_trash_note").performScrollTo().performClick()
         waitForTag("open_drawer_button")
 
         // Navigate to Trash drawer section -> verify Restore brings it back to Notes
