@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +74,7 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.repository.NotesRepository
 import com.example.ui.components.AppVersionLink
+import com.example.connect.ConnectedAppsScreen
 import com.example.ui.screens.DrawingCanvasScreen
 import com.example.ui.screens.DriveAndCrossAppSyncScreen
 import com.example.ui.screens.HierarchicalTagsScreen
@@ -96,6 +98,7 @@ object Routes {
     const val TAKEOUT = "takeout"
     const val SYNC = "sync"
     const val VAULT = "vault"
+    const val CONNECT = "connect"
     const val DRAWING = "drawing/{noteId}"
     const val VOICE = "voice/{noteId}"
 
@@ -337,6 +340,14 @@ fun MyKeepApp(
                                 onRunCalendarBatchSync = viewModel::runAutoCrossAppSyncBatch,
                                 onClearSyncLogs = { scope.launch { viewModel.repository.clearSyncLogs() } },
                                 onSetThemeMode = viewModel::setThemeMode,
+                                onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                            )
+                        }
+
+                        composable(Routes.CONNECT) {
+                            ConnectedAppsScreen(
+                                repository = viewModel.repository,
+                                onBack = { navController.popBackStack() },
                                 onShowMessage = { msg -> viewModel.emitMessage(msg) },
                             )
                         }
@@ -676,6 +687,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.SYNC) },
                 modifier = Modifier.testTag("drawer_sync"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Connected Apps") },
+                icon = { Icon(Icons.Default.Hub, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.CONNECT) },
+                modifier = Modifier.testTag("drawer_connect"),
             )
             NavigationDrawerItem(
                 label = { Text("Private Vault Security") },

@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "MyKeep"
 
 include(":app")
+include(":wear")

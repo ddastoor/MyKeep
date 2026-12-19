@@ -12,6 +12,10 @@ import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import com.example.connect.ConnectGraph
+import com.example.connect.ConnectSettings
+import com.example.connect.export.MarkdownFolderSync
+import com.example.connect.wear.WearBridge
 import com.example.data.local.MyKeepDatabase
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.GoogleDriveSyncManager
@@ -21,6 +25,8 @@ import com.example.integrations.LocationReminderManager
 import com.example.integrations.NotificationChannels
 import com.example.ui.MyKeepApp
 import com.example.ui.MyKeepViewModel
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -57,12 +63,36 @@ class MainActivity : FragmentActivity() {
         )[MyKeepViewModel::class.java]
 
         handleIncomingIntent(intent)
+        startConnectedApps(repository)
 
         setContent {
             MyKeepApp(
                 viewModel = viewModel,
                 initialOpenNoteId = deepLinkNoteId,
             )
+        }
+    }
+
+    /** Keeps a paired Wear OS watch up to date while the app is open. */
+    @OptIn(FlowPreview::class)
+    private fun startConnectedApps(repository: NotesRepository) {
+        lifecycleScope.launch {
+            repository.allNotesFlow
+                .debounce(1_500)
+                .collect { notes -> WearBridge.publish(applicationContext, notes) }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Update the Markdown (Obsidian) folder when the user leaves the app, if they turned that on.
+        val appContext = applicationContext
+        ConnectGraph.appScope.launch {
+            val settings = ConnectSettings(appContext)
+            val state = settings.current()
+            if (state.exportFolderUri != null && state.exportAutomatically) {
+                MarkdownFolderSync(appContext, ConnectGraph.repository(appContext), settings).exportNow()
+            }
         }
     }
 
