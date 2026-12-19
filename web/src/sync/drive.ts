@@ -7,9 +7,15 @@ import { BUNDLE_FILE, MEDIA_PREFIX, buildBundle, mergeBundle, type DriveSyncBund
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email'].join(' ')
 const API = 'https://www.googleapis.com'
 
-/** The web OAuth client id: set at build time, or pasted on the Sync screen. */
+/**
+ * The "Web client 1" OAuth client in Google Cloud project mykeep-518207 (authorized origin
+ * https://ddastoor.github.io). A web client ID is public by design; it only works from that origin.
+ */
+const DEFAULT_CLIENT_ID = '283837681724-7h337jnc33k48dbddvrioim20nperl2r.apps.googleusercontent.com'
+
+/** The web OAuth client id: pasted on the Sync screen, set at build time, or the default above. */
 export function clientId(): string {
-  return localStorage.getItem('mykeep.clientId') || (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || ''
+  return localStorage.getItem('mykeep.clientId') || (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || DEFAULT_CLIENT_ID
 }
 export function setClientId(id: string) {
   if (id.trim()) localStorage.setItem('mykeep.clientId', id.trim())
