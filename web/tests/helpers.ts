@@ -1,7 +1,11 @@
 import { expect, type Page, type TestInfo } from '@playwright/test'
 
+/** Opens the app; on a first launch, answers the sign-in screen with "Use without an account". */
 export async function fresh(page: Page) {
   await page.goto('./')
+  const skip = page.getByTestId('skip-sign-in')
+  await expect(skip.or(page.getByTestId('take-note'))).toBeVisible()
+  if (await skip.isVisible()) await skip.click()
   await expect(page.getByTestId('take-note')).toBeVisible()
 }
 

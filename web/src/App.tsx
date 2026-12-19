@@ -7,6 +7,7 @@ import { NoteEditor, freshNotes } from './ui/NoteEditor'
 import { VaultScreen } from './ui/VaultScreens'
 import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
 import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
+import { SignInScreen } from './ui/SignIn'
 import { DrawingDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
@@ -40,6 +41,7 @@ function useTheme(): boolean {
 
 export function App() {
   const ready = store.useStore((s) => s.ready)
+  const needsSignIn = store.useStore((s) => !s.settings.signInPromptDone && !s.account.email) && !drive.hasValidToken()
   const route = useRoute()
   const dark = useTheme()
   const wide = useMediaQuery('(min-width: 840px)')
@@ -95,6 +97,7 @@ export function App() {
   }, [])
 
   if (!ready) return <div className="empty" style={{ minHeight: '100vh' }}><p>Opening your notes…</p></div>
+  if (needsSignIn) return <SignInScreen />
 
   const tagId = view === 'tag' ? route.path[1] : undefined
   const tagName = tagId ? store.tagPath(tagId, tags) : ''

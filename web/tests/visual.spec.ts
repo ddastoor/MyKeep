@@ -50,6 +50,9 @@ async function seed(page: import('@playwright/test').Page) {
 }
 
 test('visual tour @visual', async ({ page }, info) => {
+  await page.goto('./')
+  await expect(page.getByTestId('sign-in-screen')).toBeVisible()
+  await shot(page, info, '00_sign_in')
   await fresh(page)
   await shot(page, info, '00_empty')
   await seed(page)

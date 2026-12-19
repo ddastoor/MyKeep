@@ -286,3 +286,16 @@ test('camera: a computer takes the photo with its webcam', async ({ page, isMobi
   await expect(page.getByTestId('webcam-dialog')).toHaveCount(0)
   await expect(page.getByTestId('attachment-image')).toHaveCount(1)
 })
+
+test('first launch asks to sign in with Google, once', async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage()
+  await page.goto('./')
+  await expect(page.getByTestId('sign-in-screen')).toBeVisible()
+  await expect(page.getByTestId('google-sign-in')).toBeEnabled()
+  await expect(page.getByTestId('take-note')).toHaveCount(0)
+  await page.getByTestId('skip-sign-in').click()
+  await expect(page.getByTestId('take-note')).toBeVisible()
+  await page.reload()
+  await expect(page.getByTestId('take-note')).toBeVisible()
+  await expect(page.getByTestId('sign-in-screen')).toHaveCount(0)
+})

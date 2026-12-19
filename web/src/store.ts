@@ -19,9 +19,11 @@ export interface Settings {
   remindersEnabled: boolean
   /** Lock the vault again after this many minutes in the background; 0 = only on reload. */
   vaultAutoLockMinutes: number
+  /** The first-launch sign-in screen was answered (signed in, or "Use without an account"). */
+  signInPromptDone: boolean
 }
 export const DEFAULT_SETTINGS: Settings = {
-  theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5,
+  theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false,
 }
 
 export type SyncStatus =
