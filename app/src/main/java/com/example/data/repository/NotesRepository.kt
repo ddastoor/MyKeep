@@ -62,7 +62,8 @@ data class MergeUndo(
 )
 
 class NotesRepository(
-    private val rawDao: MyKeepDao,
+    /** The database without vault sealing; for targeted updates that never rewrite note content. */
+    val rawDao: MyKeepDao,
     private val vaultSession: StateFlow<VaultSession.State> = VaultSession.state,
 ) {
     /** Locked notes are stored encrypted; this view opens them while the vault is unlocked. */

@@ -61,6 +61,7 @@ object NotificationChannels {
         title: String,
         contentText: String,
         isLocationArrival: Boolean,
+        withDoneAction: Boolean = false,
     ) {
         ensureCreated(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -91,6 +92,10 @@ object NotificationChannels {
             .setCategory(if (isLocationArrival) NotificationCompat.CATEGORY_NAVIGATION else NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .apply {
+                // Notes with a "when done" action: Done archives or starts the self-destruct countdown.
+                if (withDoneAction) addAction(0, "Done", WhenDoneRunner.actionIntent(context, WhenDoneRunner.ACTION_DONE, noteId))
+            }
             .build()
 
         NotificationManagerCompat.from(context).notify(noteId.hashCode(), notification)
@@ -154,6 +159,7 @@ internal fun BroadcastReceiver.postRespectingVault(
             title = title,
             contentText = text,
             isLocationArrival = isLocationArrival,
+            withDoneAction = note != null && note.whenDone != null && note.doneAt == null,
         )
     }
     // goAsync() is null when onReceive is called directly (not via a broadcast); then post inline.

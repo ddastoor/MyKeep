@@ -184,6 +184,11 @@
             android:name=".integrations.ReminderBroadcastReceiver"
             android:exported="false" />
 
+        <!-- Done / Keep / Move to Trash on reminders with a "when done" action -->
+        <receiver
+            android:name=".integrations.WhenDoneReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".integrations.LockScreenNoteReceiver"
             android:exported="false" />

@@ -149,6 +149,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Repeat
 import com.example.ui.components.RecurrenceDialog
+import com.example.ui.components.SelfDestructBanner
+import com.example.ui.components.WhenDoneDialog
+import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.CheckCircle
 import com.example.data.repository.NotesRepository
 import com.example.domain.Recurrence
 import com.example.domain.GroceryAisles
@@ -293,6 +297,7 @@ private fun NoteDetailContent(
     var focusMode by remember(noteId) { mutableStateOf(false) }
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
+    var showWhenDoneDialog by remember { mutableStateOf(false) }
     var showShareLiveDialog by remember { mutableStateOf(false) }
     var showGoogleAppsDialog by remember { mutableStateOf(false) }
     var openPerson by remember { mutableStateOf<com.example.data.local.NoteContactEntity?>(null) }
@@ -831,6 +836,30 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("menu_repeat_note"),
                             )
                             DropdownMenuItem(
+                                text = {
+                                    val whenDone = com.example.domain.WhenDone.Choice.of(currentDetails.note.whenDone)
+                                    Text(if (whenDone == com.example.domain.WhenDone.Choice.KEEP) "When done…" else "When done: ${whenDone.label}")
+                                },
+                                leadingIcon = { Icon(Icons.Default.HourglassBottom, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showWhenDoneDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_when_done"),
+                            )
+                            if (currentDetails.note.whenDone != null && currentDetails.note.doneAt == null) {
+                                DropdownMenuItem(
+                                    text = { Text("Mark done") },
+                                    leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true)
+                                        viewModel.markNoteDone(noteId)
+                                    },
+                                    modifier = Modifier.testTag("menu_mark_done"),
+                                )
+                            }
+                            DropdownMenuItem(
                                 text = { Text(if (currentDetails.note.isArchived) "Unarchive" else "Archive") },
                                 leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
                                 onClick = {
@@ -1157,6 +1186,12 @@ private fun NoteDetailContent(
                         },
                         onDismiss = { dismissedDatePhrases.add(dateMatch.phrase.lowercase()) },
                     )
+                }
+            }
+
+            currentDetails.note.destructAt?.let { destructAt ->
+                if (!currentDetails.note.isTrashed) {
+                    SelfDestructBanner(destructAt = destructAt, onKeep = { viewModel.keepNote(noteId) })
                 }
             }
 
@@ -1590,6 +1625,17 @@ private fun NoteDetailContent(
                 showRepeatDialog = false
             },
             onDismiss = { showRepeatDialog = false },
+        )
+    }
+
+    if (showWhenDoneDialog) {
+        WhenDoneDialog(
+            note = currentDetails.note,
+            onSave = { choice, expiresAt ->
+                viewModel.setWhenDone(noteId, choice, expiresAt)
+                showWhenDoneDialog = false
+            },
+            onDismiss = { showWhenDoneDialog = false },
         )
     }
 

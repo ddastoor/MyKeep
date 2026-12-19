@@ -59,6 +59,31 @@ interface MyKeepDao {
     @Query("UPDATE notes SET isArchived = :archived, isDirty = 1 WHERE id IN (:noteIds)")
     suspend fun setArchivedKeepingEditDate(noteIds: List<String>, archived: Boolean)
 
+    // When done: keep, archive or self-destruct (see com.example.domain.WhenDone)
+    @Transaction
+    @Query(
+        "SELECT * FROM notes WHERE isTrashed = 0 AND (" +
+            "(whenDone IS NOT NULL AND doneAt IS NULL AND isArchived = 0) OR destructAt IS NOT NULL)"
+    )
+    suspend fun getWhenDoneCandidates(): List<NoteWithDetails>
+
+    @Query("UPDATE notes SET whenDone = :whenDone, expiresAt = :expiresAt, doneAt = NULL, destructAt = NULL, isDirty = 1 WHERE id = :noteId")
+    suspend fun setWhenDone(noteId: String, whenDone: String?, expiresAt: Long?)
+
+    @Query("UPDATE notes SET doneAt = :doneAt, destructAt = :destructAt, isDirty = 1 WHERE id = :noteId")
+    suspend fun setDone(noteId: String, doneAt: Long, destructAt: Long?)
+
+    @Query("UPDATE notes SET doneAt = :doneAt, isArchived = 1, isDirty = 1 WHERE id = :noteId")
+    suspend fun archiveAsDone(noteId: String, doneAt: Long)
+
+    /** Cancels a self-destruct countdown and turns the when-done action off, so it doesn't start again. */
+    @Query("UPDATE notes SET whenDone = NULL, destructAt = NULL, isDirty = 1 WHERE id = :noteId")
+    suspend fun keepNote(noteId: String)
+
+    /** Moves a note to Trash (restorable) without rewriting its content, so locked notes stay sealed. */
+    @Query("UPDATE notes SET isTrashed = 1, destructAt = NULL, updatedAt = :now, isDirty = 1 WHERE id = :noteId")
+    suspend fun trashAsDone(noteId: String, now: Long)
+
     @Query("SELECT * FROM notes WHERE isTrashed = 0 AND title != ''")
     suspend fun getTitledNotesOnce(): List<NoteEntity>
 
@@ -257,7 +282,7 @@ interface MyKeepDao {
         GoogleTaskLinkEntity::class,
         NoteContactEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -363,4 +388,14 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+/** v6 → v7: reminders with a "when done" action (keep, archive or self-destruct). */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN whenDone TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN expiresAt INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN doneAt INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN destructAt INTEGER")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)

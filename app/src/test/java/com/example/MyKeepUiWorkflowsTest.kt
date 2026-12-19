@@ -44,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -584,6 +585,46 @@ class MyKeepUiWorkflowsTest {
         composeRule.waitUntil(4_000L) {
             composeRule.onAllNodesWithText("0 of 4 completed").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun `a self-destruct list counts down after the last tick, and Keep cancels it`() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Trip packing",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(
+                    ChecklistSnapshotItem("Passport", isChecked = true),
+                    ChecklistSnapshotItem("Charger", isChecked = false),
+                ),
+            )
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("checklist_progress_label")
+
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForTag("menu_when_done")
+        composeRule.onNodeWithTag("menu_when_done").performClick()
+        waitForTag("when_done_self_destruct")
+        composeRule.onNodeWithTag("when_done_self_destruct").performClick()
+        composeRule.onNodeWithTag("when_done_save_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)!!.note.whenDone } == "SELF_DESTRUCT"
+        }
+
+        val charger = runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.first { it.text == "Charger" }.id }
+        composeRule.onNodeWithTag("checklist_checkbox_$charger").performScrollTo().performClick()
+        waitForTag("self_destruct_banner")
+        composeRule.onNodeWithText("Self-destructs in 24 h", substring = true).assertIsDisplayed()
+        assertTrue(runBlocking { repository.getNoteOnce(noteId)!!.note.destructAt } != null)
+
+        composeRule.onNodeWithTag("self_destruct_keep_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)!!.note.destructAt } == null
+        }
+        assertFalse(runBlocking { repository.getNoteOnce(noteId)!!.note.isTrashed })
     }
 
     @Test

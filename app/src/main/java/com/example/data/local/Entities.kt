@@ -73,6 +73,17 @@ data class NoteEntity(
     val sourceUrl: String? = null,
     /** Short label for [sourceUrl], e.g. "Gmail: Flight confirmation". */
     val sourceLabel: String? = null,
+    /**
+     * What happens when the note is done, see [com.example.domain.WhenDone]: null keeps it,
+     * "ARCHIVE" archives it, "SELF_DESTRUCT" moves it to Trash 24 hours later. Added in version 7.
+     */
+    val whenDone: String? = null,
+    /** Optional date (epoch millis) after which the note counts as done even if nothing was ticked. */
+    val expiresAt: Long? = null,
+    /** When the note was marked done; set once, so the when-done action runs only once. */
+    val doneAt: Long? = null,
+    /** When a self-destructing note moves to Trash, unless the user taps Keep before then. */
+    val destructAt: Long? = null,
 ) {
     /** True when the note has its own password. */
     val isSensitive: Boolean get() = sensitiveKey != null

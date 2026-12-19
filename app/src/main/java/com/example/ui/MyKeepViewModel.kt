@@ -43,6 +43,8 @@ import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
 import com.example.data.repository.TagTreeNode
 import com.example.domain.AutoArchive
+import com.example.domain.WhenDone
+import com.example.integrations.WhenDoneRunner
 import com.example.domain.DuplicateFinder
 import com.example.domain.Recurrence
 import com.example.domain.TakeoutImportEngine
@@ -244,6 +246,75 @@ class MyKeepViewModel(
         }
         viewModelScope.launch {
             runAutoArchiveIfDue()
+        }
+        WhenDoneRunner.schedule(appContext)
+        viewModelScope.launch {
+            // Any change that finishes a note (last item ticked, expiry passed) runs its when-done action.
+            repository.allNotesFlow.collect { notes ->
+                val now = System.currentTimeMillis()
+                val anyDue = notes.any { d ->
+                    WhenDone.isDue(d, now) || (!d.note.isTrashed && (d.note.destructAt ?: Long.MAX_VALUE) <= now)
+                }
+                if (anyDue) runWhenDoneSweep(now)
+            }
+        }
+    }
+
+    // When done: keep, archive or self-destruct
+    private val whenDoneRunner by lazy { WhenDoneRunner(appContext, repository.rawDao) }
+    private val whenDoneMutex = Mutex()
+
+    suspend fun runWhenDoneSweep(nowMillis: Long = System.currentTimeMillis()) {
+        val events = whenDoneMutex.withLock { whenDoneRunner.sweep(nowMillis) }
+        events.forEach(::announceWhenDone)
+    }
+
+    private fun announceWhenDone(event: WhenDoneRunner.Event) {
+        val note = event.note
+        val name = if (note.isPrivate) "A protected note" else "“${note.title.ifBlank { "Untitled note" }}”"
+        when (event) {
+            is WhenDoneRunner.Event.Archived -> emitMessage("$name is done and archived", "Undo") {
+                viewModelScope.launch { repository.rawDao.setArchivedKeepingEditDate(listOf(note.id), false) }
+            }
+            is WhenDoneRunner.Event.CountdownStarted -> emitMessage("$name is done. It self-destructs in 24 h", "Keep") {
+                keepNote(note.id)
+            }
+            is WhenDoneRunner.Event.AskedFirst -> emitMessage("$name is done. Move it to Trash?", "Move to Trash") {
+                viewModelScope.launch { whenDoneRunner.confirmTrash(note.id) }
+            }
+            is WhenDoneRunner.Event.Trashed -> emitMessage("$name self-destructed and is in Trash", "Restore") {
+                restoreFromTrash(note.id)
+            }
+        }
+    }
+
+    /** Sets what happens when the note is done, and optionally a date after which it counts as done. */
+    fun setWhenDone(noteId: String, choice: WhenDone.Choice, expiresAt: Long?) {
+        viewModelScope.launch {
+            repository.rawDao.setWhenDone(noteId, choice.storedValue, expiresAt.takeIf { choice != WhenDone.Choice.KEEP })
+            emitMessage(
+                when (choice) {
+                    WhenDone.Choice.KEEP -> "When done: keep the note"
+                    WhenDone.Choice.ARCHIVE -> "Archives when done"
+                    WhenDone.Choice.SELF_DESTRUCT -> "Self-destructs when done (moves to Trash after 24 h)"
+                }
+            )
+        }
+    }
+
+    /** Marks a note done now, as the reminder's Done button does. */
+    fun markNoteDone(noteId: String) {
+        viewModelScope.launch {
+            val event = whenDoneMutex.withLock { whenDoneRunner.markDone(noteId) }
+            if (event != null) announceWhenDone(event) else emitMessage("Marked done")
+        }
+    }
+
+    /** Cancels a self-destruct countdown. */
+    fun keepNote(noteId: String) {
+        viewModelScope.launch {
+            whenDoneRunner.keep(noteId)
+            emitMessage("Kept. It won't self-destruct")
         }
     }
 

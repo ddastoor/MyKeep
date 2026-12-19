@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import com.example.ui.components.bleedHorizontally
 import com.example.ui.components.isTextCramped
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.HourglassBottom
 import com.example.domain.Recurrence
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1058,7 +1059,11 @@ private fun EditorialNoteCard(
 
             // Metadata pills (Reminder, GPS Location, Voice, Hierarchical Tags)
             val recurrence = Recurrence.parse(details.note.recurrenceRule)
+            val whenDoneSummary = com.example.domain.WhenDone.summary(details.note)
+                ?.takeIf { details.note.doneAt == null }
             val hasMeta = details.note.reminderTimeMillis != null ||
+                details.note.destructAt != null ||
+                whenDoneSummary != null ||
                 recurrence != null ||
                 details.hasLocation ||
                 details.tags.isNotEmpty() ||
@@ -1076,6 +1081,23 @@ private fun EditorialNoteCard(
                             text = fmt,
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    details.note.destructAt?.let { destructAt ->
+                        MetaPill(
+                            icon = Icons.Default.HourglassBottom,
+                            text = com.example.domain.WhenDone.countdownLabel(destructAt, System.currentTimeMillis()),
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.testTag("self_destruct_badge"),
+                        )
+                    }
+                    whenDoneSummary?.let {
+                        MetaPill(
+                            icon = Icons.Default.HourglassBottom,
+                            text = it,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     recurrence?.let {
@@ -1159,8 +1181,10 @@ private fun MetaPill(
     text: String,
     containerColor: Color,
     contentColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(8.dp),
         color = containerColor,
     ) {
