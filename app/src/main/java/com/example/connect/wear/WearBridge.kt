@@ -91,7 +91,9 @@ object WearBridge {
             if (text.isEmpty()) {
                 false
             } else {
-                repository.createNote(title = "", body = text, noteType = NoteType.TEXT)
+                val id = repository.createNote(title = "", body = text, noteType = NoteType.TEXT)
+                // Same text dictated twice: keep only the original (SHA-256 duplicate guard).
+                repository.rejectIfExactDuplicate(id)
                 true
             }
         }

@@ -252,6 +252,11 @@ class TakeoutImportEngine(
                 }
             }
 
+            // Identical content to a note you already have (SHA-256 match): reject the copy.
+            if (repository.rejectIfExactDuplicate(noteId) != null) {
+                skipped++
+                continue
+            }
             imported++
         }
 

@@ -121,6 +121,7 @@ object AssistantActions {
             noteType = NoteType.CHECKLIST,
             checklistItems = items.map { ChecklistSnapshotItem(it, false) },
         )
+        repository.rejectIfExactDuplicate(id)?.let { return Outcome(it.note.id, "You already have this list: ${it.note.title}") }
         return Outcome(id, "Created $title")
     }
 

@@ -13,6 +13,7 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteVersionEntity
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.domain.NoteContentHash
 import com.example.domain.AutoArchive
 import com.example.domain.NoteLinks
 import com.example.domain.DuplicateFinder
@@ -759,6 +760,33 @@ class NotesRepository(
     }
 
     suspend fun deleteNotePermanently(noteId: String) = dao.deleteNotePermanently(noteId)
+
+    // Exact-duplicate guard (SHA-256 of note content)
+    /** An existing note (not in Trash) whose content is identical to [noteId]'s, if any. */
+    suspend fun findExactDuplicateOf(noteId: String): NoteWithDetails? {
+        val candidate = dao.getNoteByIdOnce(noteId) ?: return null
+        val hash = NoteContentHash.of(candidate) ?: return null
+        return dao.getAllNotesWithDetailsOnce()
+            .filter { it.note.id != noteId && !it.note.isTrashed }
+            .sortedBy { it.note.createdAt }
+            .firstOrNull { NoteContentHash.of(it) == hash }
+    }
+
+    /**
+     * Rejects a newly created note that exactly duplicates an existing one: the new note is deleted
+     * and the existing note is returned so the caller can warn the user and show it instead.
+     */
+    suspend fun rejectIfExactDuplicate(newNoteId: String): NoteWithDetails? {
+        val existing = findExactDuplicateOf(newNoteId) ?: return null
+        val rejectedFiles = dao.getNoteByIdOnce(newNoteId)?.attachments.orEmpty().map { it.localPath }
+        dao.deleteNotePermanently(newNoteId)
+        // The rejected copy's media files are no longer referenced; the original keeps its own.
+        val stillUsed = existing.attachments.map { it.localPath }.toSet()
+        rejectedFiles.filter { it !in stillUsed }.forEach { path ->
+            runCatching { java.io.File(path).takeIf { it.isFile }?.delete() }
+        }
+        return existing
+    }
     suspend fun emptyTrash() = dao.emptyTrash()
 
     // Attachments
