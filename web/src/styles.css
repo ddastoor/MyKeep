@@ -466,3 +466,10 @@ code.inline { font-family: var(--mono); font-size: 13px; padding: 1px 6px; borde
 .gemini-before { background: color-mix(in srgb, var(--error) 10%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--error) 50%, transparent); }
 .gemini-after { background: color-mix(in srgb, var(--primary) 12%, transparent); }
 .gemini-task input, .gemini-change input, [data-testid="gemini-include-private"] { accent-color: var(--primary); }
+
+/* Document scan */
+.scan-pages { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0; }
+.scan-page { position: relative; margin: 0; flex: 0 0 auto; }
+.scan-page img { height: 96px; width: auto; border-radius: 6px; border: 1px solid var(--outline); display: block; }
+.scan-page figcaption { position: absolute; left: 4px; bottom: 4px; background: var(--surface, #fff); border-radius: 8px; padding: 0 6px; font-size: 12px; }
+.scan-page .icon-btn { position: absolute; top: 2px; right: 2px; background: var(--surface, #fff); }

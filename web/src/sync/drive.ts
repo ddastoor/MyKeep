@@ -22,7 +22,7 @@ export function setClientId(id: string) {
   else localStorage.removeItem('mykeep.clientId')
 }
 
-interface Token { value: string; expiresAt: number }
+interface Token { value: string; expiresAt: number; scopes?: string[] }
 let token: Token | null = (() => {
   try {
     const t = JSON.parse(sessionStorage.getItem('mykeep.token') ?? 'null') as Token | null
@@ -44,7 +44,8 @@ declare global {
             scope: string
             prompt?: string
             login_hint?: string
-            callback: (r: { access_token?: string; expires_in?: number; error?: string; error_description?: string }) => void
+            include_granted_scopes?: boolean
+            callback: (r: { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string }) => void
             error_callback?: (e: { type: string; message?: string }) => void
           }): { requestAccessToken(o?: { prompt?: string; login_hint?: string }): void }
           revoke(token: string, done?: () => void): void
@@ -69,7 +70,7 @@ function loadGis(): Promise<void> {
 }
 
 /** Opens Google's sign-in popup. Must be called from a click. */
-export async function signIn(chooseAccount = false): Promise<void> {
+export async function signIn(chooseAccount = false, extraScopes: string[] = []): Promise<void> {
   const id = clientId()
   if (!id) {
     store.setSync({ kind: 'setup', message: 'Google sign-in for the web app is not set up yet.' })
@@ -79,10 +80,11 @@ export async function signIn(chooseAccount = false): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const client = window.google!.accounts.oauth2.initTokenClient({
       client_id: id,
-      scope: SCOPES,
+      scope: [SCOPES, ...extraScopes].join(' '),
+      include_granted_scopes: true,
       callback: (r) => {
         if (r.error || !r.access_token) { reject(new Error(r.error_description || r.error || 'Google sign-in failed')); return }
-        token = { value: r.access_token, expiresAt: Date.now() + (r.expires_in ?? 3600) * 1000 }
+        token = { value: r.access_token, expiresAt: Date.now() + (r.expires_in ?? 3600) * 1000, scopes: (r.scope ?? '').split(' ').filter(Boolean) }
         sessionStorage.setItem('mykeep.token', JSON.stringify(token))
         resolve()
       },
@@ -95,6 +97,36 @@ export async function signIn(chooseAccount = false): Promise<void> {
     const info = await api<{ email?: string }>('/oauth2/v3/userinfo')
     await store.setAccount({ email: info.email ?? null, lastSyncedAt: store.getState().account.lastSyncedAt })
   } catch { /* the email is only for display */ }
+}
+
+/** True when the current sign-in already allows every one of [scopes]. */
+export function hasScopes(scopes: string[]): boolean {
+  return hasValidToken() && scopes.every((x) => token!.scopes?.includes(x))
+}
+
+/**
+ * A token for a Google API beyond Drive sync (Docs export, Tasks, Calendar, contacts). Asks Google
+ * for the extra permission the first time, so it must be called from a click.
+ */
+export async function authorize(scopes: string[]): Promise<string> {
+  if (!hasScopes(scopes)) await signIn(false, scopes)
+  if (!hasScopes(scopes)) throw new Error('Google didn\'t give MyKeep that permission. Try again and tick the box for it.')
+  return token!.value
+}
+
+/** Calls a Google API with the signed-in token; [name] is used in error messages. */
+export async function googleApi<T>(url: string, init: RequestInit = {}, name = 'Google'): Promise<T> {
+  if (!hasValidToken()) throw new Error('Google sign-in expired. Sign in again.')
+  const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token!.value}`, ...(init.headers ?? {}) } })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    if (res.status === 401) { token = null; sessionStorage.removeItem('mykeep.token') }
+    if (res.status === 403 && body.includes('SERVICE_DISABLED')) throw new HttpError(403, `The ${name} API isn't turned on for MyKeep's Google Cloud project.`)
+    if (res.status === 403 && /insufficient/i.test(body)) throw new HttpError(403, `MyKeep needs permission to use ${name}. Try again and allow access.`)
+    throw new HttpError(res.status, res.status === 401 ? 'Google sign-in expired. Sign in again.' : `${name} error ${res.status}`)
+  }
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
 }
 
 export async function signOut() {

@@ -9,7 +9,7 @@ import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen,
 import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
 import { GeminiScreen } from './ui/GeminiScreen'
-import { DrawingDialog, VoiceDialog, prepareImage } from './ui/media'
+import { DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
@@ -49,7 +49,7 @@ export function App() {
   const wide = useMediaQuery('(min-width: 840px)')
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan'>(null)
   const layout = store.useStore((s) => s.settings.layout)
   const sync = store.useStore((s) => s.sync)
   const tags = store.useStore((s) => s.tags)
@@ -204,6 +204,7 @@ export function App() {
               { label: 'Checklist', icon: 'checkbox', onClick: () => void newNote('CHECKLIST') },
               { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
               { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
+              { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
             ])}><Icon name="add" size={28} /></button>
           </div>
@@ -221,6 +222,18 @@ export function App() {
         await db.putBlob(a.id, blob)
         setCapture(null)
         await newNote('TEXT', { body: transcript, attachments: [a] }, false)
+      }} />}
+      {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
+        const atts: Attachment[] = []
+        for (const [i, b] of pages.entries()) {
+          const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+          await db.putBlob(a.id, b)
+          atts.push(a)
+        }
+        setCapture(null)
+        const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
+        store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
       }} />}
       <Toasts />
       {menu.node}

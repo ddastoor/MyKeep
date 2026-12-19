@@ -10,12 +10,14 @@ import { Icon } from './Icon'
 import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMenu, useObjectUrl } from './common'
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
 import * as whenDone from '../domain/whenDone'
-import { DrawingDialog, ImageViewer, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
+import { gmailComposeUrl } from '../domain/noteHtml'
+import { downloadHtml, sendToGoogleDocs } from '../sync/googleDocs'
+import { DrawingDialog, ImageViewer, ScanDialog, VoiceDialog, prepareImage, WebcamDialog, useWebcamForPhotos } from './media'
 import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -337,7 +339,16 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     ]),
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
+    { label: 'Send via Gmail', icon: 'mail', testId: 'menu-send-gmail', onClick: () => { window.open(gmailComposeUrl(draft.title.trim() || 'Shared from MyKeep', noteAsPlainText(draft)), '_blank', 'noopener') } },
+    { label: 'Send to Google Docs', icon: 'doc', testId: 'menu-google-docs', onClick: async () => {
+      await save()
+      try {
+        const r = await sendToGoogleDocs(draft)
+        store.toast(r.updated ? 'Google Doc updated' : 'Google Doc created', { label: 'Open', run: () => { window.open(r.url, '_blank', 'noopener') } })
+      } catch (e) { store.toast(e instanceof Error ? e.message : "Couldn't send to Google Docs") }
+    } },
     { label: 'Download as Markdown', icon: 'download', onClick: () => downloadMarkdown(draft) },
+    { label: 'Download as HTML', icon: 'download', testId: 'menu-download-html', onClick: () => downloadHtml(draft) },
     { label: 'Print or save as PDF', icon: 'download', onClick: () => window.print() },
     ...(typeof navigator.share === 'function' ? [{ label: 'Share…', icon: 'share', onClick: () => navigator.share({ title: draft.title || 'Note', text: noteAsPlainText(draft) }).catch(() => undefined) }] : []),
     { label: 'Version history', icon: 'history', divider: true, onClick: () => setPanel('history') },
@@ -561,6 +572,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
             <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
+            <button type="button" className="icon-btn" aria-label="Scan a document" title="Scan" data-testid="tool-scan" onClick={() => setPanel('scan')}><Icon name="scan" /></button>
             <button type="button" className="icon-btn" aria-label="Add sketch drawing" title="Sketch" data-testid="tool-drawing" onClick={() => setPanel('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="Add voice note" title="Voice note" data-testid="tool-voice" onClick={() => setPanel('voice')}><Icon name="mic" /></button>
             </>}
@@ -587,6 +599,18 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <WebcamDialog onClose={() => setPanel(null)} onSave={async (photo) => {
         await addFiles([new File([photo], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
+        setPanel(null)
+      }} />}
+      {panel === 'scan' && <ScanDialog onClose={() => setPanel(null)} onSave={async (pages) => {
+        if (modeRef.current !== 'edit') { store.toast(READ_ONLY_MESSAGE); return }
+        const atts: Attachment[] = []
+        for (const [i, b] of pages.entries()) {
+          const att: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+          await db.putBlob(att.id, b)
+          atts.push(att)
+        }
+        await commit({ attachments: [...draftRef.current.attachments, ...atts] })
+        store.toast(pages.length === 1 ? 'Added 1 scanned page' : `Added ${pages.length} scanned pages`)
         setPanel(null)
       }} />}
       {panel === 'drawing' && <DrawingDialog onClose={() => setPanel(null)} onSave={async (png, strokes) => {
