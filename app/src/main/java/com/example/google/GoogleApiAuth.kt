@@ -1,5 +1,6 @@
 package com.example.google
 
+import android.accounts.Account
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
@@ -7,6 +8,8 @@ import android.content.Intent
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
+import com.example.data.preferences.UserPreferencesRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -34,12 +37,23 @@ sealed class GoogleAuthResult {
  */
 object GoogleApiAuth {
 
-    suspend fun request(context: Context, scopes: List<String>): GoogleAuthResult =
+    /**
+     * Asks for [scopes] on the Google account MyKeep is signed in with (from the first-launch
+     * sign-in), so Tasks, Docs and Gmail use the same account as Drive sync.
+     */
+    suspend fun request(context: Context, scopes: List<String>): GoogleAuthResult {
+        val email = runCatching {
+            UserPreferencesRepository(context.applicationContext).preferencesFlow.first().signedInEmail
+        }.getOrNull()
+        return request(context, scopes, email)
+    }
+
+    private suspend fun request(context: Context, scopes: List<String>, accountEmail: String?): GoogleAuthResult =
         suspendCancellableCoroutine { cont ->
             runCatching {
-                val request = AuthorizationRequest.Builder()
-                    .setRequestedScopes(scopes.map { Scope(it) })
-                    .build()
+                val builder = AuthorizationRequest.Builder().setRequestedScopes(scopes.map { Scope(it) })
+                if (accountEmail != null) builder.setAccount(Account(accountEmail, "com.google"))
+                val request = builder.build()
                 Identity.getAuthorizationClient(context)
                     .authorize(request)
                     .addOnSuccessListener { result ->

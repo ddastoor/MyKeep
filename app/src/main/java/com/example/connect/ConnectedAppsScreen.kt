@@ -141,7 +141,7 @@ fun ConnectedAppsScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                GoogleAppsCard(onShowMessage = onShowMessage, onOpenPerson = { openPerson = it })
+                GoogleAppsCard(repository = repository, onShowMessage = onShowMessage, onOpenPerson = { openPerson = it })
                 PlacesCard(
                     places = places.places,
                     links = places.links,
@@ -181,6 +181,7 @@ fun ConnectedAppsScreen(
         openPerson?.let { person ->
             PersonNotesDialog(
                 person = person,
+                repository = repository,
                 onDismiss = { openPerson = null },
                 onOpenNote = { id -> openPerson = null; onOpenNote(id) },
                 onShowMessage = onShowMessage,

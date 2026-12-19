@@ -58,6 +58,7 @@ import com.example.data.local.MyKeepDatabase
 import com.example.data.local.NoteContactEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.NoteWithDetails
+import com.example.data.repository.NotesRepository
 import com.example.google.GoogleApiAuth
 import com.example.google.GoogleAuthResult
 import com.example.google.GoogleScopes
@@ -91,14 +92,14 @@ private fun Context.launchSafely(intent: Intent, onFail: (String) -> Unit) {
 @Composable
 fun GoogleLinksStrip(
     note: NoteEntity,
+    repository: NotesRepository,
     onShowMessage: (String) -> Unit,
     onOpenPerson: (NoteContactEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dao = remember { MyKeepDatabase.getInstance(context).dao() }
-    val people by remember(note.id) { dao.observeContactsForNote(note.id) }.collectAsState(initial = emptyList())
+    val people by remember(note.id) { repository.observeContactsForNote(note.id) }.collectAsState(initial = emptyList())
     val event = EventNotes.describe(note)
     if (event == null && note.googleDocId == null && note.sourceUrl == null && people.isEmpty()) return
 
@@ -164,6 +165,7 @@ fun GoogleLinksStrip(
 @Composable
 fun GoogleAppsNoteDialog(
     details: NoteWithDetails,
+    repository: NotesRepository,
     onDismiss: () -> Unit,
     onMention: (name: String) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -179,7 +181,7 @@ fun GoogleAppsNoteDialog(
         exporting = true
         scope.launch {
             // Re-read so edits saved just before sending are included (locked notes never get here).
-            val fresh = dao.getNoteByIdOnce(details.note.id)?.takeIf { !it.note.isLocked } ?: details
+            val fresh = repository.getNoteOnce(details.note.id)?.takeIf { !it.note.isLocked } ?: details
             GoogleDocsExport(dao).send(fresh, token)
                 .onSuccess { result ->
                     onShowMessage(if (result.updatedExisting) "Updated the Google Doc" else "Sent to Google Docs")
@@ -206,7 +208,7 @@ fun GoogleAppsNoteDialog(
             onShowMessage("Couldn't read that contact")
         } else {
             scope.launch {
-                ContactMentions.link(dao, details.note.id, picked)
+                ContactMentions.link(repository, details.note.id, picked)
                 onMention(picked.displayName)
                 onShowMessage("Mentioned ${picked.displayName}")
                 onDismiss()
@@ -233,7 +235,10 @@ fun GoogleAppsNoteDialog(
         onDismissRequest = onDismiss,
         title = { Text("Google apps") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 ActionRow(
                     icon = { Icon(Icons.Default.Event, contentDescription = null) },
                     title = if (details.note.attachedEventId != null) "Attach to a different event" else "Attach to a calendar event",
@@ -375,14 +380,14 @@ fun EventPickerDialog(onDismiss: () -> Unit, onPick: (MeetingEvent) -> Unit) {
 @Composable
 fun PersonNotesDialog(
     person: NoteContactEntity,
+    repository: NotesRepository,
     onDismiss: () -> Unit,
     onOpenNote: (String) -> Unit,
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val dao = remember { MyKeepDatabase.getInstance(context).dao() }
-    val links by remember { dao.observeAllNoteContacts() }.collectAsState(initial = emptyList())
-    val notes by remember { dao.observeAllNotesWithDetails() }.collectAsState(initial = emptyList())
+    val links by remember { repository.observeAllNoteContacts() }.collectAsState(initial = emptyList())
+    val notes by repository.allNotesFlow.collectAsState(initial = emptyList())
     val noteIds = links.filter { it.contactKey == person.contactKey }.map { it.noteId }.toSet()
     val mentioned = notes.filter { it.note.id in noteIds && !it.note.isTrashed }
     MyKeepModalDialog(

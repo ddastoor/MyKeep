@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.connect.ConnectGraph
 import com.example.data.local.MyKeepDatabase
 import com.example.data.local.NoteContactEntity
+import com.example.data.repository.NotesRepository
 import com.example.google.GoogleApiAuth
 import com.example.google.GoogleAppsSettings
 import com.example.google.GoogleAppsState
@@ -58,6 +59,7 @@ import java.util.Date
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoogleAppsCard(
+    repository: NotesRepository,
     onShowMessage: (String) -> Unit,
     onOpenPerson: (NoteContactEntity) -> Unit,
     modifier: Modifier = Modifier,
@@ -68,8 +70,8 @@ fun GoogleAppsCard(
     val settings = remember { GoogleAppsSettings(app) }
     val state by settings.state.collectAsState(initial = GoogleAppsState())
     val dao = remember { MyKeepDatabase.getInstance(app).dao() }
-    val linkedTasks by remember { dao.observeGoogleTaskLinkCount() }.collectAsState(initial = 0)
-    val contacts by remember { dao.observeAllNoteContacts() }.collectAsState(initial = emptyList())
+    val linkedTasks by remember { repository.observeGoogleTaskLinkCount() }.collectAsState(initial = 0)
+    val contacts by remember { repository.observeAllNoteContacts() }.collectAsState(initial = emptyList())
     var syncing by remember { mutableStateOf(false) }
 
     fun runTasksSync(token: String) {

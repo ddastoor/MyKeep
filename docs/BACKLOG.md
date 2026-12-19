@@ -31,7 +31,7 @@ A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from
 
 ## Google app integrations
 
-Requested by DD on 2026-12-19. Status: backlog, approved to build.
+Requested by DD on 2026-12-19. Status: **built in 1.4.0** (all six). How to use them: docs/connected-apps.md.
 
 1. **Google Tasks sync.** Checklist items with a due date appear in Google Tasks (and so in the
    Calendar and Gmail side panels); ticking them off on either side syncs both ways.

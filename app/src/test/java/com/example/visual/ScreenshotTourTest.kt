@@ -1,5 +1,6 @@
 package com.example.visual
 
+import com.example.data.local.NoteContactEntity
 import android.content.Context
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -331,5 +332,36 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
             .performTouchInput { longClick() }
         waitForTag("multi_select_bar")
         shot("12_multi_select")
+    }
+
+    @Test
+    fun googleApps() {
+        runBlocking {
+            val dao = db.dao()
+            dao.setAttachedEvent(checklistNoteId, 7L, "Weekly planning with the whole team", 1_800_000_000_000L)
+            dao.setGoogleDocId(checklistNoteId, "doc123")
+            dao.setNoteSource(checklistNoteId, "https://mail.google.com/mail/u/0/#search/x", "Gmail: Your order has shipped")
+            repository.linkContact(NoteContactEntity(checklistNoteId, "k1", "Shehnaz Dastoor", "+91 98200 00000"))
+            repository.linkContact(NoteContactEntity(longNoteId, "k1", "Shehnaz Dastoor", "+91 98200 00000"))
+        }
+        launch()
+        openNote(checklistNoteId, "Groceries")
+        waitForTag("google_links_strip")
+        shot("50_google_links")
+        clickTag("note_overflow_button")
+        clickTag("menu_google_apps")
+        waitForTag("google_action_send_docs")
+        shot("51_google_apps_menu")
+    }
+
+    @Test
+    fun connectedAppsWithGoogle() {
+        runBlocking {
+            repository.linkContact(NoteContactEntity(checklistNoteId, "k1", "Shehnaz Dastoor", "+91 98200 00000"))
+        }
+        launch()
+        if (!openDrawerItem("drawer_connect")) return
+        waitForTag("google_apps_card")
+        shot("52_connected_apps_google")
     }
 }

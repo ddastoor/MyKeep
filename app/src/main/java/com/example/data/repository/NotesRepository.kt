@@ -5,6 +5,7 @@ import com.example.data.local.AttachmentEntity
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.CrossAppSyncLogEntity
 import com.example.data.local.MyKeepDao
+import com.example.data.local.NoteContactEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.NoteTagCrossRef
 import com.example.data.local.NoteTemplateEntity
@@ -333,6 +334,12 @@ class NotesRepository(
             updateLinksAfterRename(note.id, oldTitle, updated.title)
         }
     }
+
+    // --- Google apps (see com.example.google) ---
+    fun observeContactsForNote(noteId: String): Flow<List<NoteContactEntity>> = dao.observeContactsForNote(noteId)
+    fun observeAllNoteContacts(): Flow<List<NoteContactEntity>> = dao.observeAllNoteContacts()
+    fun observeGoogleTaskLinkCount(): Flow<Int> = dao.observeGoogleTaskLinkCount()
+    suspend fun linkContact(contact: NoteContactEntity) = dao.upsertNoteContact(contact)
 
     /** Links people already known from other notes whose "@Name" is typed in [body]. */
     private suspend fun linkKnownMentions(noteId: String, body: String) {

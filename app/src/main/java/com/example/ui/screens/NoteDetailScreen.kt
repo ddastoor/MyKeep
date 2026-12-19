@@ -1298,6 +1298,7 @@ fun NoteDetailScreen(
             // Calendar event, Google Doc, Gmail source and @mentioned people
             GoogleLinksStrip(
                 note = currentDetails.note,
+                repository = viewModel.repository,
                 onShowMessage = { viewModel.emitMessage(it) },
                 onOpenPerson = { openPerson = it },
             )
@@ -1406,6 +1407,7 @@ fun NoteDetailScreen(
     if (showGoogleAppsDialog) {
         GoogleAppsNoteDialog(
             details = currentDetails,
+            repository = viewModel.repository,
             onDismiss = { showGoogleAppsDialog = false },
             onShowMessage = { viewModel.emitMessage(it) },
             beforeExport = { if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false) },
@@ -1429,6 +1431,7 @@ fun NoteDetailScreen(
     openPerson?.let { person ->
         PersonNotesDialog(
             person = person,
+            repository = viewModel.repository,
             onDismiss = { openPerson = null },
             onOpenNote = { id ->
                 openPerson = null

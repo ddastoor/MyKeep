@@ -6,8 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
 import androidx.activity.result.contract.ActivityResultContract
-import com.example.data.local.MyKeepDao
 import com.example.data.local.NoteContactEntity
+import com.example.data.repository.NotesRepository
 
 /** A person picked from Google Contacts. */
 data class PickedContact(val lookupKey: String, val displayName: String, val phone: String)
@@ -61,8 +61,8 @@ object ContactMentions {
         }
     }
 
-    suspend fun link(dao: MyKeepDao, noteId: String, contact: PickedContact) {
-        dao.upsertNoteContact(
+    suspend fun link(repository: NotesRepository, noteId: String, contact: PickedContact) {
+        repository.linkContact(
             NoteContactEntity(noteId = noteId, contactKey = contact.lookupKey, displayName = contact.displayName, phone = contact.phone)
         )
     }
