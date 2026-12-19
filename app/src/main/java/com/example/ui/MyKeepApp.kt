@@ -41,6 +41,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
+import com.example.ui.screens.MeetingNotesScreen
+import com.example.ui.screens.DuplicateFinderScreen
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.SnackbarDuration
@@ -102,6 +106,8 @@ object Routes {
     const val TAKEOUT = "takeout"
     const val SYNC = "sync"
     const val VAULT = "vault"
+    const val DUPLICATES = "duplicates"
+    const val MEETING_NOTES = "meeting_notes"
     const val DRAWING = "drawing/{noteId}"
     const val VOICE = "voice/{noteId}"
     const val TIMELINE = "timeline"
@@ -324,6 +330,27 @@ fun MyKeepApp(
                                 },
                                 onSaveCustomTemplate = viewModel::saveCustomTemplate,
                                 onDeleteTemplate = viewModel::deleteTemplate,
+                                onOpenMeetingNotes = { navController.navigate(Routes.MEETING_NOTES) },
+                            )
+                        }
+
+                        composable(Routes.MEETING_NOTES) {
+                            MeetingNotesScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onNoteCreated = { id ->
+                                    navController.navigate(Routes.noteDetail(id, startInEditMode = true)) {
+                                        popUpTo(Routes.HOME)
+                                    }
+                                },
+                            )
+                        }
+
+                        composable(Routes.DUPLICATES) {
+                            DuplicateFinderScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                             )
                         }
 
@@ -489,6 +516,12 @@ fun MyKeepApp(
                             onClick = { navController.navigate(Routes.TEMPLATES) },
                             icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Templates") },
                             label = { Text("Templates") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.DUPLICATES) },
+                            icon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicates") },
+                            label = { Text("Duplicates") },
                         )
                         NavigationRailItem(
                             selected = false,
@@ -734,6 +767,20 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.TEMPLATES) },
                 modifier = Modifier.testTag("drawer_templates"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Meeting Notes from Calendar") },
+                icon = { Icon(Icons.Default.Event, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.MEETING_NOTES) },
+                modifier = Modifier.testTag("drawer_meeting_notes"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Duplicate Finder") },
+                icon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.DUPLICATES) },
+                modifier = Modifier.testTag("drawer_duplicates"),
             )
             NavigationDrawerItem(
                 label = { Text("Google Takeout Import") },

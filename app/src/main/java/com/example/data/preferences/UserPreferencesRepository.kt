@@ -30,6 +30,8 @@ data class UserPreferences(
     /** Archive notes not opened for this many months; 0 turns auto-archive off. */
     val autoArchiveMonths: Int = 0,
     val autoArchiveLastRunAt: Long = 0L,
+    /** Ticking a checklist item moves it below the open items. */
+    val moveCheckedToBottom: Boolean = true,
 )
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
@@ -48,6 +50,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
         val AUTO_ARCHIVE_MONTHS = intPreferencesKey("auto_archive_months")
         val AUTO_ARCHIVE_LAST_RUN = longPreferencesKey("auto_archive_last_run")
+        val MOVE_CHECKED_TO_BOTTOM = booleanPreferencesKey("move_checked_to_bottom")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -63,6 +66,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             lockCheckboxesInReadMode = prefs[Keys.LOCK_CHECKBOXES_READ] ?: false,
             autoArchiveMonths = prefs[Keys.AUTO_ARCHIVE_MONTHS] ?: 0,
             autoArchiveLastRunAt = prefs[Keys.AUTO_ARCHIVE_LAST_RUN] ?: 0L,
+            moveCheckedToBottom = prefs[Keys.MOVE_CHECKED_TO_BOTTOM] ?: true,
         )
     }
 
@@ -84,6 +88,10 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setAutoArchiveLastRunAt(millis: Long) {
         dataStore.edit { it[Keys.AUTO_ARCHIVE_LAST_RUN] = millis }
+    }
+
+    suspend fun setMoveCheckedToBottom(enabled: Boolean) {
+        dataStore.edit { it[Keys.MOVE_CHECKED_TO_BOTTOM] = enabled }
     }
 
     suspend fun setAutoSyncCalendar(enabled: Boolean) {

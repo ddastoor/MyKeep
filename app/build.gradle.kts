@@ -119,6 +119,10 @@ tasks.register("printVersion") {
   }
 }
 
+// Room writes each database version's schema to app/schemas. Commit them: MyKeepMigrationTest
+// builds old databases from these files to check that migrations keep users' notes.
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 // Some unused dependencies are commented out below instead of being removed.

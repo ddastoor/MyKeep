@@ -1,0 +1,138 @@
+package com.example
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.ALL_MIGRATIONS
+import com.example.data.local.MyKeepDatabase
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+
+/**
+ * Checks that app updates keep users' notes. Each test builds a database exactly as an older app
+ * version created it, from the schema Room exported for that version (app/schemas), then opens
+ * it with the current app database and its migrations. Room validates every table against the
+ * current entities on open, so a missing or wrong migration fails here instead of wiping data.
+ */
+@RunWith(RobolectricTestRunner::class)
+class MyKeepMigrationTest {
+
+    private val dbName = "migration-test.db"
+    private lateinit var context: Context
+
+    @Before
+    fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        context.deleteDatabase(dbName)
+    }
+
+    @After
+    fun teardown() {
+        context.deleteDatabase(dbName)
+    }
+
+    private fun schemaFile(version: Int): File {
+        val relative = "schemas/${MyKeepDatabase::class.java.name}/$version.json"
+        // Unit tests run from the module directory; fall back to the project root.
+        return listOf(File(relative), File("app/$relative")).first { it.exists() }
+    }
+
+    /** Creates [dbName] the way the app at [version] created it, then runs [seed] on it. */
+    private fun createDatabaseAtVersion(version: Int, seed: SQLiteDatabase.() -> Unit) {
+        val schema = JSONObject(schemaFile(version).readText()).getJSONObject("database")
+        val db = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(dbName).apply { parentFile?.mkdirs() }, null)
+        db.use {
+            val entities = schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                it.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.optJSONArray("indices")
+                if (indices != null) {
+                    for (j in 0 until indices.length()) {
+                        it.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                    }
+                }
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) it.execSQL(setup.getString(i))
+            it.version = version
+            it.seed()
+        }
+    }
+
+    private fun openCurrent(): MyKeepDatabase = Room.databaseBuilder(context, MyKeepDatabase::class.java, dbName)
+        .addMigrations(*ALL_MIGRATIONS)
+        .allowMainThreadQueries()
+        .build()
+
+    @Test
+    fun `every past schema version is exported`() {
+        val db = openCurrent()
+        val current = try { db.openHelper.readableDatabase.version } finally { db.close() }
+        // Each version after the first also needs a migration from the one before it.
+        assertEquals(current - 1, ALL_MIGRATIONS.size)
+        (1..current).forEach { assertTrue("missing schema $it", schemaFile(it).exists()) }
+    }
+
+    @Test
+    fun `a version 1 database is migrated with its notes, checklist and tags intact`() {
+        createDatabaseAtVersion(1) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   locationRadiusMeters, isGeofenceActive, autoSyncCalendar, createdAt, updatedAt, isDirty)
+                   VALUES ('n1', 'Packing', 'Kept across the update', 'CHECKLIST', 'GREEN', 1, 0, 0, 0, 150.0, 0, 0, 100, 200, 0)"""
+            )
+            execSQL("INSERT INTO checklist_items (id, noteId, text, isChecked, sortOrder, indentLevel) VALUES ('i1', 'n1', 'Passport', 1, 0, 0)")
+            execSQL("INSERT INTO tags (id, name, parentId, colorHex, createdAt) VALUES ('t1', 'Travel', NULL, 0, 1)")
+            execSQL("INSERT INTO note_tag_cross_ref (noteId, tagId) VALUES ('n1', 't1')")
+        }
+
+        val db = openCurrent()
+        try {
+            val details = runBlocking { db.dao().getNoteByIdOnce("n1") }!!
+            assertEquals("Packing", details.note.title)
+            assertEquals("Kept across the update", details.note.body)
+            assertTrue(details.note.isPinned)
+            assertEquals(listOf("Passport" to true), details.sortedChecklist.map { it.text to it.isChecked })
+            assertEquals(listOf("Travel"), details.tags.map { it.name })
+            assertNull(details.note.recurrenceRule)
+            assertNull(details.note.nextResetAt)
+            assertNull(details.note.lastResetAt)
+            assertEquals(200L, details.note.lastOpenedAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a version 2 database gains lastOpenedAt from each note's edit date`() {
+        createDatabaseAtVersion(2) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   locationRadiusMeters, isGeofenceActive, autoSyncCalendar, createdAt, updatedAt, isDirty, recurrenceRule)
+                   VALUES ('n2', 'Weekly shop', 'Milk', 'TEXT', 'DEFAULT', 0, 0, 0, 0, 150.0, 0, 0, 100, 5000, 0, 'WEEKLY')"""
+            )
+        }
+
+        val db = openCurrent()
+        try {
+            val note = runBlocking { db.dao().getNoteByIdOnce("n2") }!!.note
+            assertEquals("Weekly shop", note.title)
+            assertEquals("WEEKLY", note.recurrenceRule)
+            assertEquals(5000L, note.lastOpenedAt)
+        } finally {
+            db.close()
+        }
+    }
+}

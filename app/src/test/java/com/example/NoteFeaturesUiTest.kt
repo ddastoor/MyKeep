@@ -219,10 +219,10 @@ class NoteFeaturesUiTest {
 
     @Test
     fun `version history compares a version before restoring it`() {
-        val id = runBlocking { repository.createNote(title = "Recipe", body = "flour\nsugar") }
+        val id = runBlocking { repository.createNote(title = "Recipe", body = "flour") }
         runBlocking {
             val n = repository.getNoteOnce(id)!!
-            repository.saveNoteEdits(n.note, n.sortedChecklist, recordVersion = true, versionLabel = "First")
+            repository.saveNoteEdits(n.note.copy(body = "flour\nsugar"), n.sortedChecklist, recordVersion = true, versionLabel = "First")
             repository.saveNoteEdits(n.note.copy(body = "flour\nhoney"), n.sortedChecklist, recordVersion = true, versionLabel = "Second")
         }
         launchApp(openNoteId = id)
@@ -249,8 +249,8 @@ class NoteFeaturesUiTest {
         composeRule.onNodeWithTag("drawer_auto_archive").performClick()
         waitForTag("auto_archive_option_6")
         composeRule.onNodeWithTag("auto_archive_option_6").performClick()
-        composeRule.waitUntil(4_000L) {
-            runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths } == 6
-        }
+        // The drawer badge reflects the saved setting.
+        waitForText("Auto 6mo")
+        assertEquals(6, runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths })
     }
 }

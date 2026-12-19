@@ -36,6 +36,10 @@ interface MyKeepDao {
     @Query("SELECT * FROM notes WHERE sourceFingerprint = :fingerprint LIMIT 1")
     suspend fun findNoteByFingerprint(fingerprint: String): NoteEntity?
 
+    @Transaction
+    @Query("SELECT * FROM notes WHERE recurrenceRule IS NOT NULL AND nextResetAt IS NOT NULL AND nextResetAt <= :now AND isTrashed = 0")
+    suspend fun getNotesDueForReset(now: Long): List<NoteWithDetails>
+
     @Upsert
     suspend fun upsertNote(note: NoteEntity)
 
@@ -160,24 +164,13 @@ interface MyKeepDao {
         NoteTemplateEntity::class,
         CrossAppSyncLogEntity::class,
     ],
-    version = 2,
-    exportSchema = false
+    version = 3,
+    exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
     abstract fun dao(): MyKeepDao
 
     companion object {
-        /** Version 1 to 2: adds notes.lastOpenedAt for auto-archive. Existing notes start at their edit date. */
-        val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE notes ADD COLUMN lastOpenedAt INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("UPDATE notes SET lastOpenedAt = updatedAt")
-            }
-        }
-
-        /** Every migration, in order. Add new ones here when the schema version goes up. */
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
-
         @Volatile
         private var INSTANCE: MyKeepDatabase? = null
 
@@ -198,3 +191,27 @@ abstract class MyKeepDatabase : RoomDatabase() {
                 .build()
     }
 }
+
+/** v1 → v2: recurring notes (schedule, next and last reset time on each note). */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN recurrenceRule TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN nextResetAt INTEGER")
+        db.execSQL("ALTER TABLE notes ADD COLUMN lastResetAt INTEGER")
+    }
+}
+
+/**
+ * Every schema migration, in order. Room keeps user data across app updates only if each version
+ * step has a migration here: bump the @Database version, add a Migration and list it, and add a
+ * test in MyKeepMigrationTest against the exported schema in app/schemas.
+ */
+/** v2 → v3: notes.lastOpenedAt for auto-archive. Existing notes count as opened when last edited. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN lastOpenedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE notes SET lastOpenedAt = updatedAt")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
