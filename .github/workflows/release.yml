@@ -79,7 +79,9 @@ jobs:
       - name: Build APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          # The release keystore is PKCS12, where the key password is always the store password,
+          # so reuse it rather than depending on a second secret that must match exactly.
+          KEY_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           APK_NAME: ${{ steps.version.outputs.APK_NAME }}
         run: |
           if [ "$HAS_RELEASE_KEY" = "true" ]; then
@@ -106,7 +108,7 @@ jobs:
 
       - name: Explain skipped release
         if: github.event_name != 'pull_request' && env.HAS_RELEASE_KEY != 'true'
-        run: echo "::warning::No release signing key in repo secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD), so no GitHub Release was published. Add them and re-run this workflow."
+        run: echo "::warning::No release signing key in repo secrets (KEYSTORE_BASE64, STORE_PASSWORD), so no GitHub Release was published. Add them and re-run this workflow."
 
       - uses: actions/upload-artifact@v7
         with:
