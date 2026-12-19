@@ -13,6 +13,8 @@ import { noteContentHash } from './domain/contentHash'
 import * as gemini from './domain/gemini'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
+import { webDeviceName, resolveConflict, parseConflict, type Resolution } from './domain/reliability'
+import { replaceInNote, togglePinInTag, type FindOptions } from './domain/editing'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -28,9 +30,21 @@ export interface Settings {
   signInPromptDone: boolean
   /** Searches saved from the filter bar; kept on this device only. */
   savedSearches: SavedSearch[]
+  /** The browser underlines misspelt words while typing. */
+  spellCheck: boolean
+  /** Start each sentence with a capital letter while typing. */
+  autoCapitalize: boolean
+  /** Cards show only titles (for use in public). */
+  hidePreviews: boolean
+  /** Weekly JSON backup to a Google Drive folder, keeping the last 8. */
+  backupWeekly: boolean
+  backupFolder: string
+  lastBackupAt: number | null
+  lastBackupError: string
 }
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false, savedSearches: [],
+  spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '',
 }
 
 export type SyncStatus =
@@ -211,7 +225,12 @@ export function dismissToast(id: number) {
 }
 
 // ---------------- Notes ----------------
-async function writeStored(list: Note[], opened?: Record<string, Note>) {
+const DEVICE = webDeviceName()
+export function deviceName(): string { return DEVICE }
+
+/** Saves notes changed on this device: they are stamped with this device and wait for the next sync. */
+async function writeStored(changed: Note[], opened?: Record<string, Note>) {
+  const list = changed.map((n) => ({ ...n, lastEditedBy: DEVICE, dirty: true }))
   await db.putNotes(list)
   const byId = new Map(list.map((n) => [n.id, n]))
   const existing = new Set(state.stored.map((n) => n.id))
@@ -220,13 +239,15 @@ async function writeStored(list: Note[], opened?: Record<string, Note>) {
 }
 
 /** Saves the opened (plain) form of a note, sealing it when it is locked or sensitive. */
-export async function saveNote(plain: Note, opts: { recordVersion?: boolean; label?: string; touch?: boolean } = {}) {
+export async function saveNote(plain: Note, opts: { recordVersion?: boolean; label?: string; touch?: boolean; clearConflict?: boolean } = {}) {
   const prev = state.stored.find((n) => n.id === plain.id)
   const prevPlain = prev ? display(prev) : undefined
   const note: Note = {
     ...plain,
     // When-done state is managed by setWhenDone and the sweep, never by an editor's older copy.
     ...(prev ? { whenDone: prev.whenDone, expiresAt: prev.expiresAt, doneAt: prev.doneAt, destructAt: prev.destructAt } : {}),
+    // So are tag pins and a sync conflict, which an open editor's copy may not have seen yet.
+    ...(prev ? { pinnedInTags: prev.pinnedInTags ?? [], conflict: opts.clearConflict ? null : prev.conflict ?? null } : {}),
     checklist: plain.checklist.map((c, i) => ({ ...c, sortOrder: i })),
     updatedAt: opts.touch === false ? plain.updatedAt : Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1),
   }
@@ -1005,4 +1026,62 @@ export async function replaceAllData(notes: Note[], tags: Tag[]) {
 export async function signOutAndForget() {
   await db.clearAll()
   location.reload()
+}
+
+// ---------------- Editing, navigation and reliability (features 33–50) ----------------
+/** Notes uploaded in a sync (with the time each had then) are clean again unless edited since. */
+export async function markSynced(uploaded: Map<string, number>) {
+  const list = state.stored.filter((n) => n.dirty && uploaded.get(n.id) === n.updatedAt).map((n) => ({ ...n, dirty: false }))
+  if (!list.length) return
+  await db.putNotes(list)
+  const byId = new Map(list.map((n) => [n.id, n]))
+  set({ stored: state.stored.map((n) => byId.get(n.id) ?? n) })
+}
+
+/** Replaces text in many notes at once (private notes only while they are open). Returns notes and matches changed. */
+export async function replaceAcrossNotes(ids: string[], query: string, replacement: string, opts: FindOptions = {}): Promise<{ notes: number; matches: number }> {
+  let notes = 0
+  let matches = 0
+  const before: Note[] = []
+  for (const id of ids) {
+    const stored = state.stored.find((n) => n.id === id)
+    if (!stored || !isOpen(stored)) continue
+    const plain = display(stored)
+    const r = replaceInNote(plain, query, replacement, opts)
+    if (!r.count) continue
+    before.push(plain)
+    await saveNote(r.note, { recordVersion: true, label: `Replaced “${query}” with “${replacement}”` })
+    notes++
+    matches += r.count
+  }
+  if (notes) {
+    toast(`Replaced ${matches} match${matches === 1 ? '' : 'es'} in ${notes} note${notes === 1 ? '' : 's'}`, {
+      label: 'Undo', run: async () => { for (const b of before) await saveNote(b, { recordVersion: true, label: 'Undid replace' }) },
+    })
+  }
+  return { notes, matches }
+}
+
+/** Pins or unpins a note inside one tag's view (the main Pinned section is separate). */
+export async function togglePinnedInTag(id: string, tagId: string) {
+  const n = state.stored.find((x) => x.id === id)
+  if (!n) return
+  const pinnedInTags = togglePinInTag(n, tagId)
+  await writeStored([{ ...n, pinnedInTags, updatedAt: Math.max(Date.now(), n.updatedAt + 1) }])
+  toast(pinnedInTags.includes(tagId) ? `Pinned in ${tagPath(tagId)}` : `Unpinned from ${tagPath(tagId)}`)
+}
+
+/** Settles a sync conflict: keep this copy, take the other, keep both, or merge them. */
+export async function resolveNoteConflict(id: string, how: Resolution): Promise<Note | null> {
+  const stored = state.stored.find((n) => n.id === id)
+  if (!stored) return null
+  const other = parseConflict(stored.conflict)
+  const current = display(stored)
+  if (!other) { await saveNote(current, { clearConflict: true }); return null }
+  const r = resolveConflict(current, other, how)
+  await saveNote(r.note, { clearConflict: true, recordVersion: how !== 'mine', label: how === 'theirs' ? `Took the version from ${other.device}` : how === 'merge' ? 'Merged both versions' : 'Kept this version' })
+  let copy: Note | null = null
+  if (r.copy) copy = await createNote(r.copy, `Copy from ${other.device}`)
+  toast(how === 'mine' ? 'Kept this version' : how === 'theirs' ? `Using the version from ${other.device}` : how === 'both' ? 'Kept both versions' : 'Merged both versions')
+  return copy
 }

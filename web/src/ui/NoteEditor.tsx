@@ -22,9 +22,12 @@ import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 import { NoteInsights } from './insights'
+import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, useNoteSyncState } from './editingTools'
+import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
+import { downloadCsv, exportToSheets } from '../sync/googleExtras'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -108,6 +111,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     textarea: () => bodyRef.current,
     onChange: (text, pos) => { edit({ body: text }, false); setCursor(pos) },
   })
+  const [findOpen, setFindOpen] = useState(false)
+  const [tableEdit, setTableEdit] = useState<null | { index: number | null; rows: string[][] }>(null)
+  const settings = store.useStore((s) => s.settings)
+  const syncState = useNoteSyncState(live)
   useAutoGrow(titleRef, draft.title + mode)
   useAutoGrow(bodyRef, draft.body + mode + focus)
 
@@ -223,6 +230,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save({ recordVersion: true }) }
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) { e.preventDefault(); setFindOpen(true) }
       else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (mode === 'edit') void toRead(); else if (!draft.isTrashed) setMode('edit') }
       else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Digit8' && target.dataset.itemId) { e.preventDefault(); toggleItem(target.dataset.itemId) }
       else if (!typing && mode === 'read' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -327,6 +335,108 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(ca, cb) })
   }
 
+  // ---------- find and replace ----------
+  /** The fields searched, in order: title, text, then each list item. */
+  const fields = (): { kind: 'title' | 'body' | 'item'; id?: string; text: string }[] => [
+    { kind: 'title', text: draftRef.current.title }, { kind: 'body', text: draftRef.current.body },
+    ...sortedChecklist(draftRef.current).map((c) => ({ kind: 'item' as const, id: c.id, text: c.text })),
+  ]
+  const locate = (find: string, opts: FindOptions, index: number) => {
+    let i = index
+    for (const f of fields()) {
+      const ms = findMatches(f.text, find, opts)
+      if (i < ms.length) return { field: f, match: ms[i] }
+      i -= ms.length
+    }
+    return null
+  }
+  const focusMatch = (find: string, opts: FindOptions, index: number) => {
+    const hit = locate(find, opts, index)
+    if (!hit) return
+    if (modeRef.current !== 'edit') {
+      // READ mode: scroll the text that holds the match into view.
+      const el = hit.field.kind === 'title' ? document.querySelector('[data-testid="read-title"]') : document.querySelector('[data-testid="read-body"], [data-testid="checklist"]')
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return
+    }
+    const el = hit.field.kind === 'title' ? titleRef.current : hit.field.kind === 'body' ? bodyRef.current : document.querySelector<HTMLTextAreaElement>(`textarea[data-item-id="${hit.field.id}"]`)
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(hit.match.start, hit.match.end)
+    // The textarea grows with its text, so scroll the editor to the matched line.
+    const scroller = document.querySelector('.editor-scroll')
+    if (scroller) {
+      const line = el.value.slice(0, hit.match.start).split('\n').length - 1
+      const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24
+      const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + line * lineHeight
+      if (top < 40 || top > scroller.clientHeight - 60) scroller.scrollBy({ top: top - scroller.clientHeight / 3 })
+    }
+    // Keep typing in the find box.
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-testid="find-input"]')?.focus())
+  }
+  const replaceAll = (find: string, replacement: string, opts: FindOptions) => {
+    const r = replaceInNote(draftRef.current, find, replacement, opts)
+    if (!r.count) return
+    edit({ title: r.note.title, body: r.note.body, checklist: r.note.checklist }, false)
+    store.toast(`Replaced ${r.count} match${r.count === 1 ? '' : 'es'}`)
+  }
+  const replaceOne = (find: string, replacement: string, opts: FindOptions, index: number) => {
+    const hit = locate(find, opts, index)
+    if (!hit) return
+    const next = replaceOneAt(hit.field.text, hit.match.start, find, replacement, opts)
+    if (hit.field.kind === 'title') edit({ title: next }, false)
+    else if (hit.field.kind === 'body') edit({ body: next }, false)
+    else edit({ checklist: draftRef.current.checklist.map((c) => (c.id === hit.field.id ? { ...c, text: next } : c)) }, false)
+  }
+
+  // ---------- tables, code blocks, outline ----------
+  const tables = useMemo(() => findTables(draft.body), [draft.body])
+  const lineAtCursor = draft.body.slice(0, cursor).split('\n').length - 1
+  const tableAtCursor = mode === 'edit' ? tables.findIndex((t) => lineAtCursor >= t.startLine && lineAtCursor <= t.endLine) : -1
+  const headings = useMemo(() => outline(draft.body), [draft.body])
+  const saveTable = (rows: string[][]) => {
+    const t = tableEdit
+    if (!t) return
+    if (t.index == null) {
+      const at = bodyRef.current?.selectionEnd ?? draftRef.current.body.length
+      const r = insertTable(draftRef.current.body, at, rows)
+      edit({ body: r.body }, false)
+    } else {
+      const block = findTables(draftRef.current.body)[t.index]
+      if (block) {
+        const body = replaceTable(draftRef.current.body, block, rows)
+        if (modeRef.current === 'edit') edit({ body }, false)
+        else void commit({ body }, { recordVersion: true, label: 'Edited a table' })
+      }
+    }
+    setTableEdit(null)
+  }
+  const deleteTable = () => {
+    const t = tableEdit
+    if (t?.index == null) return
+    const block = findTables(draftRef.current.body)[t.index]
+    if (block) {
+      const body = replaceTable(draftRef.current.body, block, [])
+      if (modeRef.current === 'edit') edit({ body }, false)
+      else void commit({ body }, { recordVersion: true, label: 'Deleted a table' })
+    }
+    setTableEdit(null)
+  }
+  const jumpTo = (h: OutlineEntry) => {
+    if (modeRef.current === 'edit' && bodyRef.current) {
+      const el = bodyRef.current
+      el.focus()
+      el.setSelectionRange(h.offset, h.offset)
+      const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24
+      const top = el.getBoundingClientRect().top - (document.querySelector('.editor-scroll')?.getBoundingClientRect().top ?? 0)
+      document.querySelector('.editor-scroll')?.scrollBy({ top: top + h.line * lineHeight - 60, behavior: 'smooth' })
+    } else {
+      document.querySelector(`[data-testid="read-body"] [data-line="${h.line}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }
+  }
+  /** Capitalises new sentences when that setting is on. */
+  const typed = (prev: string, next: string) => (settings.autoCapitalize ? autoCapitalize(prev, next) : next)
+
   const linkQuery = mode === 'edit' ? activeLinkQuery(draft.body, cursor) : null
   const suggestions = linkQuery ? linkSuggestions(linkQuery.query, allNotes, id) : []
   const smart = mode === 'edit' && draft.reminderTimeMillis == null ? firstSmartDate(`${draft.title}\n${draft.body}`) : null
@@ -362,6 +472,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       { label: draft.isArchived ? 'Unarchive' : 'Archive', icon: draft.isArchived ? 'unarchive' : 'archive', onClick: async () => { await save(); await store.archiveNotes([id], !draft.isArchived); onClose() } },
       { label: 'Move to Trash', icon: 'delete', testId: 'menu-trash', onClick: async () => { await save(); await store.trashNotes([id]); freshNotes.delete(id); onClose() } },
     ]),
+    { label: 'Find and replace', icon: 'find_replace', testId: 'menu-find', onClick: () => setFindOpen(true) },
+    ...(headings.length ? [{ label: 'Outline', icon: 'toc', testId: 'menu-outline', onClick: () => setPanel('outline') }] : []),
+    ...(draft.isTrashed ? [] : draft.tagIds.filter((t) => tagById.has(t)).slice(0, 6).map((t) => ({
+      label: isPinnedInTag(live ?? draft, t) ? `Unpin from “${tagById.get(t)!.name}”` : `Pin in “${tagById.get(t)!.name}”`, icon: 'pin_outline', testId: 'menu-pin-in-tag',
+      onClick: async () => { await save(); await store.togglePinnedInTag(id, t) },
+    }))),
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
     ...captureMenuItems(draft, setCapPanel, () => save()),
@@ -376,6 +492,14 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         store.toast(r.updated ? 'Google Doc updated' : 'Google Doc created', { label: 'Open', run: () => { window.open(r.url, '_blank', 'noopener') } })
       } catch (e) { store.toast(e instanceof Error ? e.message : "Couldn't send to Google Docs") }
     } },
+    { label: 'Export to Google Sheets', icon: 'sheet', testId: 'menu-sheets', onClick: async () => {
+      await save()
+      try {
+        const url = await exportToSheets(draftRef.current)
+        store.toast('Google Sheet created', { label: 'Open', run: () => { window.open(url, '_blank', 'noopener') } })
+      } catch (e) { store.toast(e instanceof Error ? e.message : "Couldn't make the Google Sheet") }
+    } },
+    { label: 'Download as CSV (spreadsheet)', icon: 'download', testId: 'menu-csv', onClick: () => downloadCsv(draftRef.current) },
     { label: 'Download as Markdown', icon: 'download', onClick: () => downloadMarkdown(draft) },
     { label: 'Download as HTML', icon: 'download', testId: 'menu-download-html', onClick: () => downloadHtml(draft) },
     { label: 'Share as image', icon: 'picture', testId: 'menu-share-image', onClick: () => void shareNoteAs(draftRef.current, 'image') },
@@ -436,17 +560,32 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className={`icon-btn${draft.isPinned ? ' active' : ''}`} aria-label={draft.isPinned ? 'Unpin note' : 'Pin note'} aria-pressed={draft.isPinned} title={draft.isPinned ? 'Unpin' : 'Pin'}
               onClick={() => void commit({ isPinned: !draft.isPinned, isArchived: false })}><Icon name={draft.isPinned ? 'pin' : 'pin_outline'} /></button>
           )}
+          {headings.length > 1 && <button type="button" className="icon-btn hide-narrow" aria-label="Outline" title="Outline (jump to a heading)" data-testid="editor-outline" onClick={() => setPanel('outline')}><Icon name="toc" /></button>}
+          <button type="button" className="icon-btn hide-narrow" aria-label="Find and replace" title="Find and replace (Ctrl+F)" data-testid="editor-find" onClick={() => setFindOpen((f) => !f)}><Icon name="search" /></button>
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
         </div></div>
         {mode === 'edit' && <div className="insert-banner">INSERT · saves on READ or Back</div>}
+        {findOpen && (
+          <FindReplaceBar text={[draft.title, draft.body, ...items.map((i) => i.text)].join('\n')} editable={editable}
+            onReplaceAll={replaceAll} onReplaceOne={replaceOne} onFocusMatch={focusMatch} onClose={() => setFindOpen(false)} />
+        )}
         {speech.state !== 'idle' && <div style={{ padding: '0 16px' }}><ReadAloudBar speech={speech} note={draft} /></div>}
 
         <div className="editor-scroll" onDoubleClick={() => { if (mode === 'read' && !draft.isTrashed) setMode('edit') }}>
           {mode === 'edit' ? (
             <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
-              onChange={(e) => edit({ title: e.target.value })}
+              spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
+              onChange={(e) => edit({ title: typed(draft.title, e.target.value) })}
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (draft.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current)?.focus() } }} />
           ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title">{draft.title}</h1> : null}
+
+          {live?.conflict && (
+            <div className="conflict-banner" role="status" data-testid="conflict-banner">
+              <Icon name="warning" size={18} />
+              <span style={{ flex: 1, minWidth: 0 }}>Changed here and on another device before they synced.</span>
+              <button type="button" className="btn text" data-testid="conflict-compare" onClick={async () => { await save(); setPanel('conflict') }}>Compare</button>
+            </div>
+          )}
 
           {live?.destructAt != null && !live.isTrashed && (
             <div className="destruct-banner" role="status" data-testid="self-destruct-banner">
@@ -489,7 +628,13 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             mode === 'edit' ? (
               <div style={{ position: 'relative' }}>
                 <textarea ref={bodyRef} className="editor-body" placeholder="Note  ·  Markdown supported, [[ to link a note" value={draft.body} aria-label="Note text" data-testid="editor-body"
-                  onChange={(e) => { edit({ body: e.target.value }); setCursor(e.target.selectionStart) }}
+                  spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
+                  onChange={(e) => {
+                    const next = typed(draft.body, e.target.value)
+                    const pos = e.target.selectionStart
+                    edit({ body: next }); setCursor(pos)
+                    if (next !== e.target.value) requestAnimationFrame(() => bodyRef.current?.setSelectionRange(pos, pos))
+                  }}
                   onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
                   onKeyDown={(e) => {
                     if (slash.onKeyDown(e)) return
@@ -520,7 +665,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             ) : draft.body.trim() ? (
               <div data-testid="read-body">
                 <Markdown text={draft.body} onOpenLink={openLink} onCopy={(code) => copyText(code, 'Copied')}
-/>
+                  onEditTable={draft.isTrashed ? undefined : (index) => { const t = tables[index]; if (t) setTableEdit({ index, rows: t.rows }) }} />
               </div>
             ) : (
               !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted" onClick={() => setMode('edit')}>Empty note. Double-click or press EDIT to write.</p>
@@ -585,7 +730,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           {!focus && !draft.isTrashed && <NoteInsights note={draft} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
             ? { checklist: [...items, newChecklistItem(`[[${t}]]`, { sortOrder: items.length })] }
             : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined} />}
-          {focus && <p className="muted small" style={{ marginTop: 24 }}>{stats.words} words · {stats.characters} characters · {stats.readingMinutes} min read</p>}
+          <p className="note-stats" data-testid="note-stats">{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.characters} character{stats.characters === 1 ? '' : 's'} · {stats.readingMinutes < 1 ? 'under a minute' : `${stats.readingMinutes} min`} to read</p>
         </div>
 
         {mode === 'edit' && draft.noteType === 'TEXT' && (
@@ -595,6 +740,16 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="chip" onClick={() => wrapSelection('*')}><em>Italic</em></button>
             <button type="button" className="chip" onClick={() => wrapSelection('> ', '', true)}>Quote</button>
             <button type="button" className="chip" onClick={() => wrapSelection('`')}>Code</button>
+            <button type="button" className="chip" data-testid="format-code-block" onClick={() => {
+              const el = bodyRef.current
+              if (!el) return
+              const r = insertCodeBlock(el.value, el.selectionStart, el.selectionEnd)
+              edit({ body: r.body }, false)
+              requestAnimationFrame(() => { el.focus(); el.setSelectionRange(r.selStart, r.selEnd) })
+            }}><Icon name="code" size={16} />Code block</button>
+            <button type="button" className="chip" data-testid="format-table" onClick={() => setTableEdit(tableAtCursor >= 0 ? { index: tableAtCursor, rows: tables[tableAtCursor].rows } : { index: null, rows: blankTable(2, 3) })}>
+              <Icon name="table" size={16} />{tableAtCursor >= 0 ? 'Edit table' : 'Table'}
+            </button>
             <button type="button" className="chip" onClick={() => wrapSelection('- ', '', true)}>Bullet</button>
             <button type="button" className="chip" onClick={() => wrapSelection('- [ ] ', '', true)}>Task</button>
             <button type="button" className="chip" onClick={() => wrapSelection('[[', ']]')}>Note link</button>
@@ -617,7 +772,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="icon-btn" aria-label="Add voice note" title="Voice note" data-testid="tool-voice" onClick={() => setPanel('voice')}><Icon name="mic" /></button>
             </>}
             <button type="button" className="icon-btn" aria-label="Version history" title="History" onClick={() => setPanel('history')}><Icon name="history" /></button>
-            <span className="meta">Edited {formatWhen(draft.updatedAt)}</span>
+            <span className="meta" data-testid="edited-by">Edited {formatWhen(live?.updatedAt ?? draft.updatedAt)}{live?.lastEditedBy ? ` on ${live.lastEditedBy}` : ''}</span>
+            <SyncDot state={syncState} size={18} />
           </div>
         )}
         <input ref={fileInput} type="file" accept="image/*,audio/*" multiple hidden data-testid="file-input" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
@@ -681,6 +837,14 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           <button type="button" className="btn primary" onClick={async () => { await store.deleteForever([id]); onClose() }}>Delete forever</button>
         </>}><p>This note and its attachments will be deleted on every device.</p></Dialog>
       )}
+      {panel === 'outline' && <OutlineDialog entries={headings} onJump={jumpTo} onClose={() => setPanel(null)} />}
+      {panel === 'conflict' && live && <ConflictDialog note={store.noteById(id) ?? draft} onClose={() => setPanel(null)} onResolved={(copyId) => {
+        const n = store.noteById(id)
+        if (n) { setDraft(n); savedAt.current = n.updatedAt }
+        setPanel(null)
+        if (copyId) store.toast('The other version is saved as a separate note', { label: 'Open', run: () => openNote(copyId) })
+      }} />}
+      {tableEdit && <TableDialog initial={tableEdit.rows} onClose={() => setTableEdit(null)} onSave={saveTable} onDelete={tableEdit.index != null ? deleteTable : undefined} />}
       {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
       {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {googlePhotos && <GooglePhotosDialog onClose={() => setGooglePhotos(false)} onFiles={(files) => addFiles(files)} />}
@@ -844,7 +1008,7 @@ function AutoTextarea({ id, value, onChange, onKeyDown, onPaste }: { id: string;
       ref.current.setSelectionRange(p, p)
     }
   })
-  return <textarea ref={ref} rows={1} value={value} data-item-id={id} aria-label="Checklist item" placeholder="List item" onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+  return <textarea ref={ref} rows={1} value={value} data-item-id={id} spellCheck={store.getState().settings.spellCheck} autoCapitalize={store.getState().settings.autoCapitalize ? 'sentences' : 'off'} aria-label="Checklist item" placeholder="List item" onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
 }
 
 /** The first date phrase on any one line (phrases never span lines). */

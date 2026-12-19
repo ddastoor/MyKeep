@@ -1,4 +1,5 @@
 import { ClipperPanel, InstallPanel } from './timeSavers'
+import { backupNow } from '../sync/googleExtras'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
@@ -499,6 +500,23 @@ export function SettingsScreen() {
           <h3 style={{ marginTop: 16 }}>Keyboard</h3>
           <p className="muted small">Press <kbd>?</kbd> anywhere for the list of shortcuts, and <kbd>Ctrl</kbd> + <kbd>K</kbd> to jump to any note.</p>
         </div>
+        <div className="panel" data-testid="writing-panel">
+          <h3>Writing</h3>
+          <label className="row"><input type="checkbox" checked={settings.spellCheck} data-testid="spellcheck-toggle" onChange={(e) => store.updateSettings({ spellCheck: e.target.checked })} /> <span>Check spelling as I type</span></label>
+          <label className="row"><input type="checkbox" checked={settings.autoCapitalize} data-testid="autocap-toggle" onChange={(e) => store.updateSettings({ autoCapitalize: e.target.checked })} /> <span>Start sentences with a capital letter</span></label>
+          <p className="muted small">In a note: <kbd>Ctrl</kbd> + <kbd>F</kbd> finds and replaces. <a href="#/replace">Find and replace in all notes</a>.</p>
+        </div>
+        <div className="panel" data-testid="privacy-panel">
+          <h3>Privacy</h3>
+          <label className="row"><input type="checkbox" checked={settings.hidePreviews} data-testid="hide-previews-toggle" onChange={(e) => store.updateSettings({ hidePreviews: e.target.checked })} /> <span>Hide note previews (cards show only titles)</span></label>
+          <label className="field"><span>Lock the vault and sensitive notes after</span>
+            <select className="input" value={settings.vaultAutoLockMinutes} data-testid="autolock-select" onChange={(e) => store.updateSettings({ vaultAutoLockMinutes: Number(e.target.value) })}>
+              <option value={0}>Only when the page reloads</option><option value={1}>1 minute idle</option><option value={2}>2 minutes idle</option><option value={5}>5 minutes idle</option><option value={15}>15 minutes idle</option><option value={30}>30 minutes idle</option>
+            </select>
+          </label>
+          <p className="muted small">Idle means no typing, clicks or scrolling here, or the tab being hidden. <a href="#/activity">Activity log</a> shows which device last changed each note.</p>
+        </div>
+        <BackupPanel />
         <div className="panel">
           <h3>Checklists</h3>
           <label className="row"><input type="checkbox" checked={settings.moveCheckedToBottom} onChange={(e) => store.updateSettings({ moveCheckedToBottom: e.target.checked })} /> <span>Move ticked items to the bottom</span></label>
@@ -508,14 +526,6 @@ export function SettingsScreen() {
           <p className="muted small">Browser notifications appear while MyKeep is open in a tab (it can be in the background).</p>
           <p>Notifications: <strong>{perm === 'granted' ? 'allowed' : perm === 'denied' ? 'blocked in browser settings' : perm === 'unsupported' ? 'not supported here' : 'not asked yet'}</strong></p>
           {perm === 'default' && <button type="button" className="btn" onClick={async () => { await Notification.requestPermission(); force((x) => x + 1) }}>Allow notifications</button>}
-        </div>
-        <div className="panel">
-          <h3>Vault</h3>
-          <label className="field"><span>Lock the vault after the tab is hidden for</span>
-            <select className="input" value={settings.vaultAutoLockMinutes} onChange={(e) => store.updateSettings({ vaultAutoLockMinutes: Number(e.target.value) })}>
-              <option value={0}>Only when the page reloads</option><option value={1}>1 minute</option><option value={5}>5 minutes</option><option value={15}>15 minutes</option>
-            </select>
-          </label>
         </div>
         <div className="panel">
           <h3>About</h3>
@@ -536,3 +546,36 @@ export function SettingsScreen() {
   )
 }
 
+
+// ---------------- Scheduled backups ----------------
+function BackupPanel() {
+  const settings = store.useStore((s) => s.settings)
+  const [busy, setBusy] = useState(false)
+  const [folderUrl, setFolderUrl] = useState<string | null>(null)
+  return (
+    <div className="panel" data-testid="backup-panel">
+      <h3>Scheduled backups</h3>
+      <label className="row"><input type="checkbox" checked={settings.backupWeekly} data-testid="backup-toggle" onChange={(e) => store.updateSettings({ backupWeekly: e.target.checked })} /> <span>Back up to Google Drive every week</span></label>
+      <label className="field"><span>Drive folder</span>
+        <input className="input" value={settings.backupFolder} maxLength={80} data-testid="backup-folder" onChange={(e) => store.updateSettings({ backupFolder: e.target.value })} />
+      </label>
+      <p className="muted small">A JSON backup (the same file as Download backup) goes into this folder in your Drive, and only the newest 8 are kept. The browser can only back up while MyKeep is open; the phone app backs up in the background.</p>
+      <p className="small">Last backup: <strong>{settings.lastBackupAt ? formatWhen(settings.lastBackupAt) : 'never'}</strong>{settings.lastBackupError ? <span className="error-text"> · {settings.lastBackupError}</span> : null}</p>
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn" disabled={busy} data-testid="backup-now" onClick={async () => {
+          setBusy(true)
+          try {
+            const r = await backupNow(true)
+            setFolderUrl(r.folderUrl)
+            store.toast(`Saved ${r.name}${r.pruned ? `; removed ${r.pruned} older backup${r.pruned === 1 ? '' : 's'}` : ''}`)
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e)
+            await store.updateSettings({ lastBackupError: msg })
+            store.toast(msg)
+          } finally { setBusy(false) }
+        }}><Icon name="backup" size={18} /><span>{busy ? 'Backing up…' : 'Back up now'}</span></button>
+        {folderUrl && <a className="btn text" href={folderUrl} target="_blank" rel="noopener noreferrer">Open folder</a>}
+      </div>
+    </div>
+  )
+}

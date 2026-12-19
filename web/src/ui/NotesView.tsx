@@ -11,6 +11,9 @@ import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
 import { MergeNotesDialog } from './screens'
 import { OnThisDayCard } from './capture'
 import { matchesSearch, parseSearch } from '../domain/insights'
+import { isPinnedInTag } from '../domain/editing'
+import { noteSyncState } from '../domain/reliability'
+import * as drive from '../sync/drive'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
 
@@ -81,7 +84,8 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
     }).sort((a, b) => (mode === 'reminders' ? (a.reminderTimeMillis ?? Infinity) - (b.reminderTimeMillis ?? Infinity) : b.updatedAt - a.updatedAt))
   }, [notes, mode, filter, color, query, tagScope, date])
 
-  const pinned = mode === 'notes' || mode === 'tag' ? visible.filter((n) => n.isPinned) : []
+  // A tag view has its own pinned notes (pinned in that tag); everywhere else uses the main pin.
+  const pinned = mode === 'tag' && tagId ? visible.filter((n) => isPinnedInTag(n, tagId)) : mode === 'notes' ? visible.filter((n) => n.isPinned) : []
   const others = visible.filter((n) => !pinned.includes(n))
   const selecting = selected.size > 0
   const toggleSelect = (n: Note) => setSelected((prev) => { const x = new Set(prev); if (x.has(n.id)) x.delete(n.id); else x.add(n.id); return x })
@@ -89,11 +93,20 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
   const clear = () => setSelected(new Set())
   const openFor = (n: Note) => openNote(n.id)
   const storedById = new Map(s.stored.map((n) => [n.id, n]))
+  const connected = !!s.account.email || drive.hasValidToken()
   const card = (n: Note) => (
     <NoteCard key={n.id} note={n} open={store.isOpen(storedById.get(n.id)!, s)} tags={s.tags} dark={dark}
-      selected={selected.has(n.id)} selecting={selecting} onOpen={openFor} onToggleSelect={toggleSelect} />
+      selected={selected.has(n.id)} selecting={selecting} onOpen={openFor} onToggleSelect={toggleSelect}
+      titleOnly={s.settings.hidePreviews} syncState={noteSyncState(n, { connected, failed: s.sync.kind === 'error' })}
+      pinnedHere={mode === 'tag' && !!tagId && isPinnedInTag(n, tagId)} />
   )
-  const allPinned = ids.length > 0 && ids.every((id) => storedById.get(id)?.isPinned)
+  const allPinned = mode === 'tag' && tagId
+    ? ids.length > 0 && ids.every((id) => { const n = storedById.get(id); return !!n && isPinnedInTag(n, tagId) })
+    : ids.length > 0 && ids.every((id) => storedById.get(id)?.isPinned)
+  const pinSelected = async () => {
+    if (mode === 'tag' && tagId) { for (const id of ids) { const n = storedById.get(id); if (n && isPinnedInTag(n, tagId) === allPinned) await store.togglePinnedInTag(id, tagId) } }
+    else await store.setFlags(ids, { isPinned: !allPinned })
+  }
 
   // List shortcuts (Google Keep's): j/k move between notes, x selects, e archives, f pins,
   // # moves to Trash; each acts on the selection, or on the focused note when nothing is selected.
@@ -123,7 +136,10 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
       } else if (e.key === 'e') {
         e.preventDefault(); void store.archiveNotes(targets, mode !== 'archive'); clear()
       } else if (e.key === 'f') {
-        e.preventDefault(); void store.setFlags(targets, { isPinned: !targets.every((id) => storedById.get(id)?.isPinned) }); clear()
+        e.preventDefault()
+        if (mode === 'tag' && tagId) { for (const id of targets) void store.togglePinnedInTag(id, tagId) }
+        else void store.setFlags(targets, { isPinned: !targets.every((id) => storedById.get(id)?.isPinned) })
+        clear()
       } else if (e.key === '#') {
         e.preventDefault(); void store.trashNotes(targets); clear()
       }
@@ -146,8 +162,8 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
             </>
           ) : (
             <>
-              <button type="button" className="icon-btn" aria-label={allPinned ? 'Unpin selected' : 'Pin selected'} title={allPinned ? 'Unpin' : 'Pin'}
-                onClick={() => { store.setFlags(ids, { isPinned: !allPinned }); clear() }}><Icon name={allPinned ? 'pin' : 'pin_outline'} /></button>
+              <button type="button" className="icon-btn" aria-label={allPinned ? 'Unpin selected' : mode === 'tag' ? 'Pin selected in this tag' : 'Pin selected'} title={allPinned ? 'Unpin' : mode === 'tag' ? 'Pin in this tag' : 'Pin'} data-testid="bulk-pin"
+                onClick={() => { void pinSelected(); clear() }}><Icon name={allPinned ? 'pin' : 'pin_outline'} /></button>
               <button type="button" className="icon-btn" aria-label="Color selected" title="Color" onClick={() => setDialog('color')}><Icon name="palette" /></button>
               <button type="button" className="icon-btn" aria-label="Tag selected" title="Tags" onClick={() => setDialog('tags')}><Icon name="label" /></button>
               <button type="button" className="icon-btn" aria-label={mode === 'archive' ? 'Unarchive selected' : 'Archive selected'} title="Archive"
@@ -234,7 +250,7 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
         </div>
       ) : (
         <>
-          {pinned.length > 0 && <div className="section-label">Pinned</div>}
+          {pinned.length > 0 && <div className="section-label" data-testid="pinned-label">{mode === 'tag' ? `Pinned in ${tagId ? s.tags.find((t) => t.id === tagId)?.name ?? 'this tag' : 'this tag'}` : 'Pinned'}</div>}
           {pinned.length > 0 && <div className={`grid${s.settings.layout === 'list' ? ' list' : ''}`}>{pinned.map(card)}</div>}
           {pinned.length > 0 && others.length > 0 && <div className="section-label">Others</div>}
           <div className={`grid${s.settings.layout === 'list' ? ' list' : ''}`} data-testid="note-grid">{others.map(card)}</div>

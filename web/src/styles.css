@@ -533,3 +533,36 @@ kbd {
 .slash-menu { min-width: 240px; }
 .slash-menu button { display: flex !important; align-items: center; }
 .note-link-drag { font-weight: 600; word-break: break-word; }
+/* ---------- Tables, code blocks, outline, find bar, conflicts, sync dots (features 33–50) ---------- */
+.md .md-table-wrap { position: relative; margin: 8px 0 14px; overflow-x: auto; }
+.md .md-table { border-collapse: collapse; min-width: 60%; font-size: 15px; }
+.md .md-table th, .md .md-table td { border: 1px solid var(--outline); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md .md-table th { background: color-mix(in srgb, var(--ink) 6%, transparent); font-weight: 600; }
+.md .md-table-edit { position: absolute; top: 2px; right: 2px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+.md .md-code-lang { display: block; margin: 0 0 2px 4px; font-size: 11px; font-family: var(--mono); color: var(--ink-muted); text-transform: lowercase; }
+.card .md-code-lang { display: none; }
+.find-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--outline-subtle); background: color-mix(in srgb, var(--note-bg) 92%, var(--ink) 4%); }
+.find-bar .input { flex: 1 1 140px; min-width: 0; height: 36px; }
+.find-bar .count { font-size: 13px; color: var(--ink-muted); min-width: 64px; }
+.find-bar label.opt { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.outline-panel { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow: auto; }
+.outline-panel button { text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; color: var(--ink); font: inherit; cursor: pointer; }
+.outline-panel button:hover { background: var(--surface-variant); }
+.note-stats { margin: 18px 0 4px; font-size: 13px; color: var(--ink-muted); }
+.conflict-banner { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0 10px; padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, #d9822b 16%, var(--note-bg)); color: var(--ink); font-size: 14px; }
+.conflict-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; font-family: var(--mono); font-size: 13px; border: 1px solid var(--outline); border-radius: 10px; overflow: auto; max-height: 50vh; }
+.conflict-grid .h { position: sticky; top: 0; background: var(--surface-variant); padding: 6px 10px; font-family: var(--sans, inherit); font-weight: 600; font-size: 13px; }
+.conflict-grid .c { padding: 2px 10px; white-space: pre-wrap; word-break: break-word; min-height: 1.4em; border-top: 1px solid var(--outline-subtle); }
+.conflict-grid .c.add { background: color-mix(in srgb, #2e7d32 14%, transparent); }
+.conflict-grid .c.del { background: color-mix(in srgb, #c2593f 14%, transparent); }
+.conflict-grid .c.gap { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.sync-dot { display: inline-flex; align-items: center; color: var(--ink-muted); }
+.sync-dot.pending { color: #b5852a; } .sync-dot.failed { color: #c2593f; }
+.card .card-sync { position: absolute; bottom: 8px; right: 10px; opacity: 0.75; }
+.table-grid { display: grid; gap: 4px; overflow: auto; max-height: 55vh; }
+.table-grid input { min-width: 90px; height: 34px; padding: 4px 8px; border: 1px solid var(--outline); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; }
+.table-grid input.head { font-weight: 600; background: var(--surface-variant); }
+.activity-row { display: flex; gap: 12px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--outline-subtle); }
+.activity-row .grow { min-width: 0; }
+.activity-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+@media (max-width: 520px) { .hide-narrow { display: none !important; } }

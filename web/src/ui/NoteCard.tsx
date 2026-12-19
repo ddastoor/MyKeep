@@ -5,14 +5,21 @@ import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 import { formatDuration, formatWhen, useObjectUrl } from './common'
+import { SyncDot } from './editingTools'
+import type { NoteSyncState } from '../domain/reliability'
 
 function Thumb({ id, alt }: { id: string; alt: string }) {
   const url = useObjectUrl(id)
   return url ? <img src={url} alt={alt} loading="lazy" /> : <div style={{ aspectRatio: '4 / 3', background: 'var(--surface-variant)' }} />
 }
 
-export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect }: {
+export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, titleOnly, syncState, pinnedHere }: {
   note: Note
+  /** Hide previews: only the title shows (for use in public). */
+  titleOnly?: boolean
+  syncState?: NoteSyncState
+  /** Pinned inside the tag being viewed. */
+  pinnedHere?: boolean
   open: boolean
   tags: Tag[]
   dark: boolean
@@ -29,6 +36,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   const tagById = new Map(tags.map((t) => [t.id, t]))
   const rec = parseRecurrence(note.recurrenceRule)
   const masked = isPrivate(note) && !open
+  const hidden = !masked && !!titleOnly
   const label = note.title || (masked ? 'Locked note' : note.body.slice(0, 60) || 'Untitled note')
   return (
     <div
@@ -43,19 +51,21 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selecting) onToggleSelect(note); else onOpen(note) } }}
       onContextMenu={(e) => { e.preventDefault(); onToggleSelect(note) }}
     >
-      {!masked && visuals.length > 0 && (
+      {!masked && !hidden && visuals.length > 0 && (
         <div className="card-media">{visuals.slice(0, 3).map((a) => <Thumb key={a.id} id={a.id} alt={a.caption || 'Image'} />)}</div>
       )}
       <button type="button" className="icon-btn sm select-box" aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected}
         onClick={(e) => { e.stopPropagation(); onToggleSelect(note) }}>
         <Icon name={selected ? 'checkbox' : 'checkbox_blank'} size={20} />
       </button>
-      {note.isPinned && <span className="card-pin" aria-label="Pinned"><Icon name="pin" size={18} /></span>}
+      {(note.isPinned || pinnedHere) && <span className="card-pin" aria-label={pinnedHere ? 'Pinned in this tag' : 'Pinned'}><Icon name="pin" size={18} /></span>}
       {masked ? (
         <div className="locked">
           <Icon name={note.sensitiveKey ? 'key' : 'lock'} size={20} />
           <span>{note.sensitiveKey ? 'Sensitive note with its own password' : 'Locked note'}</span>
         </div>
+      ) : hidden ? (
+        <h3 className="card-title" data-testid="card-title-only">{note.title.trim() || 'Untitled note'}</h3>
       ) : (
         <>
           {note.title.trim() && <h3 className="card-title">{note.title}</h3>}
@@ -92,6 +102,8 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
           <span key={t!.id} className="badge" style={{ background: tagColorCss(t!.colorHex) + '26' }}><span>{t!.name}</span></span>
         ))}
         {!masked && note.attachments.some((a) => a.type === 'LINK_PREVIEW') && <span className="badge"><Icon name="link" /><span>Link</span></span>}
+        {note.conflict && <span className="badge" data-testid="card-conflict"><Icon name="warning" /><span>2 versions</span></span>}
+        {syncState && syncState !== 'synced' && syncState !== 'off' && <SyncDot state={syncState} size={14} />}
       </div>
     </div>
   )

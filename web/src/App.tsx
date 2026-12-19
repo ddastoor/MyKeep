@@ -20,9 +20,13 @@ import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAp
 import { parseMapsShare } from './domain/capture'
 import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, SearchSuggestions, StatsScreen, openJournal, openRandom } from './ui/insights'
 import * as insightPrefs from './insightsStore'
+import { ActivityScreen, RecentScreen, ReplaceAcrossScreen } from './ui/editingTools'
+import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody } from './domain/integrations'
+import { todaysEvents } from './sync/googleExtras'
 
 const NAV = [
   { id: 'notes', label: 'Notes', icon: 'bulb' },
+  { id: 'recent', label: 'Recent', icon: 'recent' },
   { id: 'reminders', label: 'Alerts', icon: 'alarm' },
   { id: 'tags', label: 'Tags', icon: 'tags' },
   { id: 'archive', label: 'Archive', icon: 'archive' },
@@ -42,6 +46,8 @@ const NAV = [
   { id: 'graph', label: 'Graph', icon: 'hub' },
   { id: 'map', label: 'Map', icon: 'map' },
   { id: 'stats', label: 'Statistics', icon: 'stats' },
+  { id: 'replace', label: 'Find & replace', icon: 'find_replace' },
+  { id: 'activity', label: 'Activity', icon: 'devices' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ] as const
 
@@ -88,10 +94,13 @@ export function App() {
     const action = p.get('action')
     const url = p.get('url')?.trim() || ''
     const text = p.get('text')?.trim() || ''
-    if (action || p.get('title') || text || url) history.replaceState(null, '', location.pathname + location.hash)
+    if (action || p.get('title') || text || url || p.get('shared')) history.replaceState(null, '', location.pathname + location.hash)
     if (action === 'new') void newNote('TEXT')
     else if (action === 'list') void newNote('CHECKLIST')
     else if (action === 'daily') void openDaily()
+    else if (action === 'briefing') readBriefing()
+    else if (action === 'agenda') void openAgenda()
+    else if (p.get('shared')) void receiveSharedFiles()
     else if (parseMapsShare(`${text}\n${url}`, p.get('title'))) {
       // A place shared from Google Maps: name, address and a Directions button.
       void createPlaceNote(parseMapsShare(`${text}\n${url}`, p.get('title'))!).then((n) => { openNote(n.id); store.toast('Place saved') })
@@ -154,16 +163,25 @@ export function App() {
     return () => { window.removeEventListener('paste', onPaste); window.removeEventListener('dragover', onOver); window.removeEventListener('drop', onDrop) }
   }, [])
 
-  // Lock the vault after the tab has been hidden for a while.
+  // Auto-lock: the vault and open sensitive notes lock again after a few minutes idle (no typing,
+  // clicks or scrolling) or with the tab hidden.
   useEffect(() => {
-    let hiddenAt = 0
-    const on = () => {
+    let lastActive = Date.now()
+    const active = () => { if (document.visibilityState === 'visible') lastActive = Date.now() }
+    const anyOpen = () => { const s = store.getState(); return s.vaultUnlocked || Object.keys(s.noteKeys).length > 0 }
+    const check = () => {
       const mins = store.getState().settings.vaultAutoLockMinutes
-      if (document.visibilityState === 'hidden') hiddenAt = Date.now()
-      else if (mins > 0 && hiddenAt && Date.now() - hiddenAt > mins * 60_000 && store.getState().vaultUnlocked) store.lockVault()
+      if (mins > 0 && anyOpen() && Date.now() - lastActive > mins * 60_000) {
+        store.lockVault()
+        store.toast(`Locked after ${mins} minute${mins === 1 ? '' : 's'} idle`)
+      }
     }
-    document.addEventListener('visibilitychange', on)
-    return () => document.removeEventListener('visibilitychange', on)
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); else lastActive = Math.min(lastActive, Date.now()) }
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'] as const
+    events.forEach((e) => window.addEventListener(e, active, { passive: true, capture: true }))
+    document.addEventListener('visibilitychange', onVisible)
+    const t = setInterval(check, 15_000)
+    return () => { events.forEach((e) => window.removeEventListener(e, active, { capture: true })); document.removeEventListener('visibilitychange', onVisible); clearInterval(t) }
   }, [])
 
   if (!ready) return <div className="empty" style={{ minHeight: '100vh' }}><p>Opening your notes…</p></div>
@@ -201,7 +219,7 @@ export function App() {
           <div className="scrim" onClick={() => setDrawer(false)} />
           <nav className="drawer" aria-label="Main" data-testid="drawer">
             <div className="brand"><span className="brand-name">MyKeep</span><VersionChip /></div>
-            {NAV.slice(0, 5).map((n) => navItem(n, 'drawer'))}
+            {NAV.slice(0, 6).map((n) => navItem(n, 'drawer'))}
             {flattenTags(tags).filter((t) => t.depth === 0).slice(0, 12).map(({ tag }) => (
               <a key={tag.id} href={`#/tag/${tag.id}`} className={`drawer-item${tagId === tag.id ? ' active' : ''}`}><Icon name="label" /><span>{tag.name}</span></a>
             ))}
@@ -210,9 +228,11 @@ export function App() {
             <button type="button" className="drawer-item" data-testid="drawer-journal" onClick={() => { setDrawer(false); void openJournal() }}><Icon name="journal" /><span>Today's journal</span></button>
             <button type="button" className="drawer-item" data-testid="drawer-random" onClick={() => { setDrawer(false); openRandom(store.displayNotes()) }}><Icon name="shuffle" /><span>Random note</span></button>
             <button type="button" className="drawer-item" onClick={() => { setDrawer(false); setOverlay('switcher') }}><Icon name="jump" /><span>Jump to a note</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-agenda" onClick={() => { setDrawer(false); void openAgenda() }}><Icon name="event" /><span>Today's agenda</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-briefing" onClick={() => { setDrawer(false); readBriefing() }}><Icon name="sunny" /><span>Good morning briefing</span></button>
             {install.canPrompt && !install.installed && <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void install.install() }}><Icon name="install" /><span>Install app</span></button>}
             <hr />
-            {NAV.slice(5).map((n) => navItem(n, 'drawer'))}
+            {NAV.slice(6).map((n) => navItem(n, 'drawer'))}
           </nav>
         </>
       )}
@@ -264,6 +284,9 @@ export function App() {
           {view === 'graph' && <GraphScreen dark={dark} />}
           {view === 'map' && <MapScreen />}
           {view === 'stats' && <StatsScreen />}
+          {view === 'recent' && <RecentScreen dark={dark} />}
+          {view === 'activity' && <ActivityScreen />}
+          {view === 'replace' && <ReplaceAcrossScreen dark={dark} />}
           {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (
@@ -294,6 +317,7 @@ export function App() {
               { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
               { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
               { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
+              { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
               { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
               { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournal() },
@@ -340,6 +364,71 @@ export function App() {
       {menu.node}
     </div>
   )
+
+  /** "Good morning": reads today's reminders and daily checklist aloud. */
+  function readBriefing() {
+    const text = morningBriefing(store.displayNotes())
+    store.toast(text.length > 140 ? text.slice(0, 137) + '…' : text)
+    if (!('speechSynthesis' in window)) return
+    speechSynthesis.cancel()
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = navigator.language || 'en-US'
+    speechSynthesis.speak(u)
+  }
+
+  /** Today's agenda note: one heading per Calendar event, with room for notes under each. */
+  async function openAgenda() {
+    try {
+      const events = await todaysEvents()
+      const key = agendaKey()
+      const existing = store.displayNotes().find((n) => !n.isTrashed && n.sourceFingerprint === key)
+      if (existing) {
+        const r = refreshAgendaBody(existing.body, events)
+        if (r.added) await store.saveNote({ ...existing, body: r.body }, { recordVersion: true, label: 'Added new calendar events' })
+        openNote(existing.id)
+        store.toast(r.added ? `Added ${r.added} new event${r.added === 1 ? '' : 's'}` : "Today's agenda is up to date")
+        return
+      }
+      const n = await store.createNote({ title: agendaTitle(), body: agendaBody(events), sourceFingerprint: key, sourceLabel: 'Google Calendar', sourceUrl: 'https://calendar.google.com/calendar/r/day' }, 'Agenda from Calendar')
+      openNote(n.id)
+      store.toast(events.length ? `${events.length} event${events.length === 1 ? '' : 's'} today` : 'No events today')
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : "Couldn't read Google Calendar")
+    }
+  }
+
+  /** Files shared to the installed web app (images, audio, text files) become a new note. */
+  async function receiveSharedFiles() {
+    try {
+      const cache = await caches.open('mykeep-share')
+      const metaRes = await cache.match('shared/meta')
+      if (!metaRes) return
+      const meta = await metaRes.json() as { title?: string; text?: string; url?: string; files: { key: string; name: string; type: string }[] }
+      const atts: Attachment[] = []
+      const texts: string[] = []
+      for (const f of meta.files) {
+        const r = await cache.match(f.key)
+        if (!r) continue
+        const blob = await r.blob()
+        if (f.type.startsWith('image/')) {
+          const b = await prepareImage(new File([blob], f.name, { type: f.type }))
+          const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now() + atts.length, transcript: '' }
+          await db.putBlob(a.id, b); atts.push(a)
+        } else if (f.type.startsWith('audio/')) {
+          const a: Attachment = { id: uuid(), type: 'VOICE', caption: f.name, mimeType: f.type, durationMs: 0, createdAt: Date.now() + atts.length, transcript: '' }
+          await db.putBlob(a.id, blob); atts.push(a)
+        } else if (f.type.startsWith('text/') || /\.(txt|md|csv)$/i.test(f.name)) {
+          texts.push((await blob.text()).slice(0, 200_000))
+        }
+      }
+      for (const k of await cache.keys()) await cache.delete(k)
+      const body = [meta.text?.trim(), meta.url?.trim() && meta.url !== meta.text ? meta.url.trim() : '', ...texts].filter(Boolean).join('\n\n')
+      await newNote('TEXT', { title: meta.title?.trim() || (meta.files.length === 1 ? meta.files[0].name : ''), body, attachments: atts })
+      store.toast(meta.files.length ? `Saved ${meta.files.length} shared file${meta.files.length === 1 ? '' : 's'}` : 'Saved to MyKeep')
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : "Couldn't read what was shared")
+    }
+  }
 
   async function openDaily() {
     const r = await store.openOrCreateDailyNote()
