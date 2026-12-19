@@ -26,6 +26,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.material.icons.filled.FindReplace
+import com.example.domain.EditingTools
+import com.example.domain.SyncConflict
+import com.example.domain.TextStats
+import com.example.google.GoogleApiAuth
+import com.example.google.GoogleAuthResult
+import com.example.google.GoogleScopes
+import com.example.google.drive.DriveExtras
+import com.example.ui.conflictSnapshot
+import com.example.ui.csvShareIntent
+import com.example.ui.lastEditedOn
+import com.example.ui.resolveConflict
+import com.example.ui.sheetCsv
+import com.example.ui.togglePinInTag
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -332,6 +347,17 @@ private fun NoteDetailContent(
     var showPowerTools by remember { mutableStateOf(false) }
     var openPerson by remember { mutableStateOf<com.example.data.local.NoteContactEntity?>(null) }
     var showSetPasswordDialog by remember { mutableStateOf(false) }
+    // Editing tools: find & replace, outline, tables, sync conflicts (backlog items 33–50).
+    var showFind by remember(noteId) { mutableStateOf(false) }
+    var findQuery by remember(noteId) { mutableStateOf("") }
+    var replaceText by remember(noteId) { mutableStateOf("") }
+    var findOptions by remember { mutableStateOf(EditingTools.FindOptions()) }
+    var showEditingTools by remember { mutableStateOf(false) }
+    var showOutline by remember { mutableStateOf(false) }
+    // The table being edited: its index in the body (null for a new one) and its cells.
+    var tableEditing by remember { mutableStateOf<Pair<Int?, List<List<String>>>?>(null) }
+    var showConflict by remember { mutableStateOf(false) }
+    val bodyScroll = rememberScrollState()
 
     val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
     val transcribingIds by viewModel.transcribingAttachmentIds.collectAsStateWithLifecycle()
@@ -532,6 +558,45 @@ private fun NoteDetailContent(
         note = note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft),
         checklistItems = if (noteTypeDraft == NoteType.CHECKLIST) checklistDraft else checklistItems,
     )
+
+    val conflictOther = remember(currentDetails.note.conflictJson) { SyncConflict.parse(currentDetails.note.conflictJson) }
+    val findMatchCount = remember(findQuery, findOptions, titleDraft, bodyDraft, checklistDraft) {
+        EditingTools.countIn(listOf(titleDraft, bodyDraft) + checklistDraft.map { it.text }, findQuery, findOptions)
+    }
+
+    /** Replaces the first match (title, then text, then list items) or every match, as an undoable edit. */
+    fun replaceInDrafts(all: Boolean) {
+        val regex = EditingTools.findRegex(findQuery, findOptions) ?: return
+        if (mode != NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.EDIT)
+        pushUndoState()
+        if (all) {
+            titleDraft = EditingTools.replaceAll(titleDraft, findQuery, replaceText, findOptions).first
+            bodyDraft = EditingTools.replaceAll(bodyDraft, findQuery, replaceText, findOptions).first
+            checklistDraft = checklistDraft.map { it.copy(text = EditingTools.replaceAll(it.text, findQuery, replaceText, findOptions).first) }
+            return
+        }
+        fun one(s: String): String? = regex.find(s)?.let { m -> s.replaceRange(m.range, replaceText) }
+        one(titleDraft)?.let { titleDraft = it; return }
+        one(bodyDraft)?.let { bodyDraft = it; return }
+        val idx = checklistDraft.indexOfFirst { regex.containsMatchIn(it.text) }
+        if (idx >= 0) checklistDraft = checklistDraft.mapIndexed { i, item -> if (i == idx) item.copy(text = one(item.text) ?: item.text) else item }
+    }
+
+    val sheetsConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val token = context.findHostActivity()?.let { GoogleApiAuth.tokenFromConsent(it, result.data) }
+        if (token.isNullOrBlank()) viewModel.emitMessage("Google Drive access wasn't granted") else scope.launch {
+            exportNoteToSheet(token, currentDetails.withDraft(), viewModel, onLaunchExternalIntent)
+        }
+    }
+    fun exportToSheets() {
+        scope.launch {
+            when (val auth = GoogleApiAuth.request(context, listOf(GoogleScopes.DRIVE_FILE))) {
+                is GoogleAuthResult.Token -> exportNoteToSheet(auth.accessToken, currentDetails.withDraft(), viewModel, onLaunchExternalIntent)
+                is GoogleAuthResult.NeedsConsent -> sheetsConsent.launch(IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build())
+                is GoogleAuthResult.Failed -> viewModel.emitMessage(auth.message)
+            }
+        }
+    }
 
     val tint = NoteColorTint.fromKey(currentDetails.note.colorKey)
     val pageBackground = tint.background(isDark)
@@ -807,6 +872,15 @@ private fun NoteDetailContent(
                                 )
                             }
                             DropdownMenuItem(
+                                text = { Text("Editing tools…") },
+                                leadingIcon = { Icon(Icons.Default.FindReplace, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showEditingTools = true
+                                },
+                                modifier = Modifier.testTag("menu_editing_tools"),
+                            )
+                            DropdownMenuItem(
                                 text = { Text("List & reminder tools…") },
                                 leadingIcon = { Icon(Icons.Default.Checklist, contentDescription = null) },
                                 onClick = {
@@ -1053,6 +1127,11 @@ private fun NoteDetailContent(
                                 .padding(horizontal = 12.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            AssistChip(
+                                onClick = { tableEditing = null to EditingTools.blankTable(3, 3) },
+                                label = { Text("Table", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("format_table"),
+                            )
                             listOf(
                                 "H2" to "\n## ",
                                 "Bold" to "**bold**",
@@ -1205,7 +1284,7 @@ private fun NoteDetailContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(bodyScroll)
                 // Comfortable reading measure (~70 characters) on tablets and landscape.
                 .wrapContentWidth(Alignment.CenterHorizontally)
                 .widthIn(max = ReadingMaxWidth)
@@ -1220,6 +1299,27 @@ private fun NoteDetailContent(
                 onStop = { readAloudPlayer?.stop() },
                 onRate = { readAloudPlayer?.cycleRate() },
             )
+            if (showFind) {
+                FindReplaceBar(
+                    query = findQuery,
+                    onQueryChange = { findQuery = it },
+                    replacement = replaceText,
+                    onReplacementChange = { replaceText = it },
+                    options = findOptions,
+                    onOptionsChange = { findOptions = it },
+                    matchCount = findMatchCount,
+                    onReplaceNext = { replaceInDrafts(all = false) },
+                    onReplaceAll = { replaceInDrafts(all = true) },
+                    onClose = { showFind = false },
+                )
+            }
+            conflictOther?.let { other ->
+                ConflictBanner(otherDevice = other.device, onCompare = {
+                    // Save what's being typed first, so the comparison and the choice use it.
+                    if (mode == NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.READ)
+                    showConflict = true
+                })
+            }
             // Attachments Strip (Images, Drawings, Voice, Link Previews)
             if (currentDetails.attachments.isNotEmpty()) {
                 AttachmentsSection(
@@ -1276,7 +1376,7 @@ private fun NoteDetailContent(
                     placeholder = { Text("Title", style = MaterialTheme.typography.headlineMedium) },
                     textStyle = MaterialTheme.typography.headlineMedium,
                     colors = borderlessFieldColors(),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                    keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck, imeAction = ImeAction.Next),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("note_title_input"),
@@ -1504,7 +1604,7 @@ private fun NoteDetailContent(
                         minLines = 8,
                         textStyle = MaterialTheme.typography.bodyLarge,
                         colors = borderlessFieldColors(),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck),
                         modifier = Modifier.fillMaxWidth(),
                         slashTemplates = slashTemplates.map { t ->
                             t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
@@ -1606,12 +1706,28 @@ private fun NoteDetailContent(
             val editedLabel = remember(currentDetails.note.updatedAt) {
                 SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(currentDetails.note.updatedAt))
             }
+            val stats = remember(titleDraft, bodyDraft, checklistDraft) {
+                TextStats.of(listOf(titleDraft, bodyDraft).plus(checklistDraft.map { it.text }).joinToString("\n"))
+            }
             Text(
-                text = "Edited $editedLabel • ${currentDetails.versions.size} saved snapshot(s)",
+                text = "${stats.words} word${if (stats.words == 1) "" else "s"} · ${stats.characters} characters · " +
+                    if (stats.readingMinutes <= 1) "1 min read" else "${stats.readingMinutes} min read",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
+                modifier = Modifier.padding(top = 8.dp).testTag("note_stats"),
             )
+            val syncState = noteSyncState(currentDetails.note.isDirty, homeState.driveSyncStatus)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Edited $editedLabel" + (currentDetails.lastEditedOn()?.let { " on $it" } ?: "") +
+                        " • ${currentDetails.versions.size} saved snapshot(s)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false).testTag("note_edited_on"),
+                )
+                Spacer(Modifier.width(6.dp))
+                SyncStateIcon(syncState, Modifier.testTag("note_sync_state"))
+            }
         }
     }
 
@@ -1669,6 +1785,70 @@ private fun NoteDetailContent(
                 }
             },
             onDismiss = { showTagDialog = false },
+        )
+    }
+
+    if (showEditingTools) {
+        val noteTags = currentDetails.tags
+        NoteEditingToolsDialog(
+            tags = noteTags,
+            pinnedTagIds = currentDetails.note.pinnedTagIds,
+            isTextNote = noteTypeDraft == NoteType.TEXT,
+            onFind = { showEditingTools = false; showFind = true },
+            onOutline = { showEditingTools = false; showOutline = true },
+            onTable = { showEditingTools = false; tableEditing = null to EditingTools.blankTable(3, 3) },
+            tableLabels = remember(bodyDraft) { EditingTools.findTables(bodyDraft).map { t -> t.rows.firstOrNull()?.joinToString(" · ").orEmpty().take(40) } },
+            onEditTable = { i ->
+                showEditingTools = false
+                EditingTools.findTables(bodyDraft).getOrNull(i)?.let { tableEditing = i to it.rows }
+            },
+            onCodeBlock = {
+                showEditingTools = false
+                if (mode != NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.EDIT)
+                pushUndoState()
+                bodyDraft = EditingTools.appendBlock(bodyDraft, EditingTools.codeBlock())
+            },
+            onTogglePinInTag = { tag -> viewModel.togglePinInTag(noteId, tag.id, tag.name) },
+            onSheets = { showEditingTools = false; exportToSheets() },
+            onCsv = { showEditingTools = false; onLaunchExternalIntent(currentDetails.withDraft().csvShareIntent(context)) },
+            onDismiss = { showEditingTools = false },
+        )
+    }
+    if (showOutline) {
+        OutlineDialog(
+            entries = remember(bodyDraft) { EditingTools.outline(bodyDraft) },
+            onPick = { entry ->
+                showOutline = false
+                val total = bodyDraft.lines().size.coerceAtLeast(1)
+                scope.launch { bodyScroll.animateScrollTo((bodyScroll.maxValue * entry.line / total.toFloat()).toInt()) }
+            },
+            onDismiss = { showOutline = false },
+        )
+    }
+    tableEditing?.let { (index, rows) ->
+        TableEditorDialog(
+            initial = rows,
+            isNew = index == null,
+            onSave = { edited ->
+                tableEditing = null
+                if (mode != NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.EDIT)
+                pushUndoState()
+                val existing = index?.let { EditingTools.findTables(bodyDraft).getOrNull(it) }
+                bodyDraft = if (existing != null) EditingTools.replaceTable(bodyDraft, existing, edited)
+                else EditingTools.appendBlock(bodyDraft, EditingTools.tableToMarkdown(edited))
+            },
+            onDismiss = { tableEditing = null },
+        )
+    }
+    if (showConflict && conflictOther != null) {
+        ConflictDialog(
+            mine = currentDetails.conflictSnapshot(),
+            other = conflictOther,
+            onChoose = { choice ->
+                showConflict = false
+                viewModel.resolveConflict(noteId, choice)
+            },
+            onDismiss = { showConflict = false },
         )
     }
 
@@ -2727,3 +2907,18 @@ private fun borderlessFieldColors() = OutlinedTextFieldDefaults.colors(
 
 /** Shown when something in READ mode would change the note. */
 private const val READ_ONLY_MESSAGE = "Read-only. Tap EDIT to change this note"
+
+private suspend fun exportNoteToSheet(
+    token: String,
+    details: NoteWithDetails,
+    viewModel: MyKeepViewModel,
+    onLaunch: (Intent) -> Unit,
+) {
+    runCatching { DriveExtras.createSheet(token, details.note.title.ifBlank { "MyKeep list" }, details.sheetCsv()) }
+        .onSuccess { up ->
+            viewModel.emitMessage("Made a Google Sheet from this note", actionLabel = "Open") {
+                onLaunch(Intent(Intent.ACTION_VIEW, Uri.parse(up.url)))
+            }
+        }
+        .onFailure { viewModel.emitMessage(it.message ?: "Couldn't make the Google Sheet") }
+}

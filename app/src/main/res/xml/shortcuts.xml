@@ -44,6 +44,49 @@
             android:targetClass="com.example.MainActivity"
             android:targetPackage="com.aistudio.mykeep.vqtxnb" />
     </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_qc_note"
+        android:shortcutId="morning_briefing"
+        android:shortcutShortLabel="@string/shortcut_briefing_short"
+        android:shortcutLongLabel="@string/shortcut_briefing_long">
+        <intent
+            android:action="com.example.mykeep.action.MORNING_BRIEFING"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="@array/briefing_synonyms" />
+        </capability-binding>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_qc_checklist"
+        android:shortcutId="todays_agenda"
+        android:shortcutShortLabel="@string/shortcut_agenda_short"
+        android:shortcutLongLabel="@string/shortcut_agenda_long">
+        <intent
+            android:action="com.example.mykeep.action.TODAYS_AGENDA"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="@array/agenda_synonyms" />
+        </capability-binding>
+    </shortcut>
+    <!-- "Hey Google, good morning briefing in MyKeep": opens the feature named by the shortcut above. -->
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent
+            android:action="com.example.mykeep.action.OPEN_FEATURE"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb">
+            <parameter
+                android:name="feature"
+                android:key="feature" />
+        </intent>
+    </capability>
     <!-- "Hey Google" App Actions. Google Assistant / Gemini fills the parameters from what was said. -->
     <capability android:name="actions.intent.UPDATE_ITEM_LIST">
         <intent

@@ -54,6 +54,10 @@ object EventNotes {
                 .distinctBy { it.eventId to it.startMillis }
         }
 
+    /** Every event (all-day ones too) between [from] and [to], soonest first. Empty without calendar access. */
+    fun eventsBetween(context: Context, from: Long, to: Long): List<MeetingEvent> =
+        queryInstances(context, from, to).sortedBy { it.startMillis }.distinctBy { it.eventId to it.startMillis }
+
     /** Attaches [noteId] to [event] and schedules the 5-minute reminder. */
     suspend fun attach(context: Context, noteId: String, event: MeetingEvent) {
         val dao = MyKeepDatabase.getInstance(context).dao()

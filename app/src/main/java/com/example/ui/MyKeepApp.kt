@@ -30,6 +30,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -133,6 +136,9 @@ object Routes {
     const val GEMINI = "gemini"
     const val CAPTURE = "capture"
     const val ORGANISE = "organise?tab={tab}"
+    const val TOOLS = "tools?tab={tab}"
+
+    fun tools(tab: String? = null): String = if (tab == null) "tools" else "tools?tab=$tab"
 
     fun organise(tab: String? = null): String = if (tab == null) "organise" else "organise?tab=$tab"
 
@@ -157,6 +163,7 @@ fun MyKeepApp(
     onLaunchExternalIntent: (Intent) -> Unit = {},
     openRequest: OpenNoteRequest? = null,
     photoTextRequests: Int = 0,
+    briefingRequests: Int = 0,
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -253,6 +260,12 @@ fun MyKeepApp(
             pickPhotoForText.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }.onFailure { viewModel.emitMessage("No photo picker found on this device.") }
     }
+    // "Hey Google, good morning briefing in MyKeep" / the Good morning shortcut.
+    var briefingText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(briefingRequests) {
+        if (briefingRequests > 0) briefingText = viewModel.morningBriefingText()
+    }
+
     LaunchedEffect(photoTextRequests) {
         if (photoTextRequests > 0) launchPhotoTextPicker()
     }
@@ -623,6 +636,17 @@ fun MyKeepApp(
                                 onIncomingChatHandled = { com.example.ui.screens.CaptureInbox.chat.value = null },
                             )
                         }
+                        composable(
+                            route = Routes.TOOLS,
+                            arguments = listOf(navArgument("tab") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                        ) { entry ->
+                            com.example.ui.screens.ToolsScreen(
+                                viewModel = viewModel,
+                                initialTab = entry.arguments?.getString("tab"),
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
+                        }
                         composable(Routes.SHARED_LISTS) {
                             SharedListsScreen(
                                 viewModel = viewModel,
@@ -697,6 +721,9 @@ fun MyKeepApp(
                         }
                     }
 
+                    briefingText?.let { text ->
+                        com.example.ui.screens.MorningBriefingDialog(text, onDismiss = { briefingText = null })
+                    }
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
@@ -807,6 +834,13 @@ fun MyKeepApp(
                                 icon = { Icon(Icons.Default.ManageSearch, contentDescription = "Jump to a note") },
                                 label = { Text("Jump") },
                                 modifier = Modifier.testTag("rail_jump_to_note"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.tools("recent")) },
+                                icon = { Icon(Icons.Default.FindReplace, contentDescription = "Recent notes, find & replace, activity and privacy") },
+                                label = { Text("Tools") },
+                                modifier = Modifier.testTag("rail_tools"),
                             )
                             NavigationRailItem(
                                 selected = false,
@@ -1027,6 +1061,27 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_jump_to_note"),
             )
 
+            NavigationDrawerItem(
+                label = { Text("Recent notes") },
+                icon = { Icon(Icons.Default.History, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.tools("recent")) },
+                modifier = Modifier.testTag("drawer_recent"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Find & replace, activity, privacy") },
+                icon = { Icon(Icons.Default.FindReplace, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.tools("replace")) },
+                modifier = Modifier.testTag("drawer_tools"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Good morning & today's agenda") },
+                icon = { Icon(Icons.Default.WbSunny, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.tools("today")) },
+                modifier = Modifier.testTag("drawer_today"),
+            )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             Row(
