@@ -186,3 +186,9 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
+
+// Headless UI checks (see TESTING.md). Pass -PlayoutLintStrict=true to fail tests on layout-lint
+// violations such as one-letter-per-line text, clipped text or squeezed buttons.
+tasks.withType<Test>().configureEach {
+  systemProperty("layoutLint.strict", providers.gradleProperty("layoutLintStrict").getOrElse("false"))
+}

@@ -189,6 +189,22 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         composeRule.waitForIdle()
         composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.onRoot().captureRoboImage("build/screenshots/${device.name}/$name.png")
+        val violations = LayoutLint.check(composeRule.onRoot(useUnmergedTree = true).fetchSemanticsNode())
+        if (violations.isNotEmpty()) {
+            val report = File("build/screenshots/layout-lint.txt").apply { parentFile?.mkdirs() }
+            report.appendText(violations.joinToString("") { "${device.name}/$name  $it\n" })
+            lintFailures += violations.map { "$name: $it" }
+        }
+    }
+
+    private val lintFailures = mutableListOf<String>()
+
+    /** Fail the test on layout-lint violations when -PlayoutLintStrict (or the system property) is set. */
+    @After
+    fun assertLayoutLint() {
+        if (System.getProperty("layoutLint.strict") == "true" && lintFailures.isNotEmpty()) {
+            throw AssertionError("Layout lint (${device.name}):\n" + lintFailures.joinToString("\n"))
+        }
     }
 
     private fun waitForTag(tag: String) {

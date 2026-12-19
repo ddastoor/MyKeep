@@ -58,8 +58,18 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run unit and UI tests
-        run: ./gradlew :app:testDebugUnitTest
+      - name: Run unit and UI tests (records the screenshot tour and runs layout checks)
+        run: ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true
+
+      - name: Upload screenshots and layout report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots
+          path: |
+            app/build/screenshots/
+            app/build/reports/tests/
+          if-no-files-found: ignore
 
       - name: Prepare signing key
         run: |
