@@ -44,6 +44,19 @@ data class UserPreferences(
     val signInPromptDone: Boolean = false,
     /** Searches saved from the filter bar; kept on this device only. */
     val savedSearches: List<com.example.domain.SavedSearch> = emptyList(),
+    /** The keyboard underlines misspelt words and suggests corrections. */
+    val spellCheck: Boolean = true,
+    /** Start each sentence with a capital letter. */
+    val autoCapitalize: Boolean = true,
+    /** Cards show only titles (for use in public). */
+    val hidePreviews: Boolean = false,
+    /** Lock the vault and open sensitive notes after this many minutes idle or in the background; 0 = never. */
+    val autoLockMinutes: Int = 5,
+    /** Weekly JSON backup to a Google Drive folder, keeping the newest 8. */
+    val backupWeekly: Boolean = false,
+    val backupFolder: String = com.example.domain.BackupSchedule.DEFAULT_FOLDER,
+    val lastBackupAt: Long = 0L,
+    val lastBackupError: String = "",
 ) {
     /** The Google account MyKeep is signed in with, when one is known. */
     val signedInEmail: String? get() = driveAccountEmail?.takeIf { it.contains("@") }
@@ -89,6 +102,14 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LAST_CLIP_TIMESTAMP = longPreferencesKey("last_clip_timestamp")
         val SIGN_IN_PROMPT_DONE = booleanPreferencesKey("sign_in_prompt_done")
         val SAVED_SEARCHES = stringPreferencesKey("saved_searches")
+        val SPELL_CHECK = booleanPreferencesKey("spell_check")
+        val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
+        val HIDE_PREVIEWS = booleanPreferencesKey("hide_previews")
+        val AUTO_LOCK_MINUTES = intPreferencesKey("auto_lock_minutes")
+        val BACKUP_WEEKLY = booleanPreferencesKey("backup_weekly")
+        val BACKUP_FOLDER = stringPreferencesKey("backup_folder")
+        val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
+        val LAST_BACKUP_ERROR = stringPreferencesKey("last_backup_error")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -110,7 +131,28 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             grabImageTextOnShare = prefs[Keys.GRAB_IMAGE_TEXT] ?: true,
             signInPromptDone = prefs[Keys.SIGN_IN_PROMPT_DONE] ?: false,
             savedSearches = com.example.domain.SavedSearch.decodeAll(prefs[Keys.SAVED_SEARCHES]),
+            spellCheck = prefs[Keys.SPELL_CHECK] ?: true,
+            autoCapitalize = prefs[Keys.AUTO_CAPITALIZE] ?: true,
+            hidePreviews = prefs[Keys.HIDE_PREVIEWS] ?: false,
+            autoLockMinutes = prefs[Keys.AUTO_LOCK_MINUTES] ?: 5,
+            backupWeekly = prefs[Keys.BACKUP_WEEKLY] ?: false,
+            backupFolder = prefs[Keys.BACKUP_FOLDER] ?: com.example.domain.BackupSchedule.DEFAULT_FOLDER,
+            lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
+            lastBackupError = prefs[Keys.LAST_BACKUP_ERROR] ?: "",
         )
+    }
+
+    suspend fun setSpellCheck(on: Boolean) { dataStore.edit { it[Keys.SPELL_CHECK] = on } }
+    suspend fun setAutoCapitalize(on: Boolean) { dataStore.edit { it[Keys.AUTO_CAPITALIZE] = on } }
+    suspend fun setHidePreviews(on: Boolean) { dataStore.edit { it[Keys.HIDE_PREVIEWS] = on } }
+    suspend fun setAutoLockMinutes(minutes: Int) { dataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = minutes } }
+    suspend fun setBackupWeekly(on: Boolean) { dataStore.edit { it[Keys.BACKUP_WEEKLY] = on } }
+    suspend fun setBackupFolder(name: String) { dataStore.edit { it[Keys.BACKUP_FOLDER] = name } }
+    suspend fun setBackupResult(at: Long?, error: String) {
+        dataStore.edit { p ->
+            if (at != null) p[Keys.LAST_BACKUP_AT] = at
+            p[Keys.LAST_BACKUP_ERROR] = error
+        }
     }
 
     suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) {

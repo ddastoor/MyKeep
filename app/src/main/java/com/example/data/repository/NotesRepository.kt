@@ -998,6 +998,18 @@ class NotesRepository(
         runCatching { java.io.File(attachment.localPath).takeIf { it.isFile }?.delete() }
     }
 
+    suspend fun stampEditedBy(device: String) = rawDao.stampEditedBy(device)
+
+    /** Pins or unpins a note inside one tag's view. Returns true when it is now pinned there. */
+    suspend fun togglePinnedInTag(noteId: String, tagId: String): Boolean {
+        val note = rawDao.getNoteByIdOnce(noteId)?.note ?: return false
+        val next = com.example.domain.EditingTools.togglePinInTag(note.pinnedInTags, tagId)
+        rawDao.setPinnedInTags(noteId, next, System.currentTimeMillis())
+        return tagId in com.example.domain.EditingTools.pinnedTagIds(next)
+    }
+
+    suspend fun setSyncConflict(noteId: String, json: String?, updatedAt: Long) = rawDao.setSyncConflict(noteId, json, updatedAt)
+
     suspend fun markNotesClean(noteIds: List<String>) {
         if (noteIds.isNotEmpty()) dao.markNotesClean(noteIds)
     }

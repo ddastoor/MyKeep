@@ -1,0 +1,150 @@
+package com.example.domain
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Sync conflicts, per-note sync state and scheduled backups, shared with the web app
+ * (web/src/domain/reliability.ts). The conflict snapshot is JSON both apps read and write.
+ */
+object SyncConflict {
+    data class Item(val text: String, val isChecked: Boolean, val indentLevel: Int)
+
+    data class Snapshot(
+        val title: String,
+        val body: String,
+        val noteType: String,
+        val checklist: List<Item>,
+        val updatedAt: Long,
+        val device: String,
+    )
+
+    fun toJson(s: Snapshot): String = JSONObject().apply {
+        put("title", s.title)
+        put("body", s.body)
+        put("noteType", s.noteType)
+        put("checklist", JSONArray().apply {
+            s.checklist.forEach { put(JSONObject().put("text", it.text).put("isChecked", it.isChecked).put("indentLevel", it.indentLevel)) }
+        })
+        put("updatedAt", s.updatedAt)
+        put("device", s.device)
+    }.toString()
+
+    fun parse(raw: String?): Snapshot? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("checklist") ?: JSONArray()
+            Snapshot(
+                title = o.optString("title"),
+                body = o.optString("body"),
+                noteType = if (o.optString("noteType") == "CHECKLIST") "CHECKLIST" else "TEXT",
+                checklist = (0 until arr.length()).map { i ->
+                    val c = arr.getJSONObject(i)
+                    Item(c.optString("text"), c.optBoolean("isChecked"), c.optInt("indentLevel"))
+                },
+                updatedAt = o.optLong("updatedAt"),
+                device = o.optString("device").ifBlank { "another device" },
+            )
+        }.getOrNull()
+    }
+
+    /** True when two copies differ in what the user wrote (title, text, list items and ticks). */
+    fun contentDiffers(
+        aTitle: String, aBody: String, aItems: List<Pair<String, Boolean>>,
+        bTitle: String, bBody: String, bItems: List<Pair<String, Boolean>>,
+    ): Boolean = aTitle.trim() != bTitle.trim() || aBody.trim() != bBody.trim() ||
+        aItems.map { it.first.trim() to it.second } != bItems.map { it.first.trim() to it.second }
+
+    /**
+     * A conflict: the local copy changed since the last sync ([localDirty]), the remote one is newer
+     * than that sync, and their text differs. Private notes are left to last-write-wins.
+     */
+    fun isConflict(localDirty: Boolean, isPrivate: Boolean, remoteUpdatedAt: Long, lastSyncedAt: Long, differs: Boolean): Boolean =
+        lastSyncedAt > 0 && localDirty && !isPrivate && remoteUpdatedAt > lastSyncedAt && differs
+
+    /** Both texts without repeating the paragraphs they share. */
+    fun mergeText(a: String, b: String): String {
+        if (a.isBlank()) return b
+        if (b.isBlank() || a.contains(b.trim())) return a
+        if (b.contains(a.trim())) return b
+        val have = a.split(Regex("""\n\s*\n""")).map { it.trim() }.toSet()
+        val add = b.split(Regex("""\n\s*\n""")).map { it.trim() }.filter { it.isNotEmpty() && it !in have }
+        return if (add.isEmpty()) a else a.trimEnd() + "\n\n" + add.joinToString("\n\n")
+    }
+
+    /** Merged list items: these first, then the other side's that aren't here yet. */
+    fun mergeItems(mine: List<Item>, other: List<Item>): List<Item> {
+        val seen = mine.map { it.text.trim().lowercase() }.toSet()
+        return mine + other.filter { it.text.isNotBlank() && it.text.trim().lowercase() !in seen }
+    }
+
+    data class DiffRow(val left: String?, val right: String?, val same: Boolean)
+
+    /** Line-by-line alignment of two versions for the side-by-side view (longest common subsequence). */
+    fun sideBySide(left: String, right: String): List<DiffRow> {
+        val a = left.split('\n')
+        val b = right.split('\n')
+        val n = a.size
+        val m = b.size
+        if (n.toLong() * m > 250_000) {
+            return List(maxOf(n, m)) { i -> DiffRow(a.getOrNull(i), b.getOrNull(i), a.getOrNull(i) == b.getOrNull(i)) }
+        }
+        val dp = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) {
+            dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+        val rows = mutableListOf<DiffRow>()
+        var i = 0
+        var j = 0
+        while (i < n || j < m) {
+            when {
+                i < n && j < m && a[i] == b[j] -> { rows += DiffRow(a[i], b[j], true); i++; j++ }
+                j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j]) -> rows += DiffRow(null, b[j++], false)
+                else -> rows += DiffRow(a[i++], null, false)
+            }
+        }
+        return rows
+    }
+
+    fun comparableText(title: String, body: String, items: List<Item>): String =
+        (listOfNotNull(title.takeIf { it.isNotBlank() }?.let { "# $it" }, body.takeIf { it.isNotEmpty() }) +
+            items.map { "  ".repeat(it.indentLevel) + (if (it.isChecked) "[x] " else "[ ] ") + it.text }).joinToString("\n")
+}
+
+/** Whether a note has reached Google Drive. */
+enum class NoteSyncState(val label: String) {
+    OFF("Not synced (sync is off)"),
+    SYNCED("Synced with Google Drive"),
+    PENDING("Waiting to sync"),
+    FAILED("Sync failed; will retry");
+
+    companion object {
+        fun of(isDirty: Boolean, connected: Boolean, lastSyncFailed: Boolean): NoteSyncState = when {
+            !connected -> OFF
+            !isDirty -> SYNCED
+            lastSyncFailed -> FAILED
+            else -> PENDING
+        }
+    }
+}
+
+/** Weekly JSON backups to a Drive folder, keeping the newest [KEEP]. */
+object BackupSchedule {
+    const val KEEP = 8
+    const val WEEK_MS = 7L * 86_400_000L
+    const val DEFAULT_FOLDER = "MyKeep Backups"
+
+    fun isDue(lastBackupAt: Long, now: Long = System.currentTimeMillis(), everyMs: Long = WEEK_MS): Boolean =
+        lastBackupAt <= 0 || now - lastBackupAt >= everyMs
+
+    fun fileName(now: Long = System.currentTimeMillis()): String =
+        "MyKeep backup " + SimpleDateFormat("yyyy-MM-dd HHmm", Locale.US).format(Date(now)) + ".json"
+
+    /** Names of backup files to delete so that only the newest [keep] stay (others in the folder are left alone). */
+    fun toPrune(names: List<String>, keep: Int = KEEP): List<String> =
+        names.filter { it.startsWith("MyKeep backup ") && it.endsWith(".json") }.sortedDescending().drop(keep)
+}

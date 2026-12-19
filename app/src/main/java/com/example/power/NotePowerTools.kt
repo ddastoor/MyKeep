@@ -229,7 +229,8 @@ fun NotePowerToolsDialog(
                                 if (on && due != null && due < System.currentTimeMillis()) {
                                     NagMode.scheduleNext(context, noteId, details.note.title, System.currentTimeMillis() + NagMode.INTERVAL_MS)
                                 } else if (!on && due != null && due > System.currentTimeMillis()) {
-                                    viewModel.setTimeReminder(noteId, due)
+                                    // Stopping cancelled the alarm; put the upcoming reminder back.
+                                    viewModel.locationManager.scheduleTimeReminder(noteId, details.note.title, details.note.body.take(120), due)
                                 }
                             },
                             modifier = Modifier.testTag("tool_nag_switch"),

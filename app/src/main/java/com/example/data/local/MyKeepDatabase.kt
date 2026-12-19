@@ -91,6 +91,16 @@ interface MyKeepDao {
     @Query("UPDATE notes SET isDirty = 0 WHERE id IN (:noteIds)")
     suspend fun markNotesClean(noteIds: List<String>)
 
+    /** Notes changed here are stamped with this device's name when they are uploaded. */
+    @Query("UPDATE notes SET lastEditedBy = :device WHERE isDirty = 1")
+    suspend fun stampEditedBy(device: String)
+
+    @Query("UPDATE notes SET pinnedInTags = :pinnedInTags, updatedAt = MAX(updatedAt + 1, :now), isDirty = 1 WHERE id = :noteId")
+    suspend fun setPinnedInTags(noteId: String, pinnedInTags: String, now: Long)
+
+    @Query("UPDATE notes SET conflictJson = :json, updatedAt = :updatedAt, isDirty = 1 WHERE id = :noteId")
+    suspend fun setSyncConflict(noteId: String, json: String?, updatedAt: Long)
+
     // Checklist items
     @Upsert
     suspend fun upsertChecklistItems(items: List<ChecklistItemEntity>)
