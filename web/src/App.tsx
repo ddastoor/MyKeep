@@ -310,7 +310,7 @@ export function App() {
             <button type="button" className="icon-btn" aria-label="New checklist" title="New checklist (l)" data-testid="new-checklist" onClick={() => void newNote('CHECKLIST')}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="New drawing note" title="New sketch" onClick={() => setCapture('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="New voice note" title="New voice note" onClick={() => setCapture('voice')}><Icon name="mic" /></button>
-            <button type="button" className="icon-btn" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
+            <button type="button" className="icon-btn capture-camera" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
             <label className="icon-btn" aria-label="New note with image" title="New note with image" style={{ cursor: 'pointer' }}>
               <Icon name="image" />
               <input type="file" accept="image/*" multiple hidden onChange={async (e) => {

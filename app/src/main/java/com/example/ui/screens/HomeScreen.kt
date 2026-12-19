@@ -543,8 +543,18 @@ fun HomeScreen(
                     ) {
                         // Room left for the prompt after the capture buttons (about 270dp), in
                         // font-scaled dp: full prompt, short prompt, or just a pencil icon.
-                        val hasCameraButton = onCameraPhotoNote != null || onCameraVideoNote != null || onImageNote != null
-                        val promptRoom = (LocalConfiguration.current.screenWidthDp - (if (hasCameraButton) 318 else 270)) / LocalDensity.current.fontScale
+                        // The camera gets its own button when that still leaves room for the prompt;
+                        // on small phones and with large text it moves into the "more" menu.
+                        val hasCamera = onCameraPhotoNote != null || onCameraVideoNote != null || onImageNote != null
+                        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                        val fontScale = LocalDensity.current.fontScale
+                        val hasCameraButton = hasCamera && (screenWidthDp - 318) / fontScale >= 60f
+                        val promptRoom = (screenWidthDp - (if (hasCameraButton) 318 else 270)) / fontScale
+                        val cameraActions = listOfNotNull(
+                            onCameraPhotoNote?.let { Triple("Take a photo", Icons.Default.PhotoCamera, it) to "quick_camera_photo" },
+                            onCameraVideoNote?.let { Triple("Record a video (up to 1 min)", Icons.Default.Videocam, it) to "quick_camera_video" },
+                            onImageNote?.let { Triple("Choose images", Icons.Default.PhotoLibrary, it) to "quick_image_pick" },
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -598,11 +608,7 @@ fun HomeScreen(
                                     Icon(Icons.Default.PhotoCamera, contentDescription = "New note with camera")
                                 }
                                 DropdownMenu(expanded = showCameraMenu, onDismissRequest = { showCameraMenu = false }) {
-                                    listOfNotNull(
-                                        onCameraPhotoNote?.let { Triple("Take a photo", Icons.Default.PhotoCamera, it) to "quick_camera_photo" },
-                                        onCameraVideoNote?.let { Triple("Record a video (up to 1 min)", Icons.Default.Videocam, it) to "quick_camera_video" },
-                                        onImageNote?.let { Triple("Choose images", Icons.Default.PhotoLibrary, it) to "quick_image_pick" },
-                                    ).forEach { (action, tag) ->
+                                    cameraActions.forEach { (action, tag) ->
                                         DropdownMenuItem(
                                             text = { Text(action.first) },
                                             leadingIcon = { Icon(action.second, contentDescription = null) },
@@ -618,7 +624,7 @@ fun HomeScreen(
                         }
                         // Scan and text-from-photo share one "more" button so the capture bar
                         // keeps room for "Take a note…" on small phones and with large text.
-                        val extraCaptures = listOfNotNull(
+                        val extraCaptures = (if (hasCameraButton) emptyList() else cameraActions) + listOfNotNull(
                             onScanDocument?.let { Triple("Scan a document", Icons.Default.DocumentScanner, it) to "quick_scan_button" },
                             onCreatePhotoTextNote?.let { Triple("Text from photo", Icons.Default.TextFields, it) to "quick_photo_text_button" },
                             onOpenDailyNote?.let { Triple("Today's daily note", Icons.Default.Today, it) to "quick_daily_note_button" },

@@ -185,6 +185,8 @@ a { color: var(--secondary); }
 .with-rail .capture { left: calc(50% + var(--rail-w) / 2); width: min(720px, calc(100% - var(--rail-w) - 32px)); }
 .capture .take { flex: 1; min-width: 0; text-align: start; border: none; background: none; color: var(--ink-muted); font-size: 16px; padding: 10px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .capture .fab { width: 48px; height: 48px; border-radius: 16px; }
+/* On the narrowest phones the camera lives in the + menu ("Photo or video") so the prompt keeps its room. */
+@media (max-width: 360px) { .capture .capture-camera { display: none; } }
 
 /* ---------- Selection bar ---------- */
 .selbar {
