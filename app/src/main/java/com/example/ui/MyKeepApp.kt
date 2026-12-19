@@ -473,7 +473,14 @@ fun MyKeepApp(
                                 dirtyNotesCount = homeState.dirtyNotesCount,
                                 syncLogs = syncLogs,
                                 onBack = { navController.popBackStack() },
-                                onConnectDrive = viewModel::connectGoogleDrive,
+                                onConnectDrive = { activity, launch ->
+                                    // Signed in before: reconnect that account. Otherwise let the user pick one.
+                                    viewModel.connectGoogleDrive(
+                                        activity,
+                                        launch,
+                                        chooseAccount = homeState.preferences.signedInEmail == null,
+                                    )
+                                },
                                 onHandleDriveAuthResult = viewModel::handleDriveAuthResult,
                                 onSyncNow = viewModel::triggerDriveSyncNow,
                                 onDisconnectDrive = viewModel::disconnectGoogleDrive,

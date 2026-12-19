@@ -959,27 +959,28 @@ class MyKeepViewModel(
         _takeoutState.value = TakeoutUiState.Idle
     }
 
-    // Google Drive AppData Sync
+    // Google sign-in and Drive AppData Sync
+
+    /** True while the first-launch Google sign-in screen should show; null until settings load. */
+    val showSignInScreen: StateFlow<Boolean?> = preferencesRepository.preferencesFlow
+        .map { it.needsSignInPrompt }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * Signs in with Google. [chooseAccount] opens Google's account picker so the user decides
+     * which account MyKeep uses; otherwise the account signed in before is used.
+     */
     fun connectGoogleDrive(
         activity: Activity,
         onResolutionRequired: (IntentSenderRequest) -> Unit,
+        chooseAccount: Boolean = true,
     ) {
         driveSyncManager.requestDriveAuthorization(
             activity = activity,
             onResolutionRequired = onResolutionRequired,
-            onAuthorized = { token ->
-                viewModelScope.launch {
-                    val status = driveSyncManager.syncWithGoogleDrive(token)
-                    when (status) {
-                        is DriveSyncStatus.Synced -> emitMessage("Synced ${status.uploadedNotes} notes with Google Drive AppData")
-                        is DriveSyncStatus.Error -> emitMessage(status.message)
-                        else -> Unit
-                    }
-                }
-            },
-            onError = { err ->
-                emitMessage(err)
-            }
+            onAuthorized = { token -> onGoogleSignedIn(token) },
+            onError = { err -> emitMessage(err) },
+            chooseAccount = chooseAccount,
         )
     }
 
@@ -987,18 +988,45 @@ class MyKeepViewModel(
         driveSyncManager.handleAuthorizationIntent(
             activity = activity,
             data = data,
-            onAuthorized = { token ->
-                viewModelScope.launch {
-                    val status = driveSyncManager.syncWithGoogleDrive(token)
-                    when (status) {
-                        is DriveSyncStatus.Synced -> emitMessage("Connected & synced ${status.uploadedNotes} notes to Google Drive")
-                        is DriveSyncStatus.Error -> emitMessage(status.message)
-                        else -> Unit
-                    }
-                }
-            },
+            onAuthorized = { token -> onGoogleSignedIn(token) },
             onError = { emitMessage(it) }
         )
+    }
+
+    private fun onGoogleSignedIn(token: String) {
+        viewModelScope.launch {
+            // Remember the account before syncing, so a failed first sync doesn't sign the user out.
+            val email = driveSyncManager.signedInEmail
+            preferencesRepository.updateDriveAccount(email = email ?: "Google Drive AppData Connected")
+            preferencesRepository.setSignInPromptDone()
+            val status = driveSyncManager.syncWithGoogleDrive(token)
+            when (status) {
+                is DriveSyncStatus.Synced -> emitMessage(
+                    if (email != null) "Signed in as $email and synced ${status.uploadedNotes} notes"
+                    else "Connected & synced ${status.uploadedNotes} notes to Google Drive"
+                )
+                is DriveSyncStatus.Error -> emitMessage(status.message)
+                else -> Unit
+            }
+        }
+    }
+
+    /** The user chose to use MyKeep without a Google account; they can sign in later in Settings. */
+    fun skipGoogleSignIn() {
+        viewModelScope.launch { preferencesRepository.setSignInPromptDone() }
+    }
+
+    /**
+     * On app start, quietly gets a fresh Drive token for the account the user signed in with
+     * and syncs. Shows nothing if Google wants the user to sign in again.
+     */
+    fun restoreGoogleSession() {
+        viewModelScope.launch {
+            if (driveSyncManager.hasActiveSession()) return@launch
+            val email = preferencesRepository.preferencesFlow.first().signedInEmail ?: return@launch
+            val token = driveSyncManager.restoreSession(appContext, email) ?: return@launch
+            driveSyncManager.syncWithGoogleDrive(token)
+        }
     }
 
     fun triggerDriveSyncNow() {
@@ -1012,11 +1040,15 @@ class MyKeepViewModel(
         }
     }
 
+    /** Signs out of Google. Notes stay on this phone. */
     fun disconnectGoogleDrive() {
         viewModelScope.launch {
-            driveSyncManager.setAccessToken(null)
+            if (driveSyncManager.signedInEmail == null) {
+                driveSyncManager.setSignedInAccount(preferencesRepository.preferencesFlow.first().signedInEmail)
+            }
+            driveSyncManager.signOut(appContext)
             preferencesRepository.updateDriveAccount(email = null)
-            emitMessage("Disconnected Google Drive sync (local notes kept safe)")
+            emitMessage("Signed out of Google. Your notes stay on this phone.")
         }
     }
 

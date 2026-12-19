@@ -13,9 +13,16 @@ import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.NotesRepository
+import android.accounts.Account
 import com.example.data.preferences.VaultKeyMaterial
 import com.example.data.vault.hasPlainLockedText
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import com.squareup.moshi.JsonClass
@@ -129,20 +136,30 @@ class GoogleDriveSyncManager(
         }
     }
 
+    /** The Google account the user picked when signing in, if known. */
+    @Volatile
+    var signedInEmail: String? = null
+        private set
+
+    fun setSignedInAccount(email: String?) {
+        signedInEmail = email?.takeIf { it.contains("@") }
+    }
+
+    /**
+     * Signs in with Google and asks for Drive access. With [chooseAccount] Google always shows its
+     * account picker, so the user decides which Google account MyKeep uses.
+     */
     fun requestDriveAuthorization(
         activity: Activity,
         onResolutionRequired: (IntentSenderRequest) -> Unit,
         onAuthorized: (String) -> Unit,
         onError: (String) -> Unit,
+        chooseAccount: Boolean = true,
     ) {
-        val request = AuthorizationRequest.Builder()
-            .setRequestedScopes(
-                listOf(
-                    Scope(GoogleDriveApi.DRIVE_APPDATA_SCOPE),
-                    Scope(GoogleDriveApi.DRIVE_FILE_SCOPE),
-                )
-            )
-            .build()
+        val request = buildAuthorizationRequest(
+            accountEmail = if (chooseAccount) null else signedInEmail,
+            chooseAccount = chooseAccount,
+        )
 
         Identity.getAuthorizationClient(activity)
             .authorize(request)
@@ -152,33 +169,20 @@ class GoogleDriveSyncManager(
                     if (pendingIntent != null) {
                         onResolutionRequired(IntentSenderRequest.Builder(pendingIntent).build())
                     } else {
-                        onError("Google Drive authorization required additional consent, but no consent dialog was returned.")
+                        onError("Google sign-in needed your consent, but Google didn't open its sign-in screen.")
                     }
                 } else {
                     val token = result.accessToken
                     if (!token.isNullOrBlank()) {
                         cachedAccessToken = token
+                        emailFrom(result)?.let { signedInEmail = it }
                         onAuthorized(token)
                     } else {
                         onError("Google account connected without a Drive access token.")
                     }
                 }
             }
-            .addOnFailureListener { exc ->
-                val raw = exc.localizedMessage ?: "Google Drive authorization unavailable on this device."
-                if (isUnregisteredConsoleError(raw)) {
-                    val sha1 = getAppSigningSha1(activity)
-                    _syncStatus.value = DriveSyncStatus.SetupRequired(
-                        packageName = activity.packageName,
-                        sha1Fingerprint = sha1,
-                        rawError = raw,
-                    )
-                    onError("Register Android OAuth Client ID for ${activity.packageName} in Google Cloud Console.")
-                } else {
-                    _syncStatus.value = DriveSyncStatus.Error(raw)
-                    onError(raw)
-                }
-            }
+            .addOnFailureListener { exc -> reportAuthFailure(activity, exc, onError) }
     }
 
     fun handleAuthorizationIntent(
@@ -188,7 +192,7 @@ class GoogleDriveSyncManager(
         onError: (String) -> Unit,
     ) {
         if (data == null) {
-            onError("Google Drive sign-in was cancelled.")
+            onError("Google sign-in was cancelled.")
             return
         }
         runCatching {
@@ -196,28 +200,112 @@ class GoogleDriveSyncManager(
             val token = result.accessToken
             if (!token.isNullOrBlank()) {
                 cachedAccessToken = token
+                emailFrom(result)?.let { signedInEmail = it }
                 onAuthorized(token)
             } else {
                 onError("No Google Drive access token received.")
             }
-        }.onFailure { exc ->
-            val raw = exc.localizedMessage ?: "Failed to complete Google Drive authorization."
-            if (isUnregisteredConsoleError(raw)) {
-                val sha1 = getAppSigningSha1(activity)
-                _syncStatus.value = DriveSyncStatus.SetupRequired(
-                    packageName = activity.packageName,
-                    sha1Fingerprint = sha1,
-                    rawError = raw,
+        }.onFailure { exc -> reportAuthFailure(activity, exc, onError) }
+    }
+
+    /**
+     * Gets a fresh token for the account the user signed in with before, without showing any
+     * Google screens. Returns null if Google needs the user to sign in again.
+     */
+    suspend fun restoreSession(context: Context, email: String): String? =
+        suspendCancellableCoroutine { cont ->
+            signedInEmail = email
+            val request = buildAuthorizationRequest(accountEmail = email, chooseAccount = false)
+            runCatching {
+                Identity.getAuthorizationClient(context)
+                    .authorize(request)
+                    .addOnSuccessListener { result ->
+                        val token = result.accessToken
+                        if (!result.hasResolution() && !token.isNullOrBlank()) {
+                            cachedAccessToken = token
+                            cont.resume(token)
+                        } else {
+                            cont.resume(null)
+                        }
+                    }
+                    .addOnFailureListener { cont.resume(null) }
+            }.onFailure { cont.resume(null) }
+        }
+
+    /** Signs out: forgets the token and removes MyKeep's access to the Google account. */
+    suspend fun signOut(context: Context) {
+        val email = signedInEmail
+        val token = cachedAccessToken
+        cachedAccessToken = null
+        signedInEmail = null
+        _syncStatus.value = DriveSyncStatus.Disconnected
+        val client = runCatching { Identity.getAuthorizationClient(context) }.getOrNull() ?: return
+        if (token != null) {
+            awaitQuietly { client.clearToken(ClearTokenRequest.builder().setToken(token).build()) }
+        }
+        if (email != null) {
+            awaitQuietly {
+                client.revokeAccess(
+                    RevokeAccessRequest.builder()
+                        .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
+                        .setScopes(SIGN_IN_SCOPES.map { Scope(it) })
+                        .build()
                 )
-                onError("Register Android OAuth Client ID for ${activity.packageName} in Google Cloud Console.")
-            } else {
-                _syncStatus.value = DriveSyncStatus.Error(raw)
-                onError(raw)
             }
         }
     }
 
+    private suspend fun awaitQuietly(start: () -> Task<*>) {
+        suspendCancellableCoroutine { cont ->
+            runCatching {
+                start()
+                    .addOnCompleteListener { cont.resume(Unit) }
+            }.onFailure { cont.resume(Unit) }
+        }
+    }
+
+    private fun reportAuthFailure(activity: Activity, exc: Throwable, onError: (String) -> Unit) {
+        val raw = exc.localizedMessage ?: "Google sign-in isn't available on this device."
+        if (isUnregisteredConsoleError(raw)) {
+            val sha1 = getAppSigningSha1(activity)
+            _syncStatus.value = DriveSyncStatus.SetupRequired(
+                packageName = activity.packageName,
+                sha1Fingerprint = sha1,
+                rawError = raw,
+            )
+            onError("Register Android OAuth Client ID for ${activity.packageName} in Google Cloud Console.")
+        } else {
+            _syncStatus.value = DriveSyncStatus.Error(raw)
+            onError(raw)
+        }
+    }
+
     companion object {
+        private const val GOOGLE_ACCOUNT_TYPE = "com.google"
+
+        /** Drive storage for the notes, plus the account's email so MyKeep can show who is signed in. */
+        val SIGN_IN_SCOPES = listOf(
+            GoogleDriveApi.DRIVE_APPDATA_SCOPE,
+            GoogleDriveApi.DRIVE_FILE_SCOPE,
+            "email",
+        )
+
+        fun buildAuthorizationRequest(accountEmail: String?, chooseAccount: Boolean): AuthorizationRequest {
+            val builder = AuthorizationRequest.Builder()
+                .setRequestedScopes(SIGN_IN_SCOPES.map { Scope(it) })
+            if (chooseAccount) {
+                builder.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+            } else if (!accountEmail.isNullOrBlank()) {
+                builder.setAccount(Account(accountEmail, GOOGLE_ACCOUNT_TYPE))
+            }
+            return builder.build()
+        }
+
+        private fun emailFrom(result: AuthorizationResult): String? = runCatching {
+            val account = result.toGoogleSignInAccount()
+            account?.email ?: account?.account?.name
+        }.getOrNull()?.takeIf { it.contains("@") }
+
         private fun isUnregisteredConsoleError(message: String): Boolean {
             return message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
                 message.contains("DEVELOPER_ERROR", ignoreCase = true) ||
@@ -320,7 +408,7 @@ class GoogleDriveSyncManager(
                 repository.markNotesClean(localNotes.map { it.note.id })
                 val now = System.currentTimeMillis()
                 preferencesRepository.updateDriveAccount(
-                    email = "Google Drive AppData Connected",
+                    email = signedInEmail ?: "Google Drive AppData Connected",
                     lastSyncedAt = now,
                 )
                 repository.logCrossAppSync(

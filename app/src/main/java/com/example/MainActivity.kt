@@ -30,6 +30,9 @@ import com.example.ui.OpenNoteRequest
 import com.example.integrations.NotificationChannels
 import com.example.ui.MyKeepApp
 import com.example.ui.MyKeepViewModel
+import com.example.ui.screens.SignInScreen
+import com.example.ui.theme.MyKeepTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -74,13 +77,32 @@ class MainActivity : FragmentActivity() {
         if (savedInstanceState == null) handleIncomingIntent(intent)
         startConnectedApps(repository)
 
+        // Signed in before: quietly refresh the Google session and sync.
+        if (savedInstanceState == null) viewModel.restoreGoogleSession()
+
         setContent {
-            MyKeepApp(
-                viewModel = viewModel,
-                initialOpenNoteId = deepLinkNoteId,
-                openRequest = openRequest,
-                photoTextRequests = photoTextRequests,
-            )
+            val showSignIn by viewModel.showSignInScreen.collectAsStateWithLifecycle()
+            when (showSignIn) {
+                // Settings are still loading; this takes a moment at most.
+                null -> Unit
+                true -> {
+                    val syncStatus by viewModel.driveSyncManager.syncStatus.collectAsStateWithLifecycle()
+                    MyKeepTheme {
+                        SignInScreen(
+                            syncStatus = syncStatus,
+                            onSignIn = { activity, launch -> viewModel.connectGoogleDrive(activity, launch) },
+                            onSignInResult = viewModel::handleDriveAuthResult,
+                            onSkip = viewModel::skipGoogleSignIn,
+                        )
+                    }
+                }
+                false -> MyKeepApp(
+                    viewModel = viewModel,
+                    initialOpenNoteId = deepLinkNoteId,
+                    openRequest = openRequest,
+                    photoTextRequests = photoTextRequests,
+                )
+            }
         }
     }
 
