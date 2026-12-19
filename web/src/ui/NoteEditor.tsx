@@ -26,7 +26,7 @@ export function NoteEditor({ id, dark, onClose }: { id: string; dark: boolean; o
     return (
       <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
         <div className="editor" style={{ ['--note-bg' as string]: 'var(--surface)', ['--note-border' as string]: 'var(--outline)' }}>
-          <div className="editor-top"><button type="button" className="icon-btn" aria-label="Back to notes" onClick={onClose}><Icon name="back" /></button></div>
+          <div className="editor-top"><div className="editor-top-inner"><button type="button" className="icon-btn" aria-label="Back to notes" onClick={onClose}><Icon name="back" /></button></div></div>
           <div className="empty"><h2>This note doesn't exist any more</h2><p>It may have been deleted on another device.</p></div>
         </div>
       </div>
@@ -344,7 +344,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false) }}
         onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragOver(false); void addFiles(e.dataTransfer.files) } }}
       >
-        <div className="editor-top">
+        <div className="editor-top"><div className="editor-top-inner">
           <button type="button" className="icon-btn" aria-label="Back to notes" title="Back (Esc)" data-testid="editor-back" onClick={() => void close()}><Icon name="back" /></button>
           <div className="mode-toggle" role="group" aria-label="Mode">
             <button type="button" className={mode === 'read' ? 'on' : ''} aria-pressed={mode === 'read'} aria-label="Read-only mode" data-testid="mode-read" onClick={() => void toRead()}>
@@ -362,7 +362,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               onClick={() => void commit({ isPinned: !draft.isPinned, isArchived: false })}><Icon name={draft.isPinned ? 'pin' : 'pin_outline'} /></button>
           )}
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
-        </div>
+        </div></div>
         {mode === 'edit' && <div className="insert-banner">INSERT · saves on READ or Back</div>}
 
         <div className="editor-scroll" onDoubleClick={() => { if (mode === 'read' && !draft.isTrashed) setMode('edit') }}>

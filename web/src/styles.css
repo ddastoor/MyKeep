@@ -269,7 +269,8 @@ textarea.input { height: auto; min-height: 88px; padding: 10px 12px; resize: ver
   position: relative; width: min(820px, 100%); height: min(900px, calc(100dvh - 48px)); display: flex; flex-direction: column;
   background: var(--note-bg); border: 1px solid var(--note-border); border-radius: 24px; box-shadow: var(--shadow-lg); overflow: hidden; color: var(--ink);
 }
-.editor-top { display: flex; align-items: center; gap: 4px; padding: 8px 8px; flex: none; min-width: 0; }
+.editor-top { flex: none; min-width: 0; }
+.editor-top-inner { display: flex; align-items: center; gap: 4px; padding: 8px 8px; min-width: 0; }
 .editor-top .grow { flex: 1; min-width: 0; }
 .mode-toggle { display: inline-flex; background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 999px; padding: 3px; flex: none; }
 .mode-toggle button {
@@ -426,11 +427,16 @@ code.inline { font-family: var(--mono); font-size: 13px; padding: 1px 6px; borde
   .editor { height: auto; box-shadow: none; border: none; }
 }
 .md-plain-link { color: var(--secondary); }
+/* The editor's top bar sizes itself to its own width (a narrow window or a narrow editor panel):
+   below 460px the READ/EDIT labels and spacing collapse so every button stays on screen. */
+.editor-top { container-type: inline-size; }
+@container (max-width: 460px) {
+  .editor-top-inner { gap: 0; padding: 6px 4px; }
+  .editor-top-inner .icon-btn { width: 36px; height: 36px; min-width: 36px; }
+  .editor-top-inner .mode-toggle button { padding: 0 10px; }
+  .editor-top-inner .mode-toggle button span { display: none; }
+}
 @media (max-width: 400px) {
-  .editor-top { gap: 0; padding: 6px 4px; }
-  .editor-top .icon-btn { width: 36px; height: 36px; min-width: 36px; }
-  .mode-toggle button { padding: 0 10px; }
-  .mode-toggle button span { display: none; }
   .topbar .actions .icon-btn { width: 36px; min-width: 36px; }
 }
 .md .md-copy { background: color-mix(in srgb, var(--surface) 85%, transparent); }

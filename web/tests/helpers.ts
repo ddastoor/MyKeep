@@ -71,7 +71,7 @@ export async function checkLayout(page: Page, where: string) {
         if (clips && !ell) out.push(`clipped label: "${name(el)}" (${el.scrollWidth} > ${el.clientWidth})`)
       }
     }
-    for (const bar of document.querySelectorAll('.topbar, .editor-top, .editor-tools, .format-bar, .chips, .capture, .selbar, .row, .dialog footer, .note-meta, .card-meta')) {
+    for (const bar of document.querySelectorAll('.topbar, .editor-top-inner, .editor-tools, .format-bar, .chips, .capture, .selbar, .row, .dialog footer, .note-meta, .card-meta')) {
       if (!visible(bar)) continue
       const kids = [...bar.children].filter(visible)
       for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) {
