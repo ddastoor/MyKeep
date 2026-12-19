@@ -48,7 +48,7 @@ Requested by DD on 2026-12-19. Status: **built in 1.5.0** (all six). How to use 
 
 ## Exact-duplicate guard (SHA-256)
 
-Requested by DD on 2026-12-19. Status: backlog.
+Requested by DD on 2026-12-19. Status: **built in 1.6.0**. New notes that match an existing note exactly are rejected with a warning and an Open button.
 
 When a new note is saved, compute a SHA-256 of its normalized content (title, body or checklist
 items, and attachment file hashes). If an existing note (not in Trash) has the same hash, warn the
@@ -80,7 +80,7 @@ Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
 
 ## Reminders with "when done" and self-destruct
 
-Requested by DD on 2026-12-19. Status: backlog.
+Requested by DD on 2026-12-19. Status: **built in 1.8.0**. Note menu → "When done…" (Keep, Archive or Self-destruct, optional end date); "Mark done" in the menu and Done on the reminder.
 
 - Every note can have a reminder (time, repeating, or place) plus a **When done** choice:
   Keep, Archive, or **Self-destruct**.
