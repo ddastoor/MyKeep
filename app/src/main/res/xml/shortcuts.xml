@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_qc_note"
+        android:shortcutId="new_note"
+        android:shortcutShortLabel="@string/shortcut_new_note_short"
+        android:shortcutLongLabel="@string/shortcut_new_note_long">
+        <intent
+            android:action="com.example.mykeep.action.NEW_NOTE"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_qc_checklist"
+        android:shortcutId="new_checklist"
+        android:shortcutShortLabel="@string/shortcut_new_checklist_short"
+        android:shortcutLongLabel="@string/shortcut_new_checklist_long">
+        <intent
+            android:action="com.example.mykeep.action.NEW_CHECKLIST"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_qc_photo_text"
+        android:shortcutId="text_from_photo"
+        android:shortcutShortLabel="@string/shortcut_text_from_photo_short"
+        android:shortcutLongLabel="@string/shortcut_text_from_photo_long">
+        <intent
+            android:action="com.example.mykeep.action.TEXT_FROM_PHOTO"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="6dp">
+
+    <LinearLayout
+        android:id="@+id/widget_new_note"
+        style="@style/QuickCaptureWidgetButton">
+        <ImageView style="@style/QuickCaptureWidgetIcon" android:src="@drawable/ic_qc_note"
+            android:contentDescription="@null" />
+        <TextView style="@style/QuickCaptureWidgetLabel" android:text="@string/quick_capture_new_note" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_new_checklist"
+        style="@style/QuickCaptureWidgetButton">
+        <ImageView style="@style/QuickCaptureWidgetIcon" android:src="@drawable/ic_qc_checklist"
+            android:contentDescription="@null" />
+        <TextView style="@style/QuickCaptureWidgetLabel" android:text="@string/quick_capture_new_checklist" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_text_from_photo"
+        style="@style/QuickCaptureWidgetButton">
+        <ImageView style="@style/QuickCaptureWidgetIcon" android:src="@drawable/ic_qc_photo_text"
+            android:contentDescription="@null" />
+        <TextView style="@style/QuickCaptureWidgetLabel" android:text="@string/quick_capture_text_from_photo" />
+    </LinearLayout>
+</LinearLayout>

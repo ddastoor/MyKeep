@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
@@ -75,6 +76,10 @@ import androidx.compose.material.icons.filled.Streetview
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Visibility
 import com.example.ui.components.MyKeepModalDialog
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.capture.ImageTextFormatter
+import com.example.capture.LinkPreviewParser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -785,6 +790,17 @@ fun NoteDetailScreen(
                         scope.launch { viewModel.repository.removeAttachment(attId) }
                     },
                     onOpenLink = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                    onGrabText = { att ->
+                        scope.launch {
+                            val text = viewModel.recognizeAttachmentText(att) ?: return@launch
+                            if (mode == NoteInteractionMode.EDIT) {
+                                pushUndoState()
+                                bodyDraft = ImageTextFormatter.appendTo(bodyDraft, text)
+                            } else {
+                                viewModel.appendImageTextToNote(noteId, text)
+                            }
+                        }
+                    },
                 )
             }
 
@@ -1464,6 +1480,7 @@ private fun AttachmentsSection(
     canDelete: Boolean,
     onDeleteAttachment: (String) -> Unit,
     onOpenLink: (String) -> Unit,
+    onGrabText: (AttachmentEntity) -> Unit = {},
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
@@ -1507,6 +1524,14 @@ private fun AttachmentsSection(
                             }
                         }
                     }
+                    if (File(att.localPath).exists()) {
+                        AssistChip(
+                            onClick = { onGrabText(att) },
+                            label = { Text("Grab image text") },
+                            leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("grab_image_text_${att.id}"),
+                        )
+                    }
                 }
                 AttachmentType.VOICE -> {
                     Surface(
@@ -1536,10 +1561,32 @@ private fun AttachmentsSection(
                     }
                 }
                 AttachmentType.LINK_PREVIEW -> {
-                    AssistChip(
+                    val host = LinkPreviewParser.hostOf(att.localPath)
+                    Surface(
                         onClick = { onOpenLink(att.localPath) },
-                        label = { Text(att.caption.ifBlank { att.localPath }, maxLines = 1) },
-                    )
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("link_preview_${att.id}"),
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    att.caption.ifBlank { att.localPath },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (host != null) {
+                                    Text(host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

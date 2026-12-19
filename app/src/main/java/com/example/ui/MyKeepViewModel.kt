@@ -8,6 +8,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.capture.CaptureOptions
+import com.example.capture.ClipCandidate
+import com.example.capture.ClipboardOfferPolicy
+import com.example.capture.LinkPreviewParser
+import com.example.capture.MlKitImageTextRecognizer
+import com.example.capture.OkHttpLinkPreviewFetcher
+import com.example.capture.QuickCaptureController
 import com.example.data.local.AttachmentEntity
 import com.example.data.local.AttachmentType
 import com.example.data.local.ChecklistItemEntity
@@ -40,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +117,12 @@ class MyKeepViewModel(
     val takeoutEngine: TakeoutImportEngine,
     val locationManager: LocationReminderManager,
     private val appContext: Context,
+    val quickCapture: QuickCaptureController = QuickCaptureController(
+        repository = repository,
+        appContext = appContext,
+        linkPreviewFetcher = OkHttpLinkPreviewFetcher(),
+        textRecognizer = MlKitImageTextRecognizer(appContext),
+    ),
 ) : ViewModel() {
 
     private val _filterState = MutableStateFlow(HomeFilterState())
@@ -403,37 +417,102 @@ class MyKeepViewModel(
         sharedText: String?,
         sharedImageUris: List<Uri>,
     ): String {
-        val noteId = repository.createNote(
-            title = sharedTitle?.trim().orEmpty().ifBlank { "Shared Clip" },
-            body = sharedText?.trim().orEmpty(),
-            noteType = NoteType.TEXT,
-        )
-        sharedImageUris.forEach { uri ->
-            copyUriToAttachment(noteId, uri, AttachmentType.IMAGE)
+        val options = currentCaptureOptions()
+        if (options.fetchLinkPreviews && LinkPreviewParser.extractFirstUrl(sharedText) != null) {
+            emitMessage("Saving link with its preview…")
         }
+        val noteId = quickCapture.captureShared(
+            sharedTitle = sharedTitle,
+            sharedText = sharedText,
+            sharedImageUris = sharedImageUris,
+            options = options,
+        )
         emitMessage("Saved shared content to MyKeep")
         return noteId
     }
 
     suspend fun copyUriToAttachment(noteId: String, uri: Uri, type: String): AttachmentEntity? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }
-                val file = File(dir, "${type.lowercase()}_${UUID.randomUUID().toString().take(8)}.jpg")
-                appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
+        quickCapture.copyUriToAttachment(noteId, uri, type)
+
+    // Quick capture: clipboard catcher, text from photos, settings
+    private suspend fun currentCaptureOptions(): CaptureOptions {
+        val prefs = preferencesRepository.preferencesFlow.first()
+        return CaptureOptions(
+            fetchLinkPreviews = prefs.linkPreviewsEnabled,
+            grabImageText = prefs.grabImageTextOnShare,
+        )
+    }
+
+    /**
+     * Called when MyKeep gains focus. If something new was copied, offers to save it as a note.
+     * [readClip] reads the clipboard only when its timestamp is newer than the one passed in.
+     */
+    fun checkClipboard(readClip: (lastSeenTimestamp: Long) -> ClipCandidate?, onSaved: (String) -> Unit) {
+        viewModelScope.launch {
+            if (!preferencesRepository.preferencesFlow.first().clipboardCatcherEnabled) return@launch
+            val (lastFingerprint, lastTimestamp) = preferencesRepository.lastClipboardSeen()
+            val clip = runCatching { readClip(lastTimestamp) }.getOrNull() ?: return@launch
+            val alreadySaved = withContext(Dispatchers.Default) {
+                repository.getAllNotesOnce().any { details ->
+                    !details.note.isTrashed && (
+                        details.note.body.trim() == clip.text ||
+                            details.note.title.trim() == clip.text ||
+                            details.attachments.any { it.localPath == clip.text }
+                        )
                 }
-                val att = AttachmentEntity(
-                    noteId = noteId,
-                    type = type,
-                    localPath = file.absolutePath,
-                    caption = uri.lastPathSegment ?: "Attachment",
-                    mimeType = appContext.contentResolver.getType(uri) ?: "image/jpeg",
-                )
-                repository.addAttachment(att)
-                att
-            }.getOrNull()
+            }
+            val offer = ClipboardOfferPolicy.shouldOffer(
+                text = clip.text,
+                isSensitive = false,
+                lastOfferedFingerprint = lastFingerprint,
+                alreadySaved = alreadySaved,
+            )
+            preferencesRepository.markClipboardSeen(clip.fingerprint, clip.timestamp)
+            if (!offer) return@launch
+            emitMessage(
+                message = "Save copied text? \u201c${ClipboardOfferPolicy.preview(clip.text)}\u201d",
+                actionLabel = "Save",
+                onAction = {
+                    viewModelScope.launch {
+                        val id = quickCapture.captureClipboardText(clip.text, currentCaptureOptions())
+                        emitMessage("Saved copied text as a note")
+                        onSaved(id)
+                    }
+                },
+            )
         }
+    }
+
+    /** Makes a note from a photo, with the photo attached and its text as the body. */
+    suspend fun captureTextFromPhoto(uri: Uri): String {
+        val (noteId, foundText) = quickCapture.captureTextFromPhoto(uri)
+        emitMessage(if (foundText) "Copied the text from your photo" else "No text found in that photo")
+        return noteId
+    }
+
+    /** Runs on-device OCR on an image attachment. Shows a message when nothing is found. */
+    suspend fun recognizeAttachmentText(attachment: AttachmentEntity): String? {
+        val text = quickCapture.recognizeAttachment(attachment)
+        if (text == null) emitMessage("No text found in that image")
+        return text
+    }
+
+    suspend fun appendImageTextToNote(noteId: String, text: String) {
+        quickCapture.appendImageTextToNote(noteId, text)
+        emitMessage("Added the image's text to the note")
+    }
+
+    fun setClipboardCatcherEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setClipboardCatcherEnabled(enabled) }
+    }
+
+    fun setLinkPreviewsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setLinkPreviewsEnabled(enabled) }
+    }
+
+    fun setGrabImageTextOnShare(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setGrabImageTextOnShare(enabled) }
+    }
 
     fun restoreFromTrash(noteId: String) {
         viewModelScope.launch {

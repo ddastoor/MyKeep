@@ -164,6 +164,9 @@ dependencies {
   implementation(libs.play.services.location)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.biometric)
+  // On-device OCR for "text from photos". The Latin model is delivered by Google Play services
+  // (requested at install time in the manifest) instead of adding ~40 MB to the APK.
+  implementation(libs.play.services.mlkit.text.recognition)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

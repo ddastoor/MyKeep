@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
@@ -126,6 +127,7 @@ fun HomeScreen(
     onCreateChecklistNote: () -> Unit,
     onCreateDrawingNote: () -> Unit,
     onCreateVoiceNote: () -> Unit,
+    onCreatePhotoTextNote: (() -> Unit)? = null,
     onOpenDriveSync: () -> Unit,
     onOpenTakeoutImport: () -> Unit,
     onClearSelection: () -> Unit,
@@ -356,6 +358,14 @@ fun HomeScreen(
                             modifier = Modifier.testTag("quick_voice_button"),
                         ) {
                             Icon(Icons.Default.Mic, contentDescription = "New voice note")
+                        }
+                        if (onCreatePhotoTextNote != null) {
+                            IconButton(
+                                onClick = onCreatePhotoTextNote,
+                                modifier = Modifier.testTag("quick_photo_text_button"),
+                            ) {
+                                Icon(Icons.Default.DocumentScanner, contentDescription = "Text from photo")
+                            }
                         }
                     }
                 }

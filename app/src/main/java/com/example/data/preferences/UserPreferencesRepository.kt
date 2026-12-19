@@ -26,6 +26,9 @@ data class UserPreferences(
     val autoSyncCalendar: Boolean = true,
     val autoSyncTasks: Boolean = true,
     val lockCheckboxesInReadMode: Boolean = false,
+    val clipboardCatcherEnabled: Boolean = true,
+    val linkPreviewsEnabled: Boolean = true,
+    val grabImageTextOnShare: Boolean = true,
 )
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
@@ -42,6 +45,11 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val AUTO_SYNC_CALENDAR = booleanPreferencesKey("auto_sync_calendar")
         val AUTO_SYNC_TASKS = booleanPreferencesKey("auto_sync_tasks")
         val LOCK_CHECKBOXES_READ = booleanPreferencesKey("lock_checkboxes_read")
+        val CLIPBOARD_CATCHER = booleanPreferencesKey("clipboard_catcher_enabled")
+        val LINK_PREVIEWS = booleanPreferencesKey("link_previews_enabled")
+        val GRAB_IMAGE_TEXT = booleanPreferencesKey("grab_image_text_on_share")
+        val LAST_CLIP_FINGERPRINT = stringPreferencesKey("last_clip_fingerprint")
+        val LAST_CLIP_TIMESTAMP = longPreferencesKey("last_clip_timestamp")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -55,6 +63,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             autoSyncCalendar = prefs[Keys.AUTO_SYNC_CALENDAR] ?: true,
             autoSyncTasks = prefs[Keys.AUTO_SYNC_TASKS] ?: true,
             lockCheckboxesInReadMode = prefs[Keys.LOCK_CHECKBOXES_READ] ?: false,
+            clipboardCatcherEnabled = prefs[Keys.CLIPBOARD_CATCHER] ?: true,
+            linkPreviewsEnabled = prefs[Keys.LINK_PREVIEWS] ?: true,
+            grabImageTextOnShare = prefs[Keys.GRAB_IMAGE_TEXT] ?: true,
         )
     }
 
@@ -68,6 +79,31 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setLockCheckboxesInReadMode(locked: Boolean) {
         dataStore.edit { it[Keys.LOCK_CHECKBOXES_READ] = locked }
+    }
+
+    suspend fun setClipboardCatcherEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CLIPBOARD_CATCHER] = enabled }
+    }
+
+    suspend fun setLinkPreviewsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LINK_PREVIEWS] = enabled }
+    }
+
+    suspend fun setGrabImageTextOnShare(enabled: Boolean) {
+        dataStore.edit { it[Keys.GRAB_IMAGE_TEXT] = enabled }
+    }
+
+    /** The clip the clipboard catcher last looked at, so each copy is offered at most once. */
+    suspend fun lastClipboardSeen(): Pair<String?, Long> {
+        val prefs = dataStore.data.first()
+        return prefs[Keys.LAST_CLIP_FINGERPRINT] to (prefs[Keys.LAST_CLIP_TIMESTAMP] ?: 0L)
+    }
+
+    suspend fun markClipboardSeen(fingerprint: String, timestamp: Long) {
+        dataStore.edit {
+            it[Keys.LAST_CLIP_FINGERPRINT] = fingerprint
+            it[Keys.LAST_CLIP_TIMESTAMP] = timestamp
+        }
     }
 
     suspend fun setAutoSyncCalendar(enabled: Boolean) {
