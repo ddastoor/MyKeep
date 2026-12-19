@@ -106,6 +106,13 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
+            <!-- "Save to MyKeep" in the text-selection menu of any app (the phone's web clipper) -->
+            <intent-filter android:label="@string/process_text_label">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
             <!-- mykeep://note/<id>: the link back to a note from Google Docs and other apps -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -187,6 +194,11 @@
         <!-- Done / Keep / Move to Trash on reminders with a "when done" action -->
         <receiver
             android:name=".integrations.WhenDoneReceiver"
+            android:exported="false" />
+
+        <!-- Snooze buttons on reminder notifications -->
+        <receiver
+            android:name=".integrations.SnoozeReceiver"
             android:exported="false" />
 
         <receiver

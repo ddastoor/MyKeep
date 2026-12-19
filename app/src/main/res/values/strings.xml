@@ -30,6 +30,9 @@
     <string name="shortcut_new_note_long">New note</string>
     <string name="shortcut_new_checklist_short">New checklist</string>
     <string name="shortcut_new_checklist_long">New checklist</string>
+    <string name="shortcut_daily_note_short">Today</string>
+    <string name="shortcut_daily_note_long">Today\'s daily note</string>
+    <string name="process_text_label">Save to MyKeep</string>
     <string name="shortcut_text_from_photo_short">Text from photo</string>
     <string name="shortcut_text_from_photo_long">Text from a photo</string>
 </resources>

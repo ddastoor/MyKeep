@@ -283,7 +283,7 @@ interface MyKeepDao {
         GoogleTaskLinkEntity::class,
         NoteContactEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -399,4 +399,15 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+/** v7 → v8: pin within a tag, which device last changed a note, and sync conflicts. Only adds columns. */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN pinnedInTags TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE notes ADD COLUMN lastEditedBy TEXT")
+        db.execSQL("ALTER TABLE notes ADD COLUMN conflictJson TEXT")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+)

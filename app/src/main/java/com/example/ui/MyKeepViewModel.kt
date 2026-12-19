@@ -99,6 +99,7 @@ enum class NoteTypeFilter(val label: String) {
     IMAGES("Images"),
     DRAWINGS("Drawings"),
     VOICE("Voice"),
+    LINKS("Links"),
     LOCKED("Locked"),
 }
 
@@ -109,7 +110,18 @@ data class HomeFilterState(
     val colorFilter: String? = null,
     val selectedTagId: String? = null,
     val includeSubTags: Boolean = true,
-)
+    /** Only notes created in this range. */
+    val dateRange: com.example.domain.DateRange = com.example.domain.DateRange.ANY,
+) {
+    val hasFilters: Boolean
+        get() = searchQuery.isNotBlank() || typeFilter != NoteTypeFilter.ALL || colorFilter != null ||
+            selectedTagId != null || dateRange != com.example.domain.DateRange.ANY
+
+    /** True when this filter is exactly the saved search [s]. */
+    fun matches(s: com.example.domain.SavedSearch): Boolean =
+        s.query == searchQuery.trim() && s.type == typeFilter.name && s.color == colorFilter &&
+            s.tagId == selectedTagId && s.date == dateRange
+}
 
 data class HomeUiState(
     val filter: HomeFilterState = HomeFilterState(),
@@ -500,8 +512,10 @@ class MyKeepViewModel(
                 NoteTypeFilter.IMAGES -> details.attachments.any { it.type == AttachmentType.IMAGE }
                 NoteTypeFilter.DRAWINGS -> details.attachments.any { it.type == AttachmentType.DRAWING }
                 NoteTypeFilter.VOICE -> details.attachments.any { it.type == AttachmentType.VOICE }
+                NoteTypeFilter.LINKS -> details.attachments.any { it.type == AttachmentType.LINK_PREVIEW }
                 NoteTypeFilter.LOCKED -> details.note.isLocked
             }
+            val dateMatch = filter.dateRange.contains(details.note.createdAt)
             val queryMatch = if (query.isEmpty()) {
                 true
             } else {
@@ -517,7 +531,7 @@ class MyKeepViewModel(
                     (details.note.locationName?.lowercase()?.contains(query) == true) ||
                     (details.note.locationAddress?.lowercase()?.contains(query) == true)
             }
-            tagMatch && colorMatch && typeMatch && queryMatch
+            tagMatch && colorMatch && typeMatch && dateMatch && queryMatch
         }
 
         val (pinned, others) = if (filter.section == NavSection.NOTES) {
@@ -600,6 +614,140 @@ class MyKeepViewModel(
 
     fun setAutoSyncTasks(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setAutoSyncTasks(enabled) }
+    }
+
+    private val _keyboardCommands = MutableSharedFlow<Char>(extraBufferCapacity = 4)
+    /** Ctrl+K / N / L / T from a hardware keyboard: switcher, new note, new list, today's note. */
+    val keyboardCommands: SharedFlow<Char> = _keyboardCommands.asSharedFlow()
+    fun keyboardCommand(key: Char) { _keyboardCommands.tryEmit(key) }
+
+    // Time savers: saved searches, daily note, quick switcher, bulk reminders and vault
+    /** Every note (all sections), for the quick switcher. */
+    val allNotes: StateFlow<List<NoteWithDetails>> = repository.allNotesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setDateRange(range: com.example.domain.DateRange) {
+        _filterState.value = _filterState.value.copy(dateRange = range)
+    }
+
+    fun clearFilters() {
+        _filterState.value = _filterState.value.copy(
+            searchQuery = "", typeFilter = NoteTypeFilter.ALL, colorFilter = null, selectedTagId = null,
+            dateRange = com.example.domain.DateRange.ANY,
+        )
+    }
+
+    /** A name for the current filters, offered when saving them. */
+    fun suggestSearchName(): String {
+        val f = _filterState.value
+        val state = homeUiState.value
+        return com.example.domain.SavedSearch.suggestName(
+            query = f.searchQuery,
+            typeLabel = f.typeFilter.takeIf { it != NoteTypeFilter.ALL }?.label,
+            colorLabel = f.colorFilter?.let { key -> com.example.ui.theme.NoteColorTint.entries.firstOrNull { it.key == key }?.displayName ?: key },
+            tagLabel = f.selectedTagId?.let { state.tagBreadcrumbs[it] },
+            date = f.dateRange,
+        )
+    }
+
+    fun saveCurrentSearch(name: String) {
+        val f = _filterState.value
+        viewModelScope.launch {
+            val list = preferencesRepository.preferencesFlow.first().savedSearches
+            preferencesRepository.setSavedSearches(
+                list + com.example.domain.SavedSearch(
+                    name = name.trim().take(60).ifBlank { "My search" },
+                    query = f.searchQuery.trim(), type = f.typeFilter.name, color = f.colorFilter,
+                    tagId = f.selectedTagId, date = f.dateRange,
+                ),
+            )
+            emitMessage("Search saved. It appears first in the filter bar.")
+        }
+    }
+
+    fun applySavedSearch(s: com.example.domain.SavedSearch) {
+        val tags = homeUiState.value.allTags
+        _filterState.value = _filterState.value.copy(
+            section = if (_filterState.value.section == NavSection.TRASH) NavSection.NOTES else _filterState.value.section,
+            searchQuery = s.query,
+            typeFilter = NoteTypeFilter.entries.firstOrNull { it.name == s.type } ?: NoteTypeFilter.ALL,
+            colorFilter = s.color,
+            selectedTagId = s.tagId?.takeIf { id -> tags.any { it.id == id } },
+            dateRange = s.date,
+        )
+    }
+
+    fun deleteSavedSearch(id: String) {
+        viewModelScope.launch {
+            val list = preferencesRepository.preferencesFlow.first().savedSearches
+            preferencesRepository.setSavedSearches(list.filterNot { it.id == id })
+        }
+    }
+
+    /**
+     * Today's daily note: opens it when it exists, otherwise creates a checklist titled with the
+     * date that starts with the unticked items of the latest earlier daily note. Returns its id.
+     */
+    suspend fun openOrCreateDailyNote(now: Long = System.currentTimeMillis()): String {
+        val all = repository.getAllNotesOnce()
+        com.example.domain.DailyNote.findToday(all, now)?.let { return it.note.id }
+        val carried = com.example.domain.DailyNote.carryOver(com.example.domain.DailyNote.previous(all, now), "")
+        val id = repository.createNote(
+            title = com.example.domain.DailyNote.title(now),
+            noteType = NoteType.CHECKLIST,
+            checklistItems = carried.map { ChecklistSnapshotItem(it.text, false, it.indentLevel) },
+            sourceFingerprint = com.example.domain.DailyNote.key(now),
+        )
+        if (carried.isNotEmpty()) {
+            emitMessage("Carried over ${carried.size} unticked item${if (carried.size == 1) "" else "s"} from your last daily note")
+        }
+        return id
+    }
+
+    fun selectAllVisible() {
+        val state = homeUiState.value
+        _selectedNoteIds.value = (state.pinnedNotes + state.otherNotes).map { it.note.id }.toSet()
+    }
+
+    /** Sets (or clears, with null) the same reminder on every selected note. */
+    fun bulkSetReminder(triggerAtMillis: Long?) {
+        val ids = _selectedNoteIds.value.ifEmpty { return }
+        viewModelScope.launch {
+            val changed = repository.setReminderTime(ids, triggerAtMillis)
+            changed.forEach { n ->
+                if (triggerAtMillis != null) {
+                    locationManager.scheduleTimeReminder(n.id, n.title, n.body.take(120), triggerAtMillis)
+                } else {
+                    locationManager.cancelTimeReminder(n.id)
+                }
+            }
+            clearSelection()
+            emitMessage(
+                if (triggerAtMillis == null) "Reminders removed from ${changed.size} note(s)" else "Reminder set on ${changed.size} note(s)",
+            )
+        }
+    }
+
+    /** Moves the selected notes into the vault, or out of it. */
+    fun bulkLockSelected(locked: Boolean) {
+        val ids = _selectedNoteIds.value.ifEmpty { return }
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            if (locked && !prefs.hasVaultPin) {
+                emitMessage("Set up the Private Vault first (menu › Private Vault Security)")
+                return@launch
+            }
+            val notes = repository.getAllNotesOnce().filter { it.note.id in ids && !it.note.isSensitive && it.note.isLocked != locked }
+            val applied = repository.updateNoteFlags(notes.map { it.note.id }, isLocked = locked, isPinned = if (locked) false else null)
+            clearSelection()
+            emitMessage(
+                when {
+                    !applied -> "Unlock the vault first to take notes out of it."
+                    locked -> "${notes.size} note(s) moved to the Private Vault"
+                    else -> "${notes.size} note(s) removed from the vault"
+                }
+            )
+        }
     }
 
     // Multi-select bulk actions

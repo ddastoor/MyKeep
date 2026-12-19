@@ -95,6 +95,12 @@ object NotificationChannels {
             .apply {
                 // Notes with a "when done" action: Done archives or starts the self-destruct countdown.
                 if (withDoneAction) addAction(0, "Done", WhenDoneRunner.actionIntent(context, WhenDoneRunner.ACTION_DONE, noteId))
+                // Snooze: 1 hour, this evening (until 5 pm), tomorrow morning. Not for arrivals at a place.
+                if (!isLocationArrival) {
+                    SnoozeReceiver.buttonLabels(withDoneAction).forEach { o ->
+                        addAction(0, SnoozeReceiver.shortLabel(o), SnoozeReceiver.actionIntent(context, noteId, o))
+                    }
+                }
             }
             .build()
 

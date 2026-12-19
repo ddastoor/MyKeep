@@ -762,6 +762,19 @@ class NotesRepository(
         dao.upsertNote(current.note.copy(updatedAt = System.currentTimeMillis(), isDirty = true))
     }
 
+    /**
+     * Sets (or clears, with null) the reminder time on notes without touching their text, so it
+     * works for locked notes too. Returns the notes that changed.
+     */
+    suspend fun setReminderTime(noteIds: Collection<String>, triggerAtMillis: Long?): List<NoteEntity> {
+        val now = System.currentTimeMillis()
+        return noteIds.mapNotNull { id ->
+            val current = rawDao.getNoteByIdOnce(id)?.note ?: return@mapNotNull null
+            current.copy(reminderTimeMillis = triggerAtMillis, updatedAt = maxOf(now, current.updatedAt + 1), isDirty = true)
+                .also { rawDao.upsertNote(it) }
+        }
+    }
+
     // Note actions
     suspend fun updateNoteFlags(
         noteIds: Collection<String>,

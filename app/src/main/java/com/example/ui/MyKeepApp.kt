@@ -94,6 +94,10 @@ import com.example.ui.screens.DrawingCanvasScreen
 import com.example.ui.screens.DriveAndCrossAppSyncScreen
 import com.example.ui.screens.HierarchicalTagsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.components.QuickSwitcherDialog
+import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.ManageSearch
+import androidx.compose.material.icons.filled.Computer
 import com.example.gemini.GeminiBridgeScreen
 import com.example.ui.screens.NoteDetailScreen
 import com.example.ui.screens.TakeoutImportScreen
@@ -173,6 +177,8 @@ fun MyKeepApp(
 
     var pendingLockedNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showAutoArchiveDialog by remember { mutableStateOf(false) }
+    var showSwitcher by remember { mutableStateOf(false) }
+    val allNotesForSwitcher by viewModel.allNotes.collectAsStateWithLifecycle()
 
     val darkTheme = when (homeState.preferences.themeMode) {
         "LIGHT" -> false
@@ -297,6 +303,35 @@ fun MyKeepApp(
         }
     }
 
+    fun openDailyNote() {
+        scope.launch {
+            val id = viewModel.openOrCreateDailyNote()
+            withContext(Dispatchers.Main.immediate) {
+                navController.navigate(Routes.noteDetail(id, startInEditMode = false)) { popUpTo(Routes.HOME) }
+            }
+        }
+    }
+
+    fun createAndOpen(type: String, title: String = "") {
+        scope.launch {
+            val id = viewModel.createNewNote(title = title, noteType = type)
+            withContext(Dispatchers.Main.immediate) {
+                navController.navigate(Routes.noteDetail(id, startInEditMode = true)) { popUpTo(Routes.HOME) }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.keyboardCommands.collect { key ->
+            when (key) {
+                'k' -> showSwitcher = !showSwitcher
+                'n' -> createAndOpen(NoteType.TEXT)
+                'l' -> createAndOpen(NoteType.CHECKLIST)
+                't' -> openDailyNote()
+            }
+        }
+    }
+
     MyKeepTheme(darkTheme = darkTheme) {
         Box(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -373,6 +408,17 @@ fun MyKeepApp(
                                 onEmptyTrash = viewModel::emptyTrash,
                                 onRestoreNote = viewModel::restoreFromTrash,
                                 onDeletePermanently = viewModel::deletePermanently,
+                                onSelectDateRange = viewModel::setDateRange,
+                                onApplySavedSearch = viewModel::applySavedSearch,
+                                onDeleteSavedSearch = viewModel::deleteSavedSearch,
+                                onClearFilters = viewModel::clearFilters,
+                                suggestSearchName = viewModel::suggestSearchName,
+                                onSaveSearch = viewModel::saveCurrentSearch,
+                                onOpenSwitcher = { showSwitcher = true },
+                                onOpenDailyNote = ::openDailyNote,
+                                onSelectAll = viewModel::selectAllVisible,
+                                onBulkReminder = viewModel::bulkSetReminder,
+                                onBulkLock = viewModel::bulkLockSelected,
                             )
                         }
 
@@ -698,6 +744,20 @@ fun MyKeepApp(
                             )
                             NavigationRailItem(
                                 selected = false,
+                                onClick = { openDailyNote() },
+                                icon = { Icon(Icons.Default.Today, contentDescription = "Today's daily note") },
+                                label = { Text("Today") },
+                                modifier = Modifier.testTag("rail_daily_note"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { showSwitcher = true },
+                                icon = { Icon(Icons.Default.ManageSearch, contentDescription = "Jump to a note") },
+                                label = { Text("Jump") },
+                                modifier = Modifier.testTag("rail_jump_to_note"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
                                 onClick = { navController.navigate(Routes.VAULT) },
                                 icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
                                 label = { Text("Vault") },
@@ -733,12 +793,38 @@ fun MyKeepApp(
                                 scope.launch { drawerState.close() }
                                 showAutoArchiveDialog = true
                             },
+                            onOpenDailyNote = {
+                                scope.launch { drawerState.close() }
+                                openDailyNote()
+                            },
+                            onOpenSwitcher = {
+                                scope.launch { drawerState.close() }
+                                showSwitcher = true
+                            },
+                            onOpenWebApp = { safeLaunchIntent(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(WEB_APP_URL))) },
                         )
                     }
                 ) {
                     appNavContent()
                 }
             }
+        }
+
+        if (showSwitcher) {
+            QuickSwitcherDialog(
+                notes = allNotesForSwitcher,
+                vaultUnlocked = homeState.vaultSessionUnlocked,
+                onOpen = { details ->
+                    showSwitcher = false
+                    if (details.note.isTrashed) return@QuickSwitcherDialog
+                    navigateMain(Routes.noteDetail(details.note.id, startInEditMode = false))
+                },
+                onCreate = { title ->
+                    showSwitcher = false
+                    createAndOpen(NoteType.TEXT, title)
+                },
+                onDismiss = { showSwitcher = false },
+            )
         }
 
         if (showAutoArchiveDialog) {
@@ -777,6 +863,9 @@ private fun MyKeepDrawerSheet(
     onSelectTag: (String) -> Unit,
     onNavigate: (String) -> Unit,
     onOpenAutoArchive: () -> Unit,
+    onOpenDailyNote: () -> Unit = {},
+    onOpenSwitcher: () -> Unit = {},
+    onOpenWebApp: () -> Unit = {},
 ) {
     val flatTagTree = remember(homeState.tagTree) { NotesRepository.flattenTagTree(homeState.tagTree) }
 
@@ -869,6 +958,21 @@ private fun MyKeepDrawerSheet(
                 selected = homeState.filter.section == NavSection.TRASH,
                 onClick = { onSelectSection(NavSection.TRASH) },
                 modifier = Modifier.testTag("drawer_trash"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Today's daily note") },
+                icon = { Icon(Icons.Default.Today, contentDescription = null) },
+                selected = false,
+                onClick = onOpenDailyNote,
+                modifier = Modifier.testTag("drawer_daily_note"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Jump to a note") },
+                icon = { Icon(Icons.Default.ManageSearch, contentDescription = null) },
+                badge = { Text("swipe ↓", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                selected = false,
+                onClick = onOpenSwitcher,
+                modifier = Modifier.testTag("drawer_jump_to_note"),
             )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -1011,6 +1115,13 @@ private fun MyKeepDrawerSheet(
                 onClick = { onNavigate(Routes.VAULT) },
                 modifier = Modifier.testTag("drawer_vault"),
             )
+            NavigationDrawerItem(
+                label = { Text("MyKeep on your computer") },
+                icon = { Icon(Icons.Default.Computer, contentDescription = null) },
+                selected = false,
+                onClick = onOpenWebApp,
+                modifier = Modifier.testTag("drawer_web_app"),
+            )
         }
     }
 }
@@ -1051,3 +1162,6 @@ private fun AutoArchiveDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
+
+/** The web version of MyKeep, for computers (same notes through Google Drive). */
+const val WEB_APP_URL = "https://ddastoor.github.io/MyKeep/"

@@ -83,6 +83,21 @@ import com.example.ui.components.MyKeepModalDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AlarmOff
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.SelectAll
+import com.example.domain.DateRange
+import com.example.domain.SavedSearch
+import com.example.ui.components.BulkReminderDialog
+import com.example.ui.components.SaveSearchDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -166,8 +181,24 @@ fun HomeScreen(
     onRestoreNote: (String) -> Unit,
     onDeletePermanently: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onSelectDateRange: (DateRange) -> Unit = {},
+    onApplySavedSearch: (SavedSearch) -> Unit = {},
+    onDeleteSavedSearch: (String) -> Unit = {},
+    onClearFilters: () -> Unit = {},
+    suggestSearchName: () -> String = { "My search" },
+    onSaveSearch: (String) -> Unit = {},
+    onOpenSwitcher: () -> Unit = {},
+    onOpenDailyNote: (() -> Unit)? = null,
+    onSelectAll: () -> Unit = {},
+    onBulkReminder: (Long?) -> Unit = {},
+    onBulkLock: (Boolean) -> Unit = {},
 ) {
     val isDark = LocalIsDarkTheme.current
+    var showSaveSearchDialog by remember { mutableStateOf(false) }
+    var showBulkReminderDialog by remember { mutableStateOf(false) }
+    var showDateMenu by remember { mutableStateOf(false) }
+    var savedSearchMenuFor by remember { mutableStateOf<String?>(null) }
+    val swipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
     var showBulkColorDialog by remember { mutableStateOf(false) }
     var showBulkMergeDialog by remember { mutableStateOf(false) }
     var showBulkTagDialog by remember { mutableStateOf(false) }
@@ -183,6 +214,17 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    // Swipe down on the search bar: jump to a note by typing a few letters.
+                    .pointerInput(inSelectionMode) {
+                        if (inSelectionMode) return@pointerInput
+                        var dragged = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragged = 0f },
+                            onDragEnd = { if (dragged > swipeThresholdPx) onOpenSwitcher() },
+                            onVerticalDrag = { _, dy -> dragged += dy },
+                        )
+                    }
+                    .testTag("home_top_bar")
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 if (inSelectionMode) {
@@ -198,6 +240,12 @@ fun HomeScreen(
                         onTrash = onBulkTrash,
                         onAskGemini = onBulkAskGemini,
                         onMerge = { showBulkMergeDialog = true },
+                        onSelectAll = onSelectAll,
+                        onReminder = { showBulkReminderDialog = true },
+                        anyReminder = (uiState.pinnedNotes + uiState.otherNotes).any { it.note.id in uiState.selectedNoteIds && it.note.reminderTimeMillis != null },
+                        onClearReminders = { onBulkReminder(null) },
+                        allLocked = (uiState.pinnedNotes + uiState.otherNotes).filter { it.note.id in uiState.selectedNoteIds }.let { sel -> sel.isNotEmpty() && sel.all { it.note.isLocked } },
+                        onLock = onBulkLock,
                     )
                 } else {
                     EditorialSearchBar(
@@ -277,6 +325,32 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    uiState.preferences.savedSearches.forEach { saved ->
+                        val active = uiState.filter.matches(saved)
+                        Box {
+                            FilterChip(
+                                selected = active,
+                                onClick = { if (active) savedSearchMenuFor = saved.id else onApplySavedSearch(saved) },
+                                label = { Text(saved.name, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp)) },
+                                leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                modifier = Modifier.testTag("saved_search_chip"),
+                            )
+                            DropdownMenu(expanded = savedSearchMenuFor == saved.id, onDismissRequest = { savedSearchMenuFor = null }) {
+                                DropdownMenuItem(
+                                    text = { Text("Clear filters") },
+                                    leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                    onClick = { savedSearchMenuFor = null; onClearFilters() },
+                                    modifier = Modifier.testTag("saved_search_clear"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete saved search") },
+                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                    onClick = { savedSearchMenuFor = null; onDeleteSavedSearch(saved.id) },
+                                    modifier = Modifier.testTag("saved_search_delete"),
+                                )
+                            }
+                        }
+                    }
                     NoteTypeFilter.entries.forEach { typeFilter ->
                         FilterChip(
                             selected = uiState.filter.typeFilter == typeFilter,
@@ -292,6 +366,33 @@ fun HomeScreen(
                         leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("toggle_color_filter_button"),
                     )
+                    Box {
+                        FilterChip(
+                            selected = uiState.filter.dateRange != DateRange.ANY,
+                            onClick = { showDateMenu = true },
+                            label = { Text(if (uiState.filter.dateRange == DateRange.ANY) "Date" else uiState.filter.dateRange.label, maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("date_filter_chip"),
+                        )
+                        DropdownMenu(expanded = showDateMenu, onDismissRequest = { showDateMenu = false }) {
+                            DateRange.entries.forEach { range ->
+                                DropdownMenuItem(
+                                    text = { Text(if (range == DateRange.ANY) "Any time" else "Created ${range.label.lowercase()}") },
+                                    onClick = { showDateMenu = false; onSelectDateRange(range) },
+                                    modifier = Modifier.testTag("date_range_${range.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                    if (uiState.filter.hasFilters && uiState.preferences.savedSearches.none { uiState.filter.matches(it) }) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { showSaveSearchDialog = true },
+                            label = { Text("Save search", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("save_search_chip"),
+                        )
+                    }
                 }
 
                 if (showColorFilterStrip) {
@@ -420,6 +521,7 @@ fun HomeScreen(
                         val extraCaptures = listOfNotNull(
                             onScanDocument?.let { Triple("Scan a document", Icons.Default.DocumentScanner, it) to "quick_scan_button" },
                             onCreatePhotoTextNote?.let { Triple("Text from photo", Icons.Default.TextFields, it) to "quick_photo_text_button" },
+                            onOpenDailyNote?.let { Triple("Today's daily note", Icons.Default.Today, it) to "quick_daily_note_button" },
                         )
                         if (extraCaptures.size == 1) {
                             val (action, tag) = extraCaptures.single()
@@ -475,10 +577,7 @@ fun HomeScreen(
         if (allVisibleEmpty) {
             EmptyNotesState(
                 section = uiState.filter.section,
-                hasFilters = uiState.filter.searchQuery.isNotBlank() ||
-                    uiState.filter.typeFilter != NoteTypeFilter.ALL ||
-                    uiState.filter.selectedTagId != null ||
-                    uiState.filter.colorFilter != null,
+                hasFilters = uiState.filter.hasFilters,
                 onCreateTextNote = onCreateTextNote,
                 onOpenTakeoutImport = onOpenTakeoutImport,
                 modifier = Modifier
@@ -603,6 +702,22 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showSaveSearchDialog) {
+        SaveSearchDialog(
+            initialName = remember { suggestSearchName() },
+            onSave = { name -> showSaveSearchDialog = false; onSaveSearch(name) },
+            onDismiss = { showSaveSearchDialog = false },
+        )
+    }
+
+    if (showBulkReminderDialog) {
+        BulkReminderDialog(
+            count = uiState.selectedNoteIds.size,
+            onPick = { at -> showBulkReminderDialog = false; onBulkReminder(at) },
+            onDismiss = { showBulkReminderDialog = false },
+        )
     }
 
     if (showBulkMergeDialog) {
@@ -807,6 +922,12 @@ private fun MultiSelectBar(
     onTrash: () -> Unit,
     onAskGemini: () -> Unit = {},
     onMerge: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onReminder: () -> Unit = {},
+    anyReminder: Boolean = false,
+    onClearReminders: () -> Unit = {},
+    allLocked: Boolean = false,
+    onLock: (Boolean) -> Unit = {},
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     Surface(
@@ -855,6 +976,32 @@ private fun MultiSelectBar(
                     Icon(Icons.Default.MoreVert, contentDescription = "More bulk actions")
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Select all") },
+                        leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
+                        onClick = { overflowOpen = false; onSelectAll() },
+                        modifier = Modifier.testTag("bulk_select_all_button"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Set reminder…") },
+                        leadingIcon = { Icon(Icons.Default.Alarm, contentDescription = null) },
+                        onClick = { overflowOpen = false; onReminder() },
+                        modifier = Modifier.testTag("bulk_reminder_button"),
+                    )
+                    if (anyReminder) {
+                        DropdownMenuItem(
+                            text = { Text("Remove reminders") },
+                            leadingIcon = { Icon(Icons.Default.AlarmOff, contentDescription = null) },
+                            onClick = { overflowOpen = false; onClearReminders() },
+                            modifier = Modifier.testTag("bulk_clear_reminders_button"),
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(if (allLocked) "Remove from vault" else "Move to vault") },
+                        leadingIcon = { Icon(if (allLocked) Icons.Default.LockOpen else Icons.Default.Lock, contentDescription = null) },
+                        onClick = { overflowOpen = false; onLock(!allLocked) },
+                        modifier = Modifier.testTag("bulk_vault_button"),
+                    )
                     DropdownMenuItem(
                         text = { Text("Add tag") },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },

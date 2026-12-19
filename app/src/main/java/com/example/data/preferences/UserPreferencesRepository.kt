@@ -42,6 +42,8 @@ data class UserPreferences(
     val grabImageTextOnShare: Boolean = true,
     /** The user has signed in with Google or chosen to use MyKeep without an account. */
     val signInPromptDone: Boolean = false,
+    /** Searches saved from the filter bar; kept on this device only. */
+    val savedSearches: List<com.example.domain.SavedSearch> = emptyList(),
 ) {
     /** The Google account MyKeep is signed in with, when one is known. */
     val signedInEmail: String? get() = driveAccountEmail?.takeIf { it.contains("@") }
@@ -86,6 +88,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LAST_CLIP_FINGERPRINT = stringPreferencesKey("last_clip_fingerprint")
         val LAST_CLIP_TIMESTAMP = longPreferencesKey("last_clip_timestamp")
         val SIGN_IN_PROMPT_DONE = booleanPreferencesKey("sign_in_prompt_done")
+        val SAVED_SEARCHES = stringPreferencesKey("saved_searches")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -106,7 +109,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             linkPreviewsEnabled = prefs[Keys.LINK_PREVIEWS] ?: true,
             grabImageTextOnShare = prefs[Keys.GRAB_IMAGE_TEXT] ?: true,
             signInPromptDone = prefs[Keys.SIGN_IN_PROMPT_DONE] ?: false,
+            savedSearches = com.example.domain.SavedSearch.decodeAll(prefs[Keys.SAVED_SEARCHES]),
         )
+    }
+
+    suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) {
+        dataStore.edit { it[Keys.SAVED_SEARCHES] = com.example.domain.SavedSearch.encodeAll(list) }
     }
 
     suspend fun setThemeMode(mode: String) {
