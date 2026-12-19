@@ -2,6 +2,9 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -35,6 +38,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -444,5 +448,40 @@ class MyKeepUiWorkflowsTest {
         composeRule.waitUntil(4_000L) {
             composeRule.onAllNodesWithText("Quarterly Archive Note").fetchSemanticsNodes().isEmpty()
         }
+    }
+
+    @Test
+    fun `drawer shows version next to app name and links to this version's APK on GitHub Releases`() {
+        val openedUris = mutableListOf<String>()
+        val fakeUriHandler = object : UriHandler {
+            override fun openUri(uri: String) {
+                openedUris.add(uri)
+            }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalUriHandler provides fakeUriHandler) {
+                MyKeepApp(
+                    viewModel = viewModel,
+                    onLaunchExternalIntent = { intent -> capturedIntents.add(intent) },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("app_version_link")
+        composeRule.onNodeWithText("MyKeep").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_version_link")
+            .assertIsDisplayed()
+            .assertTextContains("v${BuildConfig.VERSION_NAME}")
+            .performClick()
+        composeRule.waitForIdle()
+
+        val tag = "v${BuildConfig.VERSION_NAME}"
+        assertEquals(tag, BuildConfig.RELEASE_TAG)
+        assertEquals(
+            listOf("https://github.com/ddastoor/MyKeep/releases/download/$tag/MyKeep-$tag.apk"),
+            openedUris,
+        )
     }
 }
