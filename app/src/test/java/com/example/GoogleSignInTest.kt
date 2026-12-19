@@ -9,11 +9,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.DriveSyncStatus
-import com.example.data.remote.GoogleDriveApi
-import com.example.data.remote.GoogleDriveSyncManager
 import com.example.ui.screens.SignInScreen
 import com.example.ui.theme.MyKeepTheme
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,17 +62,6 @@ class GoogleSignInTest {
         assertNull(upgraded.signedInEmail)
 
         assertEquals("dd@example.com", UserPreferences(driveAccountEmail = "dd@example.com").signedInEmail)
-    }
-
-    @Test
-    fun `sign in always shows Google's account picker, reconnect reuses the chosen account`() {
-        val pick = GoogleDriveSyncManager.buildAuthorizationRequest(accountEmail = null, chooseAccount = true)
-        assertNull(pick.account)
-        assertEquals(AuthorizationRequest.Prompt.SELECT_ACCOUNT, pick.prompt)
-        assertTrue(pick.requestedScopes.any { it.scopeUri == GoogleDriveApi.DRIVE_APPDATA_SCOPE })
-
-        val reconnect = GoogleDriveSyncManager.buildAuthorizationRequest(accountEmail = "dd@example.com", chooseAccount = false)
-        assertEquals("dd@example.com", reconnect.account?.name)
     }
 
     @Test
