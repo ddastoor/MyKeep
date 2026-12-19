@@ -8,6 +8,21 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// Single source of truth for the app version. Bump `mykeep.versionName` in gradle.properties
+// (semantic version MAJOR.MINOR.PATCH); versionCode is derived from it so the two always match
+// the GitHub release tag `v<versionName>`.
+val appVersionName: String = providers.gradleProperty("mykeep.versionName").get()
+val appVersionCode: Int = run {
+  val parts = appVersionName.split(".").map { it.toInt() }
+  require(parts.size == 3 && parts.all { it in 0..999 }) {
+    "mykeep.versionName must be MAJOR.MINOR.PATCH (each 0-999), was '$appVersionName'"
+  }
+  parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
+}
+val githubRepo = "ddastoor/MyKeep"
+val releaseTag = "v$appVersionName"
+val apkFileName = "MyKeep-$releaseTag.apk"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -16,8 +31,20 @@ android {
     applicationId = "com.aistudio.mykeep.vqtxnb"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
+
+    buildConfigField("String", "RELEASE_TAG", "\"$releaseTag\"")
+    buildConfigField(
+      "String",
+      "RELEASE_PAGE_URL",
+      "\"https://github.com/$githubRepo/releases/tag/$releaseTag\"",
+    )
+    buildConfigField(
+      "String",
+      "RELEASE_APK_URL",
+      "\"https://github.com/$githubRepo/releases/download/$releaseTag/$apkFileName\"",
+    )
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +103,20 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+}
+
+// Prints the version info used by the release workflow (.github/workflows/release.yml).
+tasks.register("printVersion") {
+  val name = appVersionName
+  val code = appVersionCode
+  val tag = releaseTag
+  val apk = apkFileName
+  doLast {
+    println("VERSION_NAME=$name")
+    println("VERSION_CODE=$code")
+    println("RELEASE_TAG=$tag")
+    println("APK_NAME=$apk")
+  }
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
