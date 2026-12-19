@@ -117,6 +117,8 @@ fun DrawingCanvasScreen(
     noteId: String,
     viewModel: MyKeepViewModel,
     onDone: () -> Unit,
+    /** Leaving without saving (back arrow or system back). Defaults to [onDone]. */
+    onCancel: () -> Unit = onDone,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -138,7 +140,7 @@ fun DrawingCanvasScreen(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onDone, modifier = Modifier.testTag("drawing_back_button")) {
+                IconButton(onClick = onCancel, modifier = Modifier.testTag("drawing_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel drawing")
                 }
                 Text(
@@ -354,6 +356,8 @@ fun VoiceNoteScreen(
     noteId: String,
     viewModel: MyKeepViewModel,
     onDone: () -> Unit,
+    /** Leaving without attaching anything (back arrow or system back). Defaults to [onDone]. */
+    onCancel: () -> Unit = onDone,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -418,7 +422,7 @@ fun VoiceNoteScreen(
             ) {
                 IconButton(onClick = {
                     stopRecording()
-                    onDone()
+                    onCancel()
                 }, modifier = Modifier.testTag("voice_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
