@@ -1,0 +1,1886 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Streetview
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Visibility
+import com.example.ui.components.MyKeepModalDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
+import com.example.data.local.ChecklistItemEntity
+import com.example.data.local.NoteType
+import com.example.data.local.NoteVersionEntity
+import com.example.data.local.NoteWithDetails
+import com.example.data.local.TagEntity
+import com.example.integrations.CrossAppSyncModule
+import com.example.ui.MyKeepViewModel
+import com.example.ui.components.MarkdownEntityReader
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.NoteColorTint
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+enum class NoteInteractionMode {
+    READ,
+    EDIT,
+}
+
+private data class EditorSnapshot(
+    val title: String,
+    val body: String,
+    val items: List<ChecklistItemEntity>,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NoteDetailScreen(
+    noteId: String,
+    startInEditMode: Boolean,
+    viewModel: MyKeepViewModel,
+    onNavigateBack: () -> Unit,
+    onOpenDrawingCanvas: (String) -> Unit,
+    onOpenVoiceRecorder: (String) -> Unit,
+    onLaunchExternalIntent: (Intent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
+    val isDark = LocalIsDarkTheme.current
+
+    val details by viewModel.repository.observeNote(noteId).collectAsStateWithLifecycle(initialValue = null)
+    val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+
+    // Core Vim-inspired interaction mode: existing notes strictly open in READ mode!
+    var mode by remember(noteId) {
+        mutableStateOf(if (startInEditMode) NoteInteractionMode.EDIT else NoteInteractionMode.READ)
+    }
+
+    // Local editing buffers
+    var titleDraft by remember(noteId) { mutableStateOf("") }
+    var bodyDraft by remember(noteId) { mutableStateOf("") }
+    var noteTypeDraft by remember(noteId) { mutableStateOf(NoteType.TEXT) }
+    var checklistDraft by remember(noteId) { mutableStateOf<List<ChecklistItemEntity>>(emptyList()) }
+    var newItemInput by remember(noteId) { mutableStateOf("") }
+    var initializedFromDb by remember(noteId) { mutableStateOf(false) }
+    var isSavingDraft by remember(noteId) { mutableStateOf(false) }
+
+    // Undo / Redo stacks inside EDIT mode
+    val undoStack = remember(noteId) { mutableStateListOf<EditorSnapshot>() }
+    val redoStack = remember(noteId) { mutableStateListOf<EditorSnapshot>() }
+
+    // Dialog states
+    var showColorDialog by remember { mutableStateOf(false) }
+    var showTagDialog by remember { mutableStateOf(false) }
+    var showVersionSheet by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+
+    // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
+    LaunchedEffect(details, mode, isSavingDraft) {
+        val current = details ?: return@LaunchedEffect
+        if (!isSavingDraft && (!initializedFromDb || mode == NoteInteractionMode.READ)) {
+            titleDraft = current.note.title
+            bodyDraft = current.note.body
+            noteTypeDraft = current.note.noteType
+            checklistDraft = current.sortedChecklist
+            initializedFromDb = true
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode == NoteInteractionMode.READ) {
+            keyboard?.hide()
+        }
+    }
+
+    fun pushUndoState() {
+        val snap = EditorSnapshot(titleDraft, bodyDraft, checklistDraft)
+        if (undoStack.lastOrNull() != snap) {
+            undoStack.add(snap)
+            if (undoStack.size > 40) undoStack.removeAt(0)
+            redoStack.clear()
+        }
+    }
+
+    fun commitEdits(recordVersion: Boolean, label: String = "Edited in EDIT mode") {
+        val current = details ?: return
+        val updatedEntity = current.note.copy(
+            title = titleDraft,
+            body = bodyDraft,
+            noteType = noteTypeDraft,
+        )
+        val itemsSnapshot = checklistDraft
+        isSavingDraft = true
+        scope.launch {
+            try {
+                viewModel.repository.saveNoteEdits(
+                    note = updatedEntity,
+                    checklistItems = itemsSnapshot,
+                    recordVersion = recordVersion,
+                    versionLabel = label,
+                )
+            } finally {
+                isSavingDraft = false
+            }
+        }
+    }
+
+    fun switchMode(target: NoteInteractionMode) {
+        if (mode == target) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (mode == NoteInteractionMode.EDIT && target == NoteInteractionMode.READ) {
+            commitEdits(recordVersion = true, label = "Switched to READ mode")
+            keyboard?.hide()
+            viewModel.emitMessage("Saved — now in READ-ONLY mode")
+        } else if (target == NoteInteractionMode.EDIT) {
+            undoStack.clear()
+            redoStack.clear()
+            pushUndoState()
+        }
+        mode = target
+    }
+
+    fun handleBack() {
+        if (mode == NoteInteractionMode.EDIT) {
+            commitEdits(recordVersion = true, label = "Saved on exit")
+        }
+        onNavigateBack()
+    }
+
+    BackHandler { handleBack() }
+
+    // Zero-permission Android Photo Picker
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val saved = viewModel.copyUriToAttachment(noteId, uri, AttachmentType.IMAGE)
+                if (saved != null) viewModel.emitMessage("Image attached")
+            }
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val locGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (locGranted) {
+            viewModel.emitMessage("Location permission granted — GPS arrival alerts ready")
+        } else {
+            viewModel.emitMessage("Location permission denied; address still opens in Google Maps.")
+        }
+    }
+
+    val currentDetails = details
+    if (currentDetails == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Loading note…", style = MaterialTheme.typography.bodyLarge)
+        }
+        return
+    }
+
+    val tint = NoteColorTint.fromKey(currentDetails.note.colorKey)
+    val pageBackground = tint.background(isDark)
+
+    val modePillBg by animateColorAsState(
+        targetValue = if (mode == NoteInteractionMode.READ) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = spring(),
+        label = "modePillBg",
+    )
+    val modePillTextColor by animateColorAsState(
+        targetValue = if (mode == NoteInteractionMode.READ) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = spring(),
+        label = "modePillText",
+    )
+
+    Box(modifier = modifier.fillMaxSize()) {
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        containerColor = pageBackground,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { handleBack() },
+                        modifier = Modifier.testTag("note_back_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to notes")
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Signature Vim-inspired READ / EDIT Segmented Pill Toggle
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.testTag("vim_mode_toggle_container"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val readSelected = mode == NoteInteractionMode.READ
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (readSelected) MaterialTheme.colorScheme.secondary else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { switchMode(NoteInteractionMode.READ) }
+                                    .testTag("mode_toggle_read"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Visibility,
+                                        contentDescription = "Read-only mode",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "READ",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            val editSelected = mode == NoteInteractionMode.EDIT
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (editSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { switchMode(NoteInteractionMode.EDIT) }
+                                    .testTag("mode_toggle_edit"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Edit mode",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "EDIT",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    if (mode == NoteInteractionMode.EDIT) {
+                        IconButton(
+                            onClick = {
+                                if (undoStack.isNotEmpty()) {
+                                    redoStack.add(EditorSnapshot(titleDraft, bodyDraft, checklistDraft))
+                                    val prev = undoStack.removeAt(undoStack.lastIndex)
+                                    titleDraft = prev.title
+                                    bodyDraft = prev.body
+                                    checklistDraft = prev.items
+                                }
+                            },
+                            enabled = undoStack.isNotEmpty(),
+                            modifier = Modifier.testTag("undo_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (redoStack.isNotEmpty()) {
+                                    undoStack.add(EditorSnapshot(titleDraft, bodyDraft, checklistDraft))
+                                    val next = redoStack.removeAt(redoStack.lastIndex)
+                                    titleDraft = next.title
+                                    bodyDraft = next.body
+                                    checklistDraft = next.items
+                                }
+                            },
+                            enabled = redoStack.isNotEmpty(),
+                            modifier = Modifier.testTag("redo_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                copyToClipboard(context, CrossAppSyncModule.formatNotePlainText(currentDetails))
+                                viewModel.emitMessage("Copied full note to clipboard")
+                            },
+                            modifier = Modifier.testTag("copy_full_note_button"),
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy entire note")
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                viewModel.repository.updateNoteFlags(
+                                    listOf(noteId),
+                                    isPinned = !currentDetails.note.isPinned,
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("note_pin_button"),
+                    ) {
+                        Icon(
+                            Icons.Default.PushPin,
+                            contentDescription = if (currentDetails.note.isPinned) "Unpin note" else "Pin note",
+                            tint = if (currentDetails.note.isPinned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("note_overflow_button"),
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More note actions")
+                        }
+                        DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Version History (${currentDetails.versions.size})") },
+                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showVersionSheet = true
+                                },
+                                modifier = Modifier.testTag("menu_version_history"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Send via Gmail") },
+                                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onLaunchExternalIntent(CrossAppSyncModule.buildGmailIntent(currentDetails))
+                                },
+                                modifier = Modifier.testTag("menu_send_gmail"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export to Google Docs / HTML") },
+                                leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onLaunchExternalIntent(CrossAppSyncModule.buildGoogleDocsExportIntent(context, currentDetails))
+                                },
+                                modifier = Modifier.testTag("menu_export_docs"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share Sheet") },
+                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onLaunchExternalIntent(CrossAppSyncModule.buildShareSheetIntent(currentDetails))
+                                },
+                                modifier = Modifier.testTag("menu_share_sheet"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (currentDetails.note.isLocked) "Unlock Note" else "Lock Note in Vault") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (currentDetails.note.isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        viewModel.repository.updateNoteFlags(
+                                            listOf(noteId),
+                                            isLocked = !currentDetails.note.isLocked,
+                                        )
+                                        viewModel.emitMessage(
+                                            if (currentDetails.note.isLocked) "Removed vault lock from note" else "Note locked in Private Vault"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_toggle_lock"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Make a Copy") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        viewModel.repository.duplicateNote(noteId)
+                                        viewModel.emitMessage("Created note copy")
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (currentDetails.note.isArchived) "Unarchive" else "Archive") },
+                                leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        viewModel.repository.updateNoteFlags(
+                                            listOf(noteId),
+                                            isArchived = !currentDetails.note.isArchived,
+                                        )
+                                        viewModel.emitMessage(if (currentDetails.note.isArchived) "Unarchived" else "Archived")
+                                        onNavigateBack()
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_archive_note"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move to Trash", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        viewModel.repository.updateNoteFlags(listOf(noteId), isTrashed = true, isPinned = false)
+                                        viewModel.emitMessage("Moved note to Trash")
+                                        onNavigateBack()
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_trash_note"),
+                            )
+                        }
+                    }
+                }
+
+                // Subtle Vim Status Strip
+                Surface(
+                    color = modePillBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vim_status_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (mode == NoteInteractionMode.READ) {
+                                "NORMAL • READ-ONLY MODE (tap EDIT to modify)"
+                            } else {
+                                "INSERT • EDIT MODE (changes save on READ or Back)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = modePillTextColor,
+                        )
+                        if (mode == NoteInteractionMode.READ && noteTypeDraft == NoteType.CHECKLIST) {
+                            Text(
+                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks Locked" else "Checks Tappable",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = modePillTextColor,
+                                modifier = Modifier
+                                    .clickable {
+                                        viewModel.setLockCheckboxesInReadMode(!homeState.preferences.lockCheckboxesInReadMode)
+                                    }
+                                    .testTag("toggle_lock_checkboxes"),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.navigationBarsPadding()) {
+                    // Markdown formatting quick bar when in EDIT mode + Text note
+                    if (mode == NoteInteractionMode.EDIT && noteTypeDraft == NoteType.TEXT) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                "H2" to "\n## ",
+                                "Bold" to "**bold**",
+                                "Italic" to "*italic*",
+                                "Quote" to "\n> ",
+                                "Code" to "\n```\n\n```",
+                                "Bullet" to "\n- ",
+                            ).forEach { (label, snippet) ->
+                                AssistChip(
+                                    onClick = {
+                                        pushUndoState()
+                                        bodyDraft += snippet
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+
+                    // Action Dock
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { showReminderDialog = true },
+                            modifier = Modifier.testTag("dock_reminder_button"),
+                        ) {
+                            Icon(Icons.Default.Alarm, contentDescription = "Time reminder & Calendar sync")
+                        }
+                        IconButton(
+                            onClick = { showLocationDialog = true },
+                            modifier = Modifier.testTag("dock_location_button"),
+                        ) {
+                            Icon(Icons.Default.LocationOn, contentDescription = "GPS location reminder & Google Maps")
+                        }
+                        IconButton(
+                            onClick = { showTagDialog = true },
+                            modifier = Modifier.testTag("dock_tags_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Hierarchical tags")
+                        }
+                        IconButton(
+                            onClick = { showColorDialog = true },
+                            modifier = Modifier.testTag("dock_color_button"),
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = "Note color tint")
+                        }
+                        if (mode == NoteInteractionMode.EDIT) {
+                            IconButton(
+                                onClick = {
+                                    pushUndoState()
+                                    if (noteTypeDraft == NoteType.TEXT) {
+                                        noteTypeDraft = NoteType.CHECKLIST
+                                        if (checklistDraft.isEmpty() && bodyDraft.isNotBlank()) {
+                                            checklistDraft = bodyDraft.lines()
+                                                .map { it.trim().removePrefix("- ").removePrefix("* ") }
+                                                .filter { it.isNotEmpty() }
+                                                .mapIndexed { idx, line ->
+                                                    ChecklistItemEntity(noteId = noteId, text = line, sortOrder = idx)
+                                                }
+                                            bodyDraft = ""
+                                        }
+                                    } else {
+                                        noteTypeDraft = NoteType.TEXT
+                                        if (checklistDraft.isNotEmpty()) {
+                                            bodyDraft = buildString {
+                                                if (bodyDraft.isNotBlank()) appendLine(bodyDraft)
+                                                checklistDraft.forEach { appendLine("- ${it.text}") }
+                                            }.trim()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("dock_toggle_checklist_button"),
+                            ) {
+                                Icon(Icons.Default.Checklist, contentDescription = "Toggle checklist mode")
+                            }
+                            IconButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.testTag("dock_photo_button"),
+                            ) {
+                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add image")
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitEdits(recordVersion = false)
+                                    onOpenDrawingCanvas(noteId)
+                                },
+                                modifier = Modifier.testTag("dock_drawing_button"),
+                            ) {
+                                Icon(Icons.Default.Brush, contentDescription = "Add sketch drawing")
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitEdits(recordVersion = false)
+                                    onOpenVoiceRecorder(noteId)
+                                },
+                                modifier = Modifier.testTag("dock_voice_button"),
+                            ) {
+                                Icon(Icons.Default.Mic, contentDescription = "Add voice note")
+                            }
+                        }
+                        IconButton(
+                            onClick = { showVersionSheet = true },
+                            modifier = Modifier.testTag("dock_history_button"),
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = "Version history")
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Attachments Strip (Images, Drawings, Voice, Link Previews)
+            if (currentDetails.attachments.isNotEmpty()) {
+                AttachmentsSection(
+                    attachments = currentDetails.attachments,
+                    canDelete = mode == NoteInteractionMode.EDIT,
+                    onDeleteAttachment = { attId ->
+                        scope.launch { viewModel.repository.removeAttachment(attId) }
+                    },
+                    onOpenLink = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                )
+            }
+
+            // Title (Strictly Text in READ mode, OutlinedTextField in EDIT mode)
+            if (mode == NoteInteractionMode.READ) {
+                if (titleDraft.isNotBlank()) {
+                    Text(
+                        text = titleDraft,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("note_title_readonly"),
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = {
+                        pushUndoState()
+                        titleDraft = it
+                    },
+                    label = { Text("Title") },
+                    textStyle = MaterialTheme.typography.titleLarge,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("note_title_input"),
+                )
+            }
+
+            // Body OR Checklist
+            if (noteTypeDraft == NoteType.CHECKLIST) {
+                ChecklistSection(
+                    mode = mode,
+                    items = checklistDraft,
+                    lockCheckboxesInReadMode = homeState.preferences.lockCheckboxesInReadMode,
+                    newItemInput = newItemInput,
+                    onNewItemInputChange = { newItemInput = it },
+                    onAddItem = {
+                        val trimmed = newItemInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            pushUndoState()
+                            checklistDraft = checklistDraft + ChecklistItemEntity(
+                                noteId = noteId,
+                                text = trimmed,
+                                sortOrder = checklistDraft.size,
+                            )
+                            newItemInput = ""
+                        }
+                    },
+                    onToggleItem = { itemId ->
+                        if (mode == NoteInteractionMode.READ) {
+                            if (!homeState.preferences.lockCheckboxesInReadMode) {
+                                scope.launch { viewModel.repository.toggleChecklistItem(noteId, itemId) }
+                            } else {
+                                viewModel.emitMessage("Checkboxes are locked in READ mode")
+                            }
+                        } else {
+                            pushUndoState()
+                            checklistDraft = checklistDraft.map {
+                                if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
+                            }
+                        }
+                    },
+                    onUpdateItemText = { itemId, newText ->
+                        pushUndoState()
+                        checklistDraft = checklistDraft.map {
+                            if (it.id == itemId) it.copy(text = newText) else it
+                        }
+                    },
+                    onToggleIndent = { itemId ->
+                        pushUndoState()
+                        checklistDraft = checklistDraft.map {
+                            if (it.id == itemId) it.copy(indentLevel = if (it.indentLevel == 0) 1 else 0) else it
+                        }
+                    },
+                    onDeleteItem = { itemId ->
+                        pushUndoState()
+                        checklistDraft = checklistDraft.filterNot { it.id == itemId }
+                    },
+                    onUncheckAll = {
+                        if (mode == NoteInteractionMode.EDIT) {
+                            pushUndoState()
+                            checklistDraft = checklistDraft.map { it.copy(isChecked = false) }
+                        } else {
+                            scope.launch {
+                                val prev = viewModel.repository.uncheckAllChecklistItems(noteId)
+                                viewModel.emitMessage(
+                                    message = "All checklist items reset",
+                                    actionLabel = "Undo",
+                                    onAction = { scope.launch { viewModel.repository.restoreChecklistSnapshot(noteId, prev) } }
+                                )
+                            }
+                        }
+                    },
+                    onSortChecked = {
+                        if (mode == NoteInteractionMode.EDIT) {
+                            pushUndoState()
+                            checklistDraft = checklistDraft
+                                .sortedWith(compareBy<ChecklistItemEntity> { it.isChecked }.thenBy { it.sortOrder })
+                                .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+                        } else {
+                            scope.launch {
+                                viewModel.repository.sortCheckedToBottom(noteId)
+                                viewModel.emitMessage("Sorted checked items to bottom")
+                            }
+                        }
+                    },
+                    onClearChecked = {
+                        if (mode == NoteInteractionMode.EDIT) {
+                            pushUndoState()
+                            checklistDraft = checklistDraft.filterNot { it.isChecked }
+                        } else {
+                            scope.launch {
+                                val prev = viewModel.repository.clearCheckedItems(noteId)
+                                viewModel.emitMessage(
+                                    message = "Cleared completed items",
+                                    actionLabel = "Undo",
+                                    onAction = { scope.launch { viewModel.repository.restoreChecklistSnapshot(noteId, prev) } }
+                                )
+                            }
+                        }
+                    },
+                )
+            } else {
+                if (mode == NoteInteractionMode.READ) {
+                    MarkdownEntityReader(
+                        bodyText = bodyDraft,
+                        onCopySnippet = { snippet ->
+                            copyToClipboard(context, snippet)
+                            viewModel.emitMessage("Snippet copied to clipboard")
+                        },
+                        onDialPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildDialIntent(phone)) },
+                        onSmsPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildSmsIntent(phone)) },
+                        onSendEmail = { email -> onLaunchExternalIntent(CrossAppSyncModule.buildEmailToIntent(email)) },
+                        onOpenUrl = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                        onOpenCoordinates = { lat, lng ->
+                            onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
+                        },
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = bodyDraft,
+                        onValueChange = {
+                            pushUndoState()
+                            bodyDraft = it
+                        },
+                        label = { Text("Note content (Markdown supported)") },
+                        minLines = 8,
+                        textStyle = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("note_body_input"),
+                    )
+                }
+            }
+
+            // Location & Google Maps / Street View Card
+            if (currentDetails.hasLocation) {
+                LocationReminderCard(
+                    details = currentDetails,
+                    onOpenGoogleMaps = {
+                        onLaunchExternalIntent(
+                            CrossAppSyncModule.buildGoogleMapsIntent(
+                                currentDetails.note.locationName,
+                                currentDetails.note.locationAddress,
+                                currentDetails.note.locationLat,
+                                currentDetails.note.locationLng,
+                            )
+                        )
+                    },
+                    onOpenStreetView = {
+                        onLaunchExternalIntent(
+                            CrossAppSyncModule.buildGoogleStreetViewIntent(
+                                currentDetails.note.locationAddress,
+                                currentDetails.note.locationLat,
+                                currentDetails.note.locationLng,
+                            )
+                        )
+                    },
+                    onEditLocation = { showLocationDialog = true },
+                )
+            }
+
+            // Time Reminder & Cross-App Sync Card (Google Calendar, Clock Alarm, Task Manager)
+            if (currentDetails.note.reminderTimeMillis != null || noteTypeDraft == NoteType.CHECKLIST) {
+                CrossAppActionCard(
+                    details = currentDetails,
+                    onPushToCalendar = {
+                        viewModel.pushToGoogleCalendar(currentDetails, onFallbackIntent = onLaunchExternalIntent)
+                    },
+                    onSetClockAlarm = {
+                        onLaunchExternalIntent(CrossAppSyncModule.buildClockAlarmIntent(currentDetails))
+                    },
+                    onPushToTaskManager = {
+                        viewModel.logTaskManagerDispatch(currentDetails)
+                        onLaunchExternalIntent(CrossAppSyncModule.buildTaskManagerPushIntent(currentDetails))
+                    },
+                )
+            }
+
+            // Hierarchical Tags Strip
+            if (currentDetails.tags.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    currentDetails.tags.forEach { tag ->
+                        val crumb = homeState.tagBreadcrumbs[tag.id] ?: tag.name
+                        AssistChip(
+                            onClick = { showTagDialog = true },
+                            label = { Text(crumb) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Footer timestamp
+            val editedLabel = remember(currentDetails.note.updatedAt) {
+                SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(currentDetails.note.updatedAt))
+            }
+            Text(
+                text = "Edited $editedLabel • ${currentDetails.versions.size} saved snapshot(s)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+
+    // Color Tint Dialog
+    if (showColorDialog) {
+        MyKeepModalDialog(
+            onDismissRequest = { showColorDialog = false },
+            title = { Text("Note Paper Tint") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoteColorTint.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { option ->
+                                val selected = currentDetails.note.colorKey == option.key
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = option.background(isDark),
+                                    border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else option.border(isDark)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            scope.launch {
+                                                viewModel.repository.updateNoteFlags(listOf(noteId), colorKey = option.key)
+                                            }
+                                            showColorDialog = false
+                                        }
+                                        .padding(10.dp),
+                                ) {
+                                    Text(option.displayName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showColorDialog = false }) { Text("Done") } }
+        )
+    }
+
+    // Hierarchical Tags Picker Dialog
+    if (showTagDialog) {
+        TagPickerDialog(
+            allTags = homeState.allTags,
+            tagBreadcrumbs = homeState.tagBreadcrumbs,
+            attachedTagIds = currentDetails.tags.map { it.id }.toSet(),
+            onToggleTag = { tagId, attach ->
+                scope.launch { viewModel.repository.toggleTagOnNote(noteId, tagId, attach) }
+            },
+            onCreateTagPath = { path ->
+                scope.launch {
+                    val created = viewModel.repository.ensureTagPath(path)
+                    if (created != null) {
+                        viewModel.repository.toggleTagOnNote(noteId, created.id, true)
+                    }
+                }
+            },
+            onDismiss = { showTagDialog = false },
+        )
+    }
+
+    // Version History Dialog
+    if (showVersionSheet) {
+        VersionHistoryDialog(
+            versions = currentDetails.sortedVersions,
+            onRestore = { version ->
+                titleDraft = version.titleSnapshot
+                bodyDraft = version.bodySnapshot
+                showVersionSheet = false
+                isSavingDraft = true
+                scope.launch {
+                    try {
+                        viewModel.repository.restoreVersion(noteId, version)
+                        initializedFromDb = false
+                        mode = NoteInteractionMode.READ
+                        viewModel.emitMessage("Restored previous note version")
+                    } finally {
+                        isSavingDraft = false
+                    }
+                }
+            },
+            onDismiss = { showVersionSheet = false },
+        )
+    }
+
+    // Time Reminder Dialog
+    if (showReminderDialog) {
+        TimeReminderDialog(
+            currentReminderMillis = currentDetails.note.reminderTimeMillis,
+            autoSyncCalendarDefault = homeState.preferences.autoSyncCalendar,
+            onSaveReminder = { millis, autoCal ->
+                viewModel.setTimeReminder(noteId, millis, autoCal)
+                showReminderDialog = false
+            },
+            onDismiss = { showReminderDialog = false },
+        )
+    }
+
+    // Location & GPS Geofence Dialog
+    if (showLocationDialog) {
+        LocationReminderDialog(
+            currentNote = currentDetails.note,
+            onResolveAddress = { query -> viewModel.resolveLocationInput(query) },
+            onFetchCurrentGps = { viewModel.fetchCurrentGpsLocation() },
+            onRequestLocationPermissions = {
+                val perms = buildList {
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }.toTypedArray()
+                locationPermissionLauncher.launch(perms)
+            },
+            hasLocationPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED,
+            onSaveLocation = { name, address, lat, lng, radius, enableGeofence ->
+                viewModel.attachLocationAndActivateGeofence(
+                    noteId = noteId,
+                    locationName = name,
+                    locationAddress = address,
+                    lat = lat,
+                    lng = lng,
+                    radiusMeters = radius,
+                    enableArrivalAlert = enableGeofence,
+                )
+                showLocationDialog = false
+            },
+            onClearLocation = {
+                viewModel.clearLocationFromNote(noteId)
+                showLocationDialog = false
+            },
+            onDismiss = { showLocationDialog = false },
+        )
+    }
+    }
+}
+
+@Composable
+private fun ChecklistSection(
+    mode: NoteInteractionMode,
+    items: List<ChecklistItemEntity>,
+    lockCheckboxesInReadMode: Boolean,
+    newItemInput: String,
+    onNewItemInputChange: (String) -> Unit,
+    onAddItem: () -> Unit,
+    onToggleItem: (String) -> Unit,
+    onUpdateItemText: (String, String) -> Unit,
+    onToggleIndent: (String) -> Unit,
+    onDeleteItem: (String) -> Unit,
+    onUncheckAll: () -> Unit,
+    onSortChecked: () -> Unit,
+    onClearChecked: () -> Unit,
+) {
+    val done = items.count { it.isChecked }
+    val total = items.size
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("checklist_section"),
+    ) {
+        // Checklist Superpowers Header & Progress Bar
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$done of $total completed",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.testTag("checklist_progress_label"),
+                    )
+                    Text(
+                        text = if (total == 0) "0%" else "${(done * 100) / total}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { if (total == 0) 0f else done.toFloat() / total.toFloat() },
+                    color = MaterialTheme.colorScheme.secondary,
+                    trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistChip(
+                        onClick = onUncheckAll,
+                        label = { Text("Uncheck All") },
+                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("checklist_uncheck_all_button"),
+                    )
+                    AssistChip(
+                        onClick = onSortChecked,
+                        label = { Text("Sort Checked") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("checklist_sort_checked_button"),
+                    )
+                    if (done > 0) {
+                        AssistChip(
+                            onClick = onClearChecked,
+                            label = { Text("Clear Checked") },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("checklist_clear_checked_button"),
+                        )
+                    }
+                }
+            }
+        }
+
+        items.forEach { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = (item.indentLevel * 24).dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = item.isChecked,
+                    onCheckedChange = { onToggleItem(item.id) },
+                    enabled = mode == NoteInteractionMode.EDIT || !lockCheckboxesInReadMode,
+                    modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
+                )
+                if (mode == NoteInteractionMode.READ) {
+                    Text(
+                        text = item.text,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = item.text,
+                        onValueChange = { onUpdateItemText(item.id, it) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { onToggleIndent(item.id) }) {
+                        Icon(
+                            if (item.indentLevel == 0) Icons.AutoMirrored.Filled.FormatIndentIncrease else Icons.AutoMirrored.Filled.FormatIndentDecrease,
+                            contentDescription = "Toggle sub-item indent",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = { onDeleteItem(item.id) }) {
+                        Icon(Icons.Default.Close, contentDescription = "Remove checklist item", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        if (mode == NoteInteractionMode.EDIT) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = newItemInput,
+                    onValueChange = onNewItemInputChange,
+                    placeholder = { Text("Add checklist item…") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("add_checklist_item_input"),
+                )
+                Button(
+                    onClick = onAddItem,
+                    modifier = Modifier.testTag("add_checklist_item_button"),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add item")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationReminderCard(
+    details: NoteWithDetails,
+    onOpenGoogleMaps: () -> Unit,
+    onOpenStreetView: () -> Unit,
+    onEditLocation: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("location_reminder_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                    )
+                    Column {
+                        Text(
+                            text = details.note.locationName ?: "Saved Location",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        details.note.locationAddress?.let { addr ->
+                            Text(
+                                text = addr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = onEditLocation) { Text("Edit") }
+            }
+
+            if (details.note.locationLat != null && details.note.locationLng != null) {
+                val gpsLine = String.format(
+                    Locale.US,
+                    "GPS: %.5f, %.5f • Radius ${details.note.locationRadiusMeters.toInt()}m • %s",
+                    details.note.locationLat,
+                    details.note.locationLng,
+                    if (details.note.isGeofenceActive) "Arrival Alert Active" else "Alert Off",
+                )
+                Text(
+                    text = gpsLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(
+                    onClick = onOpenGoogleMaps,
+                    label = { Text("Google Maps") },
+                    leadingIcon = { Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("open_google_maps_button"),
+                )
+                AssistChip(
+                    onClick = onOpenStreetView,
+                    label = { Text("Street View") },
+                    leadingIcon = { Icon(Icons.Default.Streetview, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("open_street_view_button"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossAppActionCard(
+    details: NoteWithDetails,
+    onPushToCalendar: () -> Unit,
+    onSetClockAlarm: () -> Unit,
+    onPushToTaskManager: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cross_app_action_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            details.note.reminderTimeMillis?.let { millis ->
+                val fmt = remember(millis) {
+                    SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()).format(Date(millis))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Default.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                    Text(
+                        text = "Reminder: $fmt",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+            Text(
+                text = "GOOGLE SUITE & DEFAULT APPS",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AssistChip(
+                    onClick = onPushToCalendar,
+                    label = { Text(if (details.note.calendarEventId != null) "Update Calendar" else "Google Calendar") },
+                    leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("push_google_calendar_button"),
+                )
+                AssistChip(
+                    onClick = onSetClockAlarm,
+                    label = { Text("Clock Alarm") },
+                    leadingIcon = { Icon(Icons.Default.Alarm, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("set_clock_alarm_button"),
+                )
+                AssistChip(
+                    onClick = onPushToTaskManager,
+                    label = { Text("Send to Tasks") },
+                    leadingIcon = { Icon(Icons.Default.TaskAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("push_task_manager_button"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentsSection(
+    attachments: List<AttachmentEntity>,
+    canDelete: Boolean,
+    onDeleteAttachment: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        attachments.forEach { att ->
+            when (att.type) {
+                AttachmentType.IMAGE, AttachmentType.DRAWING -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    ) {
+                        if (File(att.localPath).exists()) {
+                            AsyncImage(
+                                model = File(att.localPath),
+                                contentDescription = att.caption.ifBlank { att.type },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(80.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("${att.type}: ${att.caption}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (canDelete) {
+                            IconButton(
+                                onClick = { onDeleteAttachment(att.id) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), CircleShape),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove attachment")
+                            }
+                        }
+                    }
+                }
+                AttachmentType.VOICE -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(att.caption.ifBlank { "Voice Note" }, style = MaterialTheme.typography.titleSmall)
+                                if (att.durationMs > 0) {
+                                    Text("${att.durationMs / 1000}s audio clip", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (canDelete) {
+                                IconButton(onClick = { onDeleteAttachment(att.id) }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Delete voice note")
+                                }
+                            }
+                        }
+                    }
+                }
+                AttachmentType.LINK_PREVIEW -> {
+                    AssistChip(
+                        onClick = { onOpenLink(att.localPath) },
+                        label = { Text(att.caption.ifBlank { att.localPath }, maxLines = 1) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagPickerDialog(
+    allTags: List<TagEntity>,
+    tagBreadcrumbs: Map<String, String>,
+    attachedTagIds: Set<String>,
+    onToggleTag: (String, Boolean) -> Unit,
+    onCreateTagPath: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var quickPath by remember { mutableStateOf("") }
+    MyKeepModalDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Hierarchical Tags") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = quickPath,
+                        onValueChange = { quickPath = it },
+                        placeholder = { Text("e.g. Work/Projects/Q4") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_tag_path_input"),
+                    )
+                    Button(
+                        onClick = {
+                            if (quickPath.isNotBlank()) {
+                                onCreateTagPath(quickPath)
+                                quickPath = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("quick_tag_path_add"),
+                    ) {
+                        Text("Add")
+                    }
+                }
+                HorizontalDivider()
+                if (allTags.isEmpty()) {
+                    Text("Create a nested tag path above using / (like Personal/Travel).")
+                } else {
+                    allTags.forEach { tag ->
+                        val checked = tag.id in attachedTagIds
+                        val crumb = tagBreadcrumbs[tag.id] ?: tag.name
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleTag(tag.id, !checked) }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = { onToggleTag(tag.id, it) })
+                            Text(crumb, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+@Composable
+private fun VersionHistoryDialog(
+    versions: List<NoteVersionEntity>,
+    onRestore: (NoteVersionEntity) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    MyKeepModalDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Version History") },
+        text = {
+            if (versions.isEmpty()) {
+                Text("No saved revisions yet. Snapshots are created automatically whenever you exit EDIT mode.")
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    versions.forEachIndexed { idx, ver ->
+                        val ts = SimpleDateFormat("MMM d, h:mm:ss a", Locale.getDefault()).format(Date(ver.savedAt))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "${ver.changeLabel} • $ts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = ver.titleSnapshot.ifBlank { "(Untitled)" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                if (ver.bodySnapshot.isNotBlank()) {
+                                    Text(
+                                        text = ver.bodySnapshot.take(120),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onRestore(ver) },
+                                    modifier = Modifier
+                                        .align(Alignment.End)
+                                        .testTag("restore_version_$idx"),
+                                ) {
+                                    Text("Restore This Version")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun TimeReminderDialog(
+    currentReminderMillis: Long?,
+    autoSyncCalendarDefault: Boolean,
+    onSaveReminder: (Long?, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var autoCalendar by remember { mutableStateOf(autoSyncCalendarDefault) }
+    val now = System.currentTimeMillis()
+    MyKeepModalDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Schedule Reminder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Choose a quick schedule:", style = MaterialTheme.typography.bodyMedium)
+                listOf(
+                    "In 30 minutes" to (now + 30 * 60_000L),
+                    "In 2 hours" to (now + 120 * 60_000L),
+                    "Tomorrow morning (9:00 AM)" to (now + 24 * 3_600_000L),
+                ).forEachIndexed { idx, (label, millis) ->
+                    OutlinedButton(
+                        onClick = { onSaveReminder(millis, autoCalendar) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reminder_preset_$idx"),
+                    ) {
+                        Text(label)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Auto-push to Google Calendar", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = autoCalendar, onCheckedChange = { autoCalendar = it })
+                }
+            }
+        },
+        dismissButton = {
+            if (currentReminderMillis != null) {
+                TextButton(onClick = { onSaveReminder(null, false) }) {
+                    Text("Clear Reminder", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun LocationReminderDialog(
+    currentNote: com.example.data.local.NoteEntity,
+    onResolveAddress: suspend (String) -> com.example.integrations.ResolvedLocation?,
+    onFetchCurrentGps: suspend () -> com.example.integrations.ResolvedLocation?,
+    onRequestLocationPermissions: () -> Unit,
+    hasLocationPermission: Boolean,
+    onSaveLocation: (String, String, Double?, Double?, Float, Boolean) -> Unit,
+    onClearLocation: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var placeName by remember { mutableStateOf(currentNote.locationName.orEmpty()) }
+    var addressOrCoords by remember { mutableStateOf(currentNote.locationAddress.orEmpty()) }
+    var latText by remember { mutableStateOf(currentNote.locationLat?.toString().orEmpty()) }
+    var lngText by remember { mutableStateOf(currentNote.locationLng?.toString().orEmpty()) }
+    var radiusMeters by remember { mutableFloatStateOf(currentNote.locationRadiusMeters.coerceIn(50f, 1000f)) }
+    var enableGeofence by remember { mutableStateOf(currentNote.isGeofenceActive || true) }
+    var lookupStatus by remember { mutableStateOf<String?>(null) }
+
+    MyKeepModalDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Location Arrival Reminder") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                OutlinedTextField(
+                    value = placeName,
+                    onValueChange = { placeName = it },
+                    label = { Text("Place label (e.g. Trader Joe's)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("location_name_input"),
+                )
+                OutlinedTextField(
+                    value = addressOrCoords,
+                    onValueChange = { addressOrCoords = it },
+                    label = { Text("Street address or GPS (lat, lng)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("location_address_input"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val resolved = onResolveAddress(addressOrCoords)
+                                if (resolved != null) {
+                                    if (placeName.isBlank()) placeName = resolved.displayName
+                                    addressOrCoords = resolved.address
+                                    latText = resolved.latitude.toString()
+                                    lngText = resolved.longitude.toString()
+                                    lookupStatus = "Resolved GPS: %.4f, %.4f".format(Locale.US, resolved.latitude, resolved.longitude)
+                                } else {
+                                    lookupStatus = "Enter coordinates (e.g. 37.4220, -122.0841) or check network."
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("resolve_location_button"),
+                    ) {
+                        Text("Geocode")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (!hasLocationPermission) {
+                                onRequestLocationPermissions()
+                            } else {
+                                scope.launch {
+                                    val loc = onFetchCurrentGps()
+                                    if (loc != null) {
+                                        if (placeName.isBlank()) placeName = loc.displayName
+                                        addressOrCoords = loc.address
+                                        latText = loc.latitude.toString()
+                                        lngText = loc.longitude.toString()
+                                        lookupStatus = "Captured current GPS position"
+                                    } else {
+                                        lookupStatus = "Current GPS fix unavailable right now."
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Use GPS")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = latText,
+                        onValueChange = { latText = it },
+                        label = { Text("Latitude") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("location_lat_input"),
+                    )
+                    OutlinedTextField(
+                        value = lngText,
+                        onValueChange = { lngText = it },
+                        label = { Text("Longitude") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("location_lng_input"),
+                    )
+                }
+                lookupStatus?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                }
+                Text("Geofence arrival radius: ${radiusMeters.toInt()} meters", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    value = radiusMeters,
+                    onValueChange = { radiusMeters = it },
+                    valueRange = 50f..1000f,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Notify on physical GPS arrival", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = enableGeofence, onCheckedChange = { enableGeofence = it })
+                }
+                if (!hasLocationPermission && enableGeofence) {
+                    TextButton(onClick = onRequestLocationPermissions) {
+                        Text("Grant Location & Notification Permissions")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (currentNote.locationName != null || currentNote.locationAddress != null) {
+                TextButton(onClick = onClearLocation) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val lat = latText.toDoubleOrNull()
+                    val lng = lngText.toDoubleOrNull()
+                    onSaveLocation(placeName, addressOrCoords, lat, lng, radiusMeters, enableGeofence)
+                },
+                modifier = Modifier.testTag("save_location_reminder_button"),
+            ) {
+                Text("Save Location")
+            }
+        }
+    )
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("MyKeep", text))
+}

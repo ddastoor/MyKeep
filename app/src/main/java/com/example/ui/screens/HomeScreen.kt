@@ -1,0 +1,1126 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.ViewAgenda
+import com.example.ui.components.MyKeepModalDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.local.AttachmentType
+import com.example.data.local.NoteType
+import com.example.data.local.NoteWithDetails
+import com.example.data.remote.DriveSyncStatus
+import com.example.ui.HomeUiState
+import com.example.ui.NavSection
+import com.example.ui.NoteTypeFilter
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.NoteColorTint
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun HomeScreen(
+    uiState: HomeUiState,
+    showMenuButton: Boolean,
+    onOpenDrawer: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onToggleLayout: () -> Unit,
+    onSelectTypeFilter: (NoteTypeFilter) -> Unit,
+    onSelectColorFilter: (String?) -> Unit,
+    onClearTagFilter: () -> Unit,
+    onToggleIncludeSubTags: () -> Unit,
+    onNoteClick: (NoteWithDetails) -> Unit,
+    onNoteLongPress: (String) -> Unit,
+    onCreateTextNote: () -> Unit,
+    onCreateChecklistNote: () -> Unit,
+    onCreateDrawingNote: () -> Unit,
+    onCreateVoiceNote: () -> Unit,
+    onOpenDriveSync: () -> Unit,
+    onOpenTakeoutImport: () -> Unit,
+    onClearSelection: () -> Unit,
+    onBulkPin: () -> Unit,
+    onBulkColor: (String) -> Unit,
+    onBulkTag: (String) -> Unit,
+    onBulkArchive: () -> Unit,
+    onBulkDuplicate: () -> Unit,
+    onBulkTrash: () -> Unit,
+    onEmptyTrash: () -> Unit,
+    onRestoreNote: (String) -> Unit,
+    onDeletePermanently: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    var showBulkColorDialog by remember { mutableStateOf(false) }
+    var showBulkTagDialog by remember { mutableStateOf(false) }
+    var showColorFilterStrip by remember { mutableStateOf(false) }
+    val inSelectionMode = uiState.selectedNoteIds.isNotEmpty()
+
+    Box(modifier = modifier.fillMaxSize()) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                if (inSelectionMode) {
+                    MultiSelectBar(
+                        count = uiState.selectedNoteIds.size,
+                        isArchiveSection = uiState.filter.section == NavSection.ARCHIVE,
+                        onClear = onClearSelection,
+                        onPin = onBulkPin,
+                        onColor = { showBulkColorDialog = true },
+                        onTag = { showBulkTagDialog = true },
+                        onArchive = onBulkArchive,
+                        onDuplicate = onBulkDuplicate,
+                        onTrash = onBulkTrash,
+                    )
+                } else {
+                    EditorialSearchBar(
+                        query = uiState.filter.searchQuery,
+                        sectionTitle = uiState.filter.section.label,
+                        isGridLayout = uiState.preferences.isGridLayout,
+                        syncStatus = uiState.driveSyncStatus,
+                        showMenuButton = showMenuButton,
+                        onOpenDrawer = onOpenDrawer,
+                        onQueryChange = onSearchChange,
+                        onToggleLayout = onToggleLayout,
+                        onToggleColorFilter = { showColorFilterStrip = !showColorFilterStrip },
+                        onOpenDriveSync = onOpenDriveSync,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Active Hierarchical Tag filter indicator
+                uiState.filter.selectedTagId?.let { activeTagId ->
+                    val crumb = uiState.tagBreadcrumbs[activeTagId] ?: "Tag"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.testTag("active_tag_filter_chip"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Label,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = crumb,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                IconButton(
+                                    onClick = onClearTagFilter,
+                                    modifier = Modifier.testTag("clear_tag_filter_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear tag filter",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        FilterChip(
+                            selected = uiState.filter.includeSubTags,
+                            onClick = onToggleIncludeSubTags,
+                            label = { Text(if (uiState.filter.includeSubTags) "Incl. sub-tags" else "Direct only") },
+                            modifier = Modifier.testTag("toggle_subtags_chip"),
+                        )
+                    }
+                }
+
+                // Type filter chips row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NoteTypeFilter.entries.forEach { typeFilter ->
+                        FilterChip(
+                            selected = uiState.filter.typeFilter == typeFilter,
+                            onClick = { onSelectTypeFilter(typeFilter) },
+                            label = { Text(typeFilter.label) },
+                            modifier = Modifier.testTag("filter_chip_${typeFilter.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                if (showColorFilterStrip) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NoteColorTint.entries.forEach { tint ->
+                            val selected = uiState.filter.colorFilter == tint.key
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(tint.background(isDark))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else tint.border(isDark),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { onSelectColorFilter(tint.key) }
+                                    .testTag("color_filter_${tint.key.lowercase()}"),
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.filter.section == NavSection.TRASH && uiState.otherNotes.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Notes in Trash can be restored or removed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onEmptyTrash,
+                                modifier = Modifier.testTag("empty_trash_button"),
+                            ) {
+                                Text("Empty Trash", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            if (uiState.filter.section == NavSection.NOTES || uiState.filter.section == NavSection.REMINDERS) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Take a note…",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onCreateTextNote)
+                                .padding(horizontal = 10.dp, vertical = 12.dp)
+                                .testTag("quick_take_note_bar"),
+                        )
+                        IconButton(
+                            onClick = onCreateChecklistNote,
+                            modifier = Modifier.testTag("quick_checklist_button"),
+                        ) {
+                            Icon(Icons.Default.CheckBox, contentDescription = "New checklist")
+                        }
+                        IconButton(
+                            onClick = onCreateDrawingNote,
+                            modifier = Modifier.testTag("quick_drawing_button"),
+                        ) {
+                            Icon(Icons.Default.Brush, contentDescription = "New drawing note")
+                        }
+                        IconButton(
+                            onClick = onCreateVoiceNote,
+                            modifier = Modifier.testTag("quick_voice_button"),
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = "New voice note")
+                        }
+                    }
+                }
+            }
+        },
+        floatingActionButton = {
+            if (uiState.filter.section != NavSection.TRASH) {
+                FloatingActionButton(
+                    onClick = onCreateTextNote,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.testTag("create_note_fab"),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Create new note")
+                }
+            }
+        }
+    ) { innerPadding ->
+        val allVisibleEmpty = uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty()
+
+        if (allVisibleEmpty) {
+            EmptyNotesState(
+                section = uiState.filter.section,
+                hasFilters = uiState.filter.searchQuery.isNotBlank() ||
+                    uiState.filter.typeFilter != NoteTypeFilter.ALL ||
+                    uiState.filter.selectedTagId != null ||
+                    uiState.filter.colorFilter != null,
+                onCreateTextNote = onCreateTextNote,
+                onOpenTakeoutImport = onOpenTakeoutImport,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        } else {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                val columns = when {
+                    !uiState.preferences.isGridLayout -> 1
+                    maxWidth >= 840.dp -> 3
+                    else -> 2
+                }
+
+                if (columns == 1) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("notes_list_container"),
+                    ) {
+                        if (uiState.pinnedNotes.isNotEmpty()) {
+                            item(key = "header_pinned") {
+                                SectionLabel("PINNED")
+                            }
+                            items(uiState.pinnedNotes, key = { it.note.id }) { details ->
+                                EditorialNoteCard(
+                                    details = details,
+                                    tagBreadcrumbs = uiState.tagBreadcrumbs,
+                                    isSelected = details.note.id in uiState.selectedNoteIds,
+                                    vaultUnlocked = uiState.vaultSessionUnlocked,
+                                    inTrash = uiState.filter.section == NavSection.TRASH,
+                                    onClick = {
+                                        if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
+                                    },
+                                    onLongClick = { onNoteLongPress(details.note.id) },
+                                    onRestore = { onRestoreNote(details.note.id) },
+                                    onDeleteForever = { onDeletePermanently(details.note.id) },
+                                )
+                            }
+                            if (uiState.otherNotes.isNotEmpty()) {
+                                item(key = "header_others") {
+                                    SectionLabel("OTHERS", modifier = Modifier.padding(top = 8.dp))
+                                }
+                            }
+                        }
+                        items(uiState.otherNotes, key = { it.note.id }) { details ->
+                            EditorialNoteCard(
+                                details = details,
+                                tagBreadcrumbs = uiState.tagBreadcrumbs,
+                                isSelected = details.note.id in uiState.selectedNoteIds,
+                                vaultUnlocked = uiState.vaultSessionUnlocked,
+                                inTrash = uiState.filter.section == NavSection.TRASH,
+                                onClick = {
+                                    if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
+                                },
+                                onLongClick = { onNoteLongPress(details.note.id) },
+                                onRestore = { onRestoreNote(details.note.id) },
+                                onDeleteForever = { onDeletePermanently(details.note.id) },
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(columns),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                        verticalItemSpacing = 12.dp,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("notes_grid_container"),
+                    ) {
+                        if (uiState.pinnedNotes.isNotEmpty()) {
+                            item(span = StaggeredGridItemSpan.FullLine, key = "grid_pinned") {
+                                SectionLabel("PINNED")
+                            }
+                            items(uiState.pinnedNotes, key = { it.note.id }) { details ->
+                                EditorialNoteCard(
+                                    details = details,
+                                    tagBreadcrumbs = uiState.tagBreadcrumbs,
+                                    isSelected = details.note.id in uiState.selectedNoteIds,
+                                    vaultUnlocked = uiState.vaultSessionUnlocked,
+                                    inTrash = uiState.filter.section == NavSection.TRASH,
+                                    onClick = {
+                                        if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
+                                    },
+                                    onLongClick = { onNoteLongPress(details.note.id) },
+                                    onRestore = { onRestoreNote(details.note.id) },
+                                    onDeleteForever = { onDeletePermanently(details.note.id) },
+                                )
+                            }
+                            if (uiState.otherNotes.isNotEmpty()) {
+                                item(span = StaggeredGridItemSpan.FullLine, key = "grid_others") {
+                                    SectionLabel("OTHERS", modifier = Modifier.padding(top = 6.dp))
+                                }
+                            }
+                        }
+                        items(uiState.otherNotes, key = { it.note.id }) { details ->
+                            EditorialNoteCard(
+                                details = details,
+                                tagBreadcrumbs = uiState.tagBreadcrumbs,
+                                isSelected = details.note.id in uiState.selectedNoteIds,
+                                vaultUnlocked = uiState.vaultSessionUnlocked,
+                                inTrash = uiState.filter.section == NavSection.TRASH,
+                                onClick = {
+                                    if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
+                                },
+                                onLongClick = { onNoteLongPress(details.note.id) },
+                                onRestore = { onRestoreNote(details.note.id) },
+                                onDeleteForever = { onDeletePermanently(details.note.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBulkColorDialog) {
+        MyKeepModalDialog(
+            onDismissRequest = { showBulkColorDialog = false },
+            title = { Text("Apply Note Tint") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoteColorTint.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { tint ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tint.background(isDark),
+                                    border = BorderStroke(1.dp, tint.border(isDark)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            onBulkColor(tint.key)
+                                            showBulkColorDialog = false
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                                ) {
+                                    Text(
+                                        text = tint.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBulkColorDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showBulkTagDialog) {
+        MyKeepModalDialog(
+            onDismissRequest = { showBulkTagDialog = false },
+            title = { Text("Assign Hierarchical Tag") },
+            text = {
+                if (uiState.allTags.isEmpty()) {
+                    Text("No tags created yet. Create tags from the Hierarchical Tags drawer menu.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        uiState.allTags.forEach { tag ->
+                            val crumb = uiState.tagBreadcrumbs[tag.id] ?: tag.name
+                            TextButton(
+                                onClick = {
+                                    onBulkTag(tag.id)
+                                    showBulkTagDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(crumb, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBulkTagDialog = false }) { Text("Close") }
+            }
+        )
+    }
+    }
+}
+
+@Composable
+private fun EditorialSearchBar(
+    query: String,
+    sectionTitle: String,
+    isGridLayout: Boolean,
+    syncStatus: DriveSyncStatus,
+    showMenuButton: Boolean,
+    onOpenDrawer: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onToggleLayout: () -> Unit,
+    onToggleColorFilter: () -> Unit,
+    onOpenDriveSync: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showMenuButton) {
+                IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag("open_drawer_button"),
+                ) {
+                    Icon(Icons.Default.Menu, contentDescription = "Open navigation menu")
+                }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = {
+                    Text(
+                        text = if (sectionTitle == "Notes") "Search MyKeep notes…" else "Search $sectionTitle…",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                ),
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home_search_input"),
+            )
+
+            IconButton(
+                onClick = onToggleColorFilter,
+                modifier = Modifier.testTag("toggle_color_filter_button"),
+            ) {
+                Icon(Icons.Default.Palette, contentDescription = "Filter by color")
+            }
+
+            IconButton(
+                onClick = onToggleLayout,
+                modifier = Modifier.testTag("toggle_layout_button"),
+            ) {
+                Icon(
+                    imageVector = if (isGridLayout) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                    contentDescription = if (isGridLayout) "Switch to list view" else "Switch to grid view",
+                )
+            }
+
+            IconButton(
+                onClick = onOpenDriveSync,
+                modifier = Modifier.testTag("home_sync_status_button"),
+            ) {
+                val (icon, tint) = when (syncStatus) {
+                    is DriveSyncStatus.Synced -> Icons.Default.CloudDone to MaterialTheme.colorScheme.secondary
+                    is DriveSyncStatus.Syncing -> Icons.Default.CloudSync to MaterialTheme.colorScheme.primary
+                    else -> Icons.Default.CloudOff to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Icon(icon, contentDescription = "Google Drive sync status", tint = tint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiSelectBar(
+    count: Int,
+    isArchiveSection: Boolean,
+    onClear: () -> Unit,
+    onPin: () -> Unit,
+    onColor: () -> Unit,
+    onTag: () -> Unit,
+    onArchive: () -> Unit,
+    onDuplicate: () -> Unit,
+    onTrash: () -> Unit,
+) {
+    var overflowOpen by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("multi_select_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClear, modifier = Modifier.testTag("clear_selection_button")) {
+                Icon(Icons.Default.Close, contentDescription = "Cancel selection")
+            }
+            Text(
+                text = "$count selected",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onPin, modifier = Modifier.testTag("bulk_pin_button")) {
+                Icon(Icons.Default.PushPin, contentDescription = "Pin selected")
+            }
+            IconButton(onClick = onColor, modifier = Modifier.testTag("bulk_color_button")) {
+                Icon(Icons.Default.Palette, contentDescription = "Color selected")
+            }
+            IconButton(onClick = onTag, modifier = Modifier.testTag("bulk_tag_button")) {
+                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Tag selected")
+            }
+            IconButton(onClick = onArchive, modifier = Modifier.testTag("bulk_archive_button")) {
+                Icon(
+                    if (isArchiveSection) Icons.Default.Unarchive else Icons.Default.Archive,
+                    contentDescription = if (isArchiveSection) "Unarchive selected" else "Archive selected",
+                )
+            }
+            Box {
+                IconButton(onClick = { overflowOpen = true }, modifier = Modifier.testTag("bulk_more_button")) {
+                    Icon(Icons.Default.Delete, contentDescription = "More bulk actions")
+                }
+                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Duplicate") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                        onClick = {
+                            overflowOpen = false
+                            onDuplicate()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move to Trash") },
+                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                        onClick = {
+                            overflowOpen = false
+                            onTrash()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 4.dp, bottom = 2.dp),
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EditorialNoteCard(
+    details: NoteWithDetails,
+    tagBreadcrumbs: Map<String, String>,
+    isSelected: Boolean,
+    vaultUnlocked: Boolean,
+    inTrash: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val tint = NoteColorTint.fromKey(details.note.colorKey)
+    val bgColor = tint.background(isDark)
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else tint.border(isDark)
+    val borderWidth = if (isSelected) 2.5.dp else 1.dp
+    val isMasked = details.note.isLocked && !vaultUnlocked
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = bgColor,
+        border = BorderStroke(borderWidth, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .testTag("note_card_${details.note.id}"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            // Optional image/drawing hero thumbnail
+            if (!isMasked) {
+                val visualAtt = details.attachments.firstOrNull {
+                    it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING
+                }
+                if (visualAtt != null && File(visualAtt.localPath).exists()) {
+                    AsyncImage(
+                        model = File(visualAtt.localPath),
+                        contentDescription = visualAtt.caption.ifBlank { "Note image" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(116.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+
+            // Title row with pin / lock indicator
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (details.note.title.isNotBlank()) {
+                    Text(
+                        text = details.note.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (details.note.isLocked) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Locked note",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (details.note.isPinned) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        Icons.Default.PushPin,
+                        contentDescription = "Pinned",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+
+            if (isMasked) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Locked note — tap to unlock",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                if (details.note.noteType == NoteType.CHECKLIST && details.sortedChecklist.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val (done, total) = details.checklistProgress
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { if (total == 0) 0f else done.toFloat() / total.toFloat() },
+                            color = MaterialTheme.colorScheme.secondary,
+                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                        )
+                        Text(
+                            text = "$done/$total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    details.sortedChecklist.take(4).forEach { item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (item.isChecked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (item.isChecked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = item.text,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
+                                ),
+                                color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (details.sortedChecklist.size > 4) {
+                        Text(
+                            text = "+${details.sortedChecklist.size - 4} more items",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                } else if (details.note.body.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = details.note.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Metadata pills (Reminder, GPS Location, Voice, Hierarchical Tags)
+            val hasMeta = details.note.reminderTimeMillis != null ||
+                details.hasLocation ||
+                details.tags.isNotEmpty() ||
+                details.attachments.any { it.type == AttachmentType.VOICE }
+
+            if (hasMeta && !isMasked) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    details.note.reminderTimeMillis?.let { millis ->
+                        val fmt = remember(millis) {
+                            SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(millis))
+                        }
+                        MetaPill(
+                            icon = Icons.Default.Alarm,
+                            text = fmt,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    if (details.hasLocation) {
+                        val locLabel = details.note.locationName
+                            ?: details.note.locationAddress
+                            ?: "${details.note.locationLat}, ${details.note.locationLng}"
+                        MetaPill(
+                            icon = Icons.Default.LocationOn,
+                            text = if (details.note.isGeofenceActive) "$locLabel • GPS" else locLabel,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (details.tags.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            details.tags.take(3).forEach { tag ->
+                                val crumb = tagBreadcrumbs[tag.id] ?: tag.name
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                ) {
+                                    Text(
+                                        text = crumb,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (inTrash) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    IconButton(
+                        onClick = onRestore,
+                        modifier = Modifier.testTag("restore_note_${details.note.id}"),
+                    ) {
+                        Icon(Icons.Default.RestoreFromTrash, contentDescription = "Restore note")
+                    }
+                    IconButton(
+                        onClick = onDeleteForever,
+                        modifier = Modifier.testTag("delete_forever_${details.note.id}"),
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteForever,
+                            contentDescription = "Delete permanently",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp), tint = contentColor)
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyNotesState(
+    section: NavSection,
+    hasFilters: Boolean,
+    onCreateTextNote: () -> Unit,
+    onOpenTakeoutImport: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .padding(horizontal = 28.dp)
+            .testTag("empty_notes_state"),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_empty_notes_1797627019239),
+            contentDescription = "Editorial notebook illustration",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(width = 220.dp, height = 165.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = when {
+                hasFilters -> "No matching notes"
+                section == NavSection.ARCHIVE -> "Archive is clear"
+                section == NavSection.TRASH -> "Trash is empty"
+                section == NavSection.REMINDERS -> "No active reminders"
+                else -> "Your notebook is quiet"
+            },
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = when {
+                hasFilters -> "Try clearing your search, color, or hierarchical tag filters."
+                section == NavSection.REMINDERS -> "Attach a time or GPS location arrival reminder to any note."
+                else -> "Capture a note in Edit mode, read safely in Read-Only mode, or bring your Google Keep archive from Takeout."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (section == NavSection.NOTES && !hasFilters) {
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = onCreateTextNote,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.testTag("empty_create_note_button"),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("New Note")
+                }
+                OutlinedButton(
+                    onClick = onOpenTakeoutImport,
+                    modifier = Modifier.testTag("empty_import_takeout_button"),
+                ) {
+                    Text("Import Takeout")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,448 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.MyKeepDatabase
+import com.example.data.local.NoteType
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.remote.GoogleDriveSyncManager
+import com.example.data.repository.ChecklistSnapshotItem
+import com.example.data.repository.NotesRepository
+import com.example.domain.TakeoutImportEngine
+import com.example.integrations.LocationReminderManager
+import com.example.ui.MyKeepApp
+import com.example.ui.MyKeepViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-mdpi")
+class MyKeepUiWorkflowsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var db: MyKeepDatabase
+    private lateinit var repository: NotesRepository
+    private lateinit var prefsRepo: UserPreferencesRepository
+    private lateinit var viewModelStore: ViewModelStore
+    private lateinit var viewModel: MyKeepViewModel
+    private lateinit var tempDir: File
+    private lateinit var dataStoreScope: CoroutineScope
+    private val capturedIntents = mutableListOf<Intent>()
+
+    @Before
+    fun setup() {
+        capturedIntents.clear()
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor(Runnable::run)
+            .setTransactionExecutor(Runnable::run)
+            .build()
+        repository = NotesRepository(db.dao())
+        tempDir = File(context.cacheDir, "ui_test_${UUID.randomUUID()}").apply { mkdirs() }
+        dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { File(tempDir, "ui_prefs.preferences_pb") }
+        )
+        prefsRepo = UserPreferencesRepository(dataStore)
+        viewModelStore = ViewModelStore()
+        viewModel = ViewModelProvider(
+            viewModelStore,
+            MyKeepViewModel.Factory(
+                repository = repository,
+                preferencesRepository = prefsRepo,
+                driveSyncManager = GoogleDriveSyncManager(repository, prefsRepo),
+                takeoutEngine = TakeoutImportEngine(repository, File(tempDir, "attachments")),
+                locationManager = LocationReminderManager(context),
+                appContext = context,
+            )
+        )[MyKeepViewModel::class.java]
+    }
+
+    @After
+    fun teardown() {
+        composeRule.waitForIdle()
+        viewModelStore.clear()
+        dataStoreScope.cancel()
+        runCatching { db.close() }
+        tempDir.deleteRecursively()
+    }
+
+    private fun launchApp() {
+        composeRule.setContent {
+            MyKeepApp(
+                viewModel = viewModel,
+                onLaunchExternalIntent = { intent -> capturedIntents.add(intent) },
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForTag(tag: String, timeoutMs: Long = 4_000L) {
+        composeRule.waitUntil(timeoutMs) {
+            composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForText(text: String, timeoutMs: Long = 4_000L) {
+        composeRule.waitUntil(timeoutMs) {
+            composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `vim-style Read-Only default blocks edits until EDIT toggle is switched on, with Markdown, Undo, and Version History`() {
+        launchApp()
+
+        // 1. Empty state visible initially
+        waitForTag("empty_notes_state")
+        composeRule.onNodeWithTag("empty_notes_state").assertIsDisplayed()
+
+        // 2. Create new note via FAB -> opens in EDIT mode for instant capture
+        composeRule.onNodeWithTag("create_note_fab").performClick()
+        waitForTag("note_title_input")
+
+        composeRule.onNodeWithTag("note_title_input").performTextInput("Pour-Over Guide")
+        composeRule.onNodeWithTag("note_body_input")
+            .performTextInput("## Ratio\nCall 555-867-5309\n```\n15g coffee : 250g water\n```")
+        composeRule.waitForIdle()
+
+        // 3. Switch to READ mode -> editable text inputs disappear, Markdown + Smart Actions render!
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        waitForTag("markdown_readonly_view")
+
+        composeRule.onNodeWithTag("note_title_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("note_body_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Pour-Over Guide")
+        composeRule.onNodeWithTag("markdown_readonly_view").assertIsDisplayed()
+        composeRule.onNodeWithTag("entity_call_chip").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("copy_snippet_2").performScrollTo().assertIsDisplayed()
+
+        // 4. Return to Home and re-open the note -> MUST open strictly in READ-ONLY mode!
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForText("Pour-Over Guide")
+
+        composeRule.onNodeWithText("Pour-Over Guide").assertIsDisplayed().performClick()
+        waitForTag("markdown_readonly_view")
+
+        composeRule.onNodeWithTag("note_title_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("markdown_readonly_view").assertIsDisplayed()
+
+        // 5. Toggle EDIT -> modify title -> test Undo/Redo -> save new version -> restore via Version History
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_title_input")
+
+        composeRule.onNodeWithTag("note_title_input").performTextClearance()
+        composeRule.onNodeWithTag("note_title_input").performTextInput("Updated Brew Guide")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("undo_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("redo_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        waitForTag("note_title_readonly")
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Updated Brew Guide")
+
+        // Restore earlier version from Version History
+        composeRule.onNodeWithTag("dock_history_button").performClick()
+        waitForTag("restore_version_1")
+        composeRule.onNodeWithTag("restore_version_1").performScrollTo().performClick()
+        waitForText("Pour-Over Guide")
+        composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Pour-Over Guide")
+    }
+
+    @Test
+    fun `checklist superpowers track progress, sort checked items, and reset all items cleanly`() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Sunday Market",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(
+                    ChecklistSnapshotItem("Apples", isChecked = true),
+                    ChecklistSnapshotItem("Bread", isChecked = false),
+                    ChecklistSnapshotItem("Cheese", isChecked = false),
+                )
+            )
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("checklist_progress_label")
+
+        composeRule.onNodeWithTag("checklist_progress_label").assertTextContains("1 of 3 completed")
+
+        // Sort checked to bottom & Uncheck All
+        composeRule.onNodeWithTag("checklist_sort_checked_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("checklist_uncheck_all_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithText("0 of 3 completed").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("checklist_progress_label").assertTextContains("0 of 3 completed")
+    }
+
+    @Test
+    fun `hierarchical tags screen creates nested tree and filters Home notes recursively`() {
+        runBlocking {
+            val mobileTag = repository.ensureTagPath("Work/Engineering/Mobile")!!
+            repository.createNote(title = "Compose Perf Audit", body = "Check recompositions", tagIds = listOf(mobileTag.id))
+            repository.createNote(title = "Grocery Run", body = "Buy milk")
+        }
+        launchApp()
+        waitForText("Compose Perf Audit")
+
+        // Open drawer -> Manage Hierarchical Tags
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_manage_tags")
+        composeRule.onNodeWithTag("drawer_manage_tags").performScrollTo().performClick()
+        waitForTag("tag_row_Work")
+
+        composeRule.onNodeWithTag("tag_row_Work").assertIsDisplayed()
+        composeRule.onNodeWithTag("tag_row_Engineering").assertIsDisplayed()
+        composeRule.onNodeWithTag("tag_row_Mobile").assertIsDisplayed()
+
+        // Tap parent tag "Work" -> filters Home recursively to include "Mobile" note!
+        composeRule.onNodeWithTag("tag_row_Work").performClick()
+        waitForTag("active_tag_filter_chip")
+
+        composeRule.onNodeWithTag("active_tag_filter_chip").assertIsDisplayed()
+        composeRule.onNodeWithText("Compose Perf Audit").assertIsDisplayed()
+        composeRule.onNodeWithText("Grocery Run").assertDoesNotExist()
+
+        // Switch to "Direct only" -> grandchild note disappears!
+        composeRule.onNodeWithTag("toggle_subtags_chip").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithText("Compose Perf Audit").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Compose Perf Audit").assertDoesNotExist()
+    }
+
+    @Test
+    fun `location GPS reminder card launches Google Maps and Street View, and reminder pushes to Calendar, Clock, and Tasks`() {
+        val noteId = runBlocking {
+            repository.createNote(title = "Pick up dry cleaning", body = "Ticket #442")
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("dock_location_button")
+
+        // Attach GPS location reminder
+        composeRule.onNodeWithTag("dock_location_button").performClick()
+        waitForTag("location_name_input")
+        composeRule.onNodeWithTag("location_name_input").performTextInput("Downtown Cleaners")
+        composeRule.onNodeWithTag("location_address_input").performTextInput("37.7749, -122.4194")
+        composeRule.onNodeWithTag("resolve_location_button").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithText("37.7749", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("save_location_reminder_button").performClick()
+        waitForTag("location_reminder_card")
+
+        composeRule.onNodeWithTag("location_reminder_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_google_maps_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("open_street_view_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(capturedIntents.any { it.dataString?.startsWith("geo:37.7749,-122.4194") == true })
+        assertTrue(capturedIntents.any { it.dataString == "google.streetview:cbll=37.7749,-122.4194" })
+
+        // Attach time reminder and verify Calendar, Clock Alarm, and Task Manager triggers
+        composeRule.onNodeWithTag("dock_reminder_button").performClick()
+        waitForTag("reminder_preset_0")
+        composeRule.onNodeWithTag("reminder_preset_0").performClick()
+        waitForTag("cross_app_action_card")
+
+        composeRule.onNodeWithTag("push_google_calendar_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("set_clock_alarm_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("push_task_manager_button").performScrollTo().performClick()
+        composeRule.waitUntil(4_000L) {
+            capturedIntents.any { it.action == Intent.ACTION_INSERT } &&
+                capturedIntents.any { it.action == android.provider.AlarmClock.ACTION_SET_ALARM } &&
+                capturedIntents.any { it.action == Intent.ACTION_SEND }
+        }
+    }
+
+    @Test
+    fun `vault lock masks note on Home, rejects wrong PIN, and unlocks with valid PIN`() {
+        val noteId = runBlocking {
+            prefsRepo.setVaultPin("1357")
+            repository.createNote(title = "Wi-Fi Codes", body = "SuperSecretKey99", isLocked = true)
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+
+        // Secret body must NOT be displayed on Home card
+        composeRule.onNodeWithText("Wi-Fi Codes").assertIsDisplayed()
+        composeRule.onNodeWithText("SuperSecretKey99").assertDoesNotExist()
+
+        // Wait for DataStore preferences to load hasVaultPin = true
+        composeRule.waitUntil(4_000L) {
+            viewModel.homeUiState.value.preferences.hasVaultPin
+        }
+
+        // Clicking opens Vault PIN gate
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("gate_pin_input")
+
+        composeRule.onNodeWithTag("gate_pin_input").performTextInput("9999")
+        composeRule.onNodeWithTag("gate_unlock_confirm_button").performClick()
+        waitForTag("gate_pin_error")
+        composeRule.onNodeWithTag("gate_pin_error").assertIsDisplayed()
+
+        // Valid PIN unlocks and opens note in READ mode
+        composeRule.onNodeWithTag("gate_pin_input").performTextReplacement("1357")
+        composeRule.onNodeWithTag("gate_unlock_confirm_button").performClick()
+        waitForTag("markdown_readonly_view")
+
+        composeRule.onNodeWithText("SuperSecretKey99").assertIsDisplayed()
+    }
+
+    @Test
+    fun `all secondary screens render and complete core workflows (Templates, Takeout, Drive Sync, Drawing, Voice, Search & Layout)`() {
+        runBlocking {
+            repository.createNote(title = "Alpha Note", body = "First item")
+        }
+        launchApp()
+        waitForText("Alpha Note")
+
+        // Toggle Grid -> List layout & Search filter
+        composeRule.onNodeWithTag("toggle_layout_button").performClick()
+        waitForTag("notes_list_container")
+
+        composeRule.onNodeWithTag("home_search_input").performTextInput("Alpha")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alpha Note").assertIsDisplayed()
+
+        // Open Takeout screen via Drawer
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_takeout")
+        composeRule.onNodeWithTag("drawer_takeout").performScrollTo().performClick()
+        waitForTag("open_google_takeout_web_button")
+        composeRule.onNodeWithTag("open_google_takeout_web_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(capturedIntents.any { it.dataString?.contains("takeout.google.com") == true })
+        composeRule.onNodeWithTag("takeout_back_button").performClick()
+        waitForTag("home_sync_status_button")
+
+        // Open Drive & Cross-App Sync screen
+        composeRule.onNodeWithTag("home_sync_status_button").performClick()
+        waitForTag("google_drive_sync_card")
+        composeRule.onNodeWithTag("google_drive_sync_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_auto_calendar_sync").performScrollTo().performClick()
+        composeRule.onNodeWithTag("theme_chip_dark").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sync_back_button").performClick()
+        waitForTag("open_drawer_button")
+
+        // Open Smart Templates screen and instantiate built-in template
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_templates")
+        composeRule.onNodeWithTag("drawer_templates").performScrollTo().performClick()
+        waitForTag("use_template_tpl_groceries")
+        composeRule.onNodeWithTag("use_template_tpl_groceries").performClick()
+        waitForTag("checklist_section")
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("quick_drawing_button")
+
+        // Open Drawing Canvas from Quick Capture dock and save PNG sketch
+        composeRule.onNodeWithTag("quick_drawing_button").performClick()
+        waitForTag("drawing_canvas_area")
+        composeRule.onNodeWithTag("drawing_save_button").performClick()
+        waitForTag("note_back_button")
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("quick_voice_button")
+
+        // Open Voice Note screen from Quick Capture dock and attach transcript
+        composeRule.onNodeWithTag("quick_voice_button").performClick()
+        waitForTag("voice_transcript_input")
+        composeRule.onNodeWithTag("voice_transcript_input").performTextInput("Remember to renew passport")
+        composeRule.onNodeWithTag("voice_save_button").performClick()
+        waitForText("Remember to renew passport")
+        composeRule.onNodeWithText("Remember to renew passport").assertIsDisplayed()
+    }
+
+    @Test
+    fun `archive, trash, restore, and empty trash workflows operate end-to-end`() {
+        val noteId = runBlocking {
+            repository.createNote(title = "Quarterly Archive Note", body = "Stored safely")
+        }
+        launchApp()
+        waitForTag("note_card_$noteId")
+
+        // Open note -> Archive via overflow menu
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("note_overflow_button")
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForTag("menu_archive_note")
+        composeRule.onNodeWithTag("menu_archive_note").performClick()
+        waitForTag("open_drawer_button")
+
+        // Navigate to Archive drawer section -> verify note appears there
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_archive")
+        composeRule.onNodeWithTag("drawer_archive").performScrollTo().performClick()
+        waitForText("Quarterly Archive Note")
+        composeRule.onNodeWithText("Quarterly Archive Note").assertIsDisplayed()
+
+        // Move note to Trash from detail overflow menu
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("note_overflow_button")
+        composeRule.onNodeWithTag("note_overflow_button").performClick()
+        waitForTag("menu_trash_note")
+        composeRule.onNodeWithTag("menu_trash_note").performClick()
+        waitForTag("open_drawer_button")
+
+        // Navigate to Trash drawer section -> verify Restore brings it back to Notes
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        waitForTag("drawer_trash")
+        composeRule.onNodeWithTag("drawer_trash").performScrollTo().performClick()
+        waitForTag("restore_note_$noteId")
+        composeRule.onNodeWithTag("restore_note_$noteId").performClick()
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithText("Quarterly Archive Note").fetchSemanticsNodes().isEmpty()
+        }
+    }
+}

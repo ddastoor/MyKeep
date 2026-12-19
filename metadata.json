@@ -1,0 +1,6 @@
+{
+  "name": "MyKeep",
+  "description": "Editorial notes app with Vim-style Read/Edit toggle, hierarchical tags, Google Drive sync, Google Takeout import, and Google Maps location reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

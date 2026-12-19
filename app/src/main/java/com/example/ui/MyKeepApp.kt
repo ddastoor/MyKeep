@@ -1,0 +1,682 @@
+package com.example.ui
+
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.local.NoteType
+import com.example.data.local.NoteWithDetails
+import com.example.data.repository.NotesRepository
+import com.example.ui.screens.DrawingCanvasScreen
+import com.example.ui.screens.DriveAndCrossAppSyncScreen
+import com.example.ui.screens.HierarchicalTagsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.NoteDetailScreen
+import com.example.ui.screens.TakeoutImportScreen
+import com.example.ui.screens.TemplatesScreen
+import com.example.ui.screens.VaultSecurityScreen
+import com.example.ui.screens.VaultUnlockGateDialog
+import com.example.ui.screens.VoiceNoteScreen
+import com.example.ui.theme.MyKeepTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+object Routes {
+    const val HOME = "home"
+    const val NOTE_DETAIL = "note/{noteId}?edit={edit}"
+    const val TAGS = "tags"
+    const val TEMPLATES = "templates"
+    const val TAKEOUT = "takeout"
+    const val SYNC = "sync"
+    const val VAULT = "vault"
+    const val DRAWING = "drawing/{noteId}"
+    const val VOICE = "voice/{noteId}"
+
+    fun noteDetail(noteId: String, startInEditMode: Boolean): String =
+        "note/$noteId?edit=$startInEditMode"
+
+    fun drawing(noteId: String): String = "drawing/$noteId"
+    fun voice(noteId: String): String = "voice/$noteId"
+}
+
+@Composable
+fun MyKeepApp(
+    viewModel: MyKeepViewModel,
+    initialOpenNoteId: String? = null,
+    onLaunchExternalIntent: (Intent) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+    val templates by viewModel.templatesFlow.collectAsStateWithLifecycle()
+    val syncLogs by viewModel.syncLogsFlow.collectAsStateWithLifecycle()
+    val takeoutState by viewModel.takeoutState.collectAsStateWithLifecycle()
+
+    var pendingLockedNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+
+    val darkTheme = when (homeState.preferences.themeMode) {
+        "LIGHT" -> false
+        "DARK" -> true
+        else -> isSystemInDarkTheme()
+    }
+
+    val safeLaunchIntent: (Intent) -> Unit = { intent ->
+        onLaunchExternalIntent(intent)
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            viewModel.emitMessage("No app found on device to handle this action.")
+        }
+    }
+
+    LaunchedEffect(initialOpenNoteId) {
+        if (!initialOpenNoteId.isNullOrBlank()) {
+            navController.navigate(Routes.noteDetail(initialOpenNoteId, startInEditMode = false))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                event.onAction?.invoke()
+            }
+        }
+    }
+
+    fun navigateMain(route: String) {
+        scope.launch(Dispatchers.Main.immediate) {
+            navController.navigate(route)
+        }
+    }
+
+    fun openNoteRespectingVault(details: NoteWithDetails) {
+        if (details.note.isLocked && !homeState.vaultSessionUnlocked) {
+            pendingLockedNote = details
+        } else {
+            // Existing notes ALWAYS open in Read-Only mode!
+            navigateMain(Routes.noteDetail(details.note.id, startInEditMode = false))
+        }
+    }
+
+    MyKeepTheme(darkTheme = darkTheme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isExpandedScreen = maxWidth >= 840.dp
+
+            val appNavContent: @Composable () -> Unit = {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.HOME,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        composable(Routes.HOME) {
+                            HomeScreen(
+                                uiState = homeState,
+                                showMenuButton = !isExpandedScreen,
+                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                onSearchChange = viewModel::setSearchQuery,
+                                onToggleLayout = viewModel::toggleLayoutMode,
+                                onSelectTypeFilter = viewModel::setTypeFilter,
+                                onSelectColorFilter = viewModel::setColorFilter,
+                                onClearTagFilter = { viewModel.selectTagFilter(null) },
+                                onToggleIncludeSubTags = viewModel::toggleIncludeSubTags,
+                                onNoteClick = ::openNoteRespectingVault,
+                                onNoteLongPress = viewModel::toggleNoteSelection,
+                                onCreateTextNote = {
+                                    scope.launch {
+                                        val id = viewModel.createNewNote(noteType = NoteType.TEXT)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                        }
+                                    }
+                                },
+                                onCreateChecklistNote = {
+                                    scope.launch {
+                                        val id = viewModel.createNewNote(noteType = NoteType.CHECKLIST)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                        }
+                                    }
+                                },
+                                onCreateDrawingNote = {
+                                    scope.launch {
+                                        val id = viewModel.createNewNote(title = "Sketch", noteType = NoteType.TEXT)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.drawing(id))
+                                        }
+                                    }
+                                },
+                                onCreateVoiceNote = {
+                                    scope.launch {
+                                        val id = viewModel.createNewNote(title = "Voice Note", noteType = NoteType.TEXT)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.voice(id))
+                                        }
+                                    }
+                                },
+                                onOpenDriveSync = { navController.navigate(Routes.SYNC) },
+                                onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
+                                onClearSelection = viewModel::clearSelection,
+                                onBulkPin = viewModel::bulkPinSelected,
+                                onBulkColor = viewModel::bulkColorSelected,
+                                onBulkTag = viewModel::bulkTagSelected,
+                                onBulkArchive = viewModel::bulkArchiveSelected,
+                                onBulkDuplicate = viewModel::bulkDuplicateSelected,
+                                onBulkTrash = viewModel::bulkTrashSelected,
+                                onEmptyTrash = viewModel::emptyTrash,
+                                onRestoreNote = viewModel::restoreFromTrash,
+                                onDeletePermanently = viewModel::deletePermanently,
+                            )
+                        }
+
+                        composable(
+                            route = Routes.NOTE_DETAIL,
+                            arguments = listOf(
+                                navArgument("noteId") { type = NavType.StringType },
+                                navArgument("edit") { type = NavType.BoolType; defaultValue = false },
+                            )
+                        ) { backStackEntry ->
+                            val noteId = backStackEntry.arguments?.getString("noteId") ?: return@composable
+                            val startEdit = backStackEntry.arguments?.getBoolean("edit") ?: false
+                            NoteDetailScreen(
+                                noteId = noteId,
+                                startInEditMode = startEdit,
+                                viewModel = viewModel,
+                                onNavigateBack = {
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        navController.popBackStack()
+                                    }
+                                },
+                                onOpenDrawingCanvas = { id -> navController.navigate(Routes.drawing(id)) },
+                                onOpenVoiceRecorder = { id -> navController.navigate(Routes.voice(id)) },
+                                onLaunchExternalIntent = safeLaunchIntent,
+                            )
+                        }
+
+                        composable(Routes.TAGS) {
+                            HierarchicalTagsScreen(
+                                tagTree = homeState.tagTree,
+                                allTags = homeState.allTags,
+                                tagBreadcrumbs = homeState.tagBreadcrumbs,
+                                onBack = { navController.popBackStack() },
+                                onFilterByTag = { tagId ->
+                                    viewModel.selectTagFilter(tagId)
+                                    navController.popBackStack(Routes.HOME, inclusive = false)
+                                },
+                                onCreateTag = viewModel::createTag,
+                                onUpdateTag = viewModel::updateTag,
+                                onDeleteTag = viewModel::deleteTag,
+                            )
+                        }
+
+                        composable(Routes.TEMPLATES) {
+                            TemplatesScreen(
+                                templates = templates,
+                                onBack = { navController.popBackStack() },
+                                onUseTemplate = { tpl ->
+                                    scope.launch {
+                                        val id = viewModel.createNoteFromTemplate(tpl)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(id, startInEditMode = true)) {
+                                                popUpTo(Routes.HOME)
+                                            }
+                                        }
+                                    }
+                                },
+                                onSaveCustomTemplate = viewModel::saveCustomTemplate,
+                                onDeleteTemplate = viewModel::deleteTemplate,
+                            )
+                        }
+
+                        composable(Routes.TAKEOUT) {
+                            TakeoutImportScreen(
+                                state = takeoutState,
+                                onBack = { navController.popBackStack() },
+                                onSelectFileUri = viewModel::importTakeoutUri,
+                                onLaunchExternalIntent = safeLaunchIntent,
+                                onResetState = viewModel::resetTakeoutState,
+                                onViewImportedNotes = {
+                                    viewModel.setSection(NavSection.NOTES)
+                                    navController.popBackStack(Routes.HOME, inclusive = false)
+                                }
+                            )
+                        }
+
+                        composable(Routes.SYNC) {
+                            DriveAndCrossAppSyncScreen(
+                                preferences = homeState.preferences,
+                                syncStatus = homeState.driveSyncStatus,
+                                dirtyNotesCount = homeState.dirtyNotesCount,
+                                syncLogs = syncLogs,
+                                onBack = { navController.popBackStack() },
+                                onConnectDrive = viewModel::connectGoogleDrive,
+                                onHandleDriveAuthResult = viewModel::handleDriveAuthResult,
+                                onSyncNow = viewModel::triggerDriveSyncNow,
+                                onDisconnectDrive = viewModel::disconnectGoogleDrive,
+                                onExportVaultJson = { viewModel.driveSyncManager.exportLocalBundleJson() },
+                                onImportVaultJson = { json -> viewModel.driveSyncManager.mergeRemoteBundleJson(json) },
+                                onToggleAutoSyncCalendar = viewModel::setAutoSyncCalendar,
+                                onToggleAutoSyncTasks = viewModel::setAutoSyncTasks,
+                                onRunCalendarBatchSync = viewModel::runAutoCrossAppSyncBatch,
+                                onClearSyncLogs = { scope.launch { viewModel.repository.clearSyncLogs() } },
+                                onSetThemeMode = viewModel::setThemeMode,
+                                onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                            )
+                        }
+
+                        composable(Routes.VAULT) {
+                            VaultSecurityScreen(
+                                preferences = homeState.preferences,
+                                vaultUnlocked = homeState.vaultSessionUnlocked,
+                                onBack = { navController.popBackStack() },
+                                onSetPin = viewModel::setupVaultPin,
+                                onVerifyPin = viewModel::verifyAndUnlockVault,
+                                onUnlockBiometric = viewModel::unlockVaultViaBiometric,
+                                onLockNow = viewModel::lockVaultSession,
+                                onClearPin = viewModel::clearVaultPin,
+                                onSetBiometricEnabled = viewModel::setBiometricEnabled,
+                            )
+                        }
+
+                        composable(
+                            route = Routes.DRAWING,
+                            arguments = listOf(navArgument("noteId") { type = NavType.StringType })
+                        ) { entry ->
+                            val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            DrawingCanvasScreen(
+                                noteId = noteId,
+                                viewModel = viewModel,
+                                onDone = {
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        val popped = navController.popBackStack()
+                                        if (!popped || navController.currentDestination?.route == Routes.HOME) {
+                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
+                        composable(
+                            route = Routes.VOICE,
+                            arguments = listOf(navArgument("noteId") { type = NavType.StringType })
+                        ) { entry ->
+                            val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            VoiceNoteScreen(
+                                noteId = noteId,
+                                viewModel = viewModel,
+                                onDone = {
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        val popped = navController.popBackStack()
+                                        if (!popped || navController.currentDestination?.route == Routes.HOME) {
+                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 72.dp),
+                    )
+                }
+            }
+
+            if (isExpandedScreen) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding(),
+                    ) {
+                        NavigationRailItem(
+                            selected = homeState.filter.section == NavSection.NOTES,
+                            onClick = {
+                                viewModel.setSection(NavSection.NOTES)
+                                navController.popBackStack(Routes.HOME, inclusive = false)
+                            },
+                            icon = { Icon(Icons.Default.Lightbulb, contentDescription = "Notes") },
+                            label = { Text("Notes") },
+                        )
+                        NavigationRailItem(
+                            selected = homeState.filter.section == NavSection.REMINDERS,
+                            onClick = {
+                                viewModel.setSection(NavSection.REMINDERS)
+                                navController.popBackStack(Routes.HOME, inclusive = false)
+                            },
+                            icon = { Icon(Icons.Default.Alarm, contentDescription = "Reminders") },
+                            label = { Text("Alerts") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.TAGS) },
+                            icon = { Icon(Icons.Default.AccountTree, contentDescription = "Tags") },
+                            label = { Text("Tags") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.TAKEOUT) },
+                            icon = { Icon(Icons.Default.FolderZip, contentDescription = "Takeout") },
+                            label = { Text("Import") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.SYNC) },
+                            icon = { Icon(Icons.Default.CloudSync, contentDescription = "Sync") },
+                            label = { Text("Sync") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.TEMPLATES) },
+                            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Templates") },
+                            label = { Text("Templates") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate(Routes.VAULT) },
+                            icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
+                            label = { Text("Vault") },
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        appNavContent()
+                    }
+                }
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    drawerContent = {
+                        MyKeepDrawerSheet(
+                            homeState = homeState,
+                            onSelectSection = { section ->
+                                viewModel.setSection(section)
+                                scope.launch { drawerState.close() }
+                                navController.popBackStack(Routes.HOME, inclusive = false)
+                            },
+                            onSelectTag = { tagId ->
+                                viewModel.selectTagFilter(tagId)
+                                scope.launch { drawerState.close() }
+                                navController.popBackStack(Routes.HOME, inclusive = false)
+                            },
+                            onNavigate = { route ->
+                                scope.launch { drawerState.close() }
+                                navController.navigate(route)
+                            },
+                        )
+                    }
+                ) {
+                    appNavContent()
+                }
+            }
+        }
+
+        // Vault Unlock Gate when user clicks a locked note
+        pendingLockedNote?.let { locked ->
+            VaultUnlockGateDialog(
+                hasPin = homeState.preferences.hasVaultPin,
+                onSetPinAndUnlock = viewModel::setupVaultPin,
+                onVerifyPin = viewModel::verifyAndUnlockVault,
+                onUnlocked = {
+                    val targetId = locked.note.id
+                    pendingLockedNote = null
+                    navigateMain(Routes.noteDetail(targetId, startInEditMode = false))
+                },
+                onDismiss = { pendingLockedNote = null },
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun MyKeepDrawerSheet(
+    homeState: HomeUiState,
+    onSelectSection: (NavSection) -> Unit,
+    onSelectTag: (String) -> Unit,
+    onNavigate: (String) -> Unit,
+) {
+    val flatTagTree = remember(homeState.tagTree) { NotesRepository.flattenTagTree(homeState.tagTree) }
+
+    ModalDrawerSheet(
+        drawerContainerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("navigation_drawer_sheet"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("M", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
+                Column {
+                    Text("MyKeep", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "${homeState.totalActiveNotes} active note(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            NavigationDrawerItem(
+                label = { Text("Notes") },
+                icon = { Icon(Icons.Default.Lightbulb, contentDescription = null) },
+                selected = homeState.filter.section == NavSection.NOTES && homeState.filter.selectedTagId == null,
+                onClick = { onSelectSection(NavSection.NOTES) },
+                modifier = Modifier.testTag("drawer_notes"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Reminders & Locations") },
+                icon = { Icon(Icons.Default.Alarm, contentDescription = null) },
+                selected = homeState.filter.section == NavSection.REMINDERS,
+                onClick = { onSelectSection(NavSection.REMINDERS) },
+                modifier = Modifier.testTag("drawer_reminders"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Archive") },
+                icon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                selected = homeState.filter.section == NavSection.ARCHIVE,
+                onClick = { onSelectSection(NavSection.ARCHIVE) },
+                modifier = Modifier.testTag("drawer_archive"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Trash") },
+                icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                selected = homeState.filter.section == NavSection.TRASH,
+                onClick = { onSelectSection(NavSection.TRASH) },
+                modifier = Modifier.testTag("drawer_trash"),
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("HIERARCHICAL TAGS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "Manage",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onNavigate(Routes.TAGS) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("drawer_manage_tags"),
+                )
+            }
+
+            if (flatTagTree.isEmpty()) {
+                NavigationDrawerItem(
+                    label = { Text("Create Hierarchical Tags") },
+                    icon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
+                    selected = false,
+                    onClick = { onNavigate(Routes.TAGS) },
+                    modifier = Modifier.testTag("drawer_tags_empty_action"),
+                )
+            } else {
+                flatTagTree.forEach { node ->
+                    NavigationDrawerItem(
+                        label = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (node.depth * 14).dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(node.tag.colorHex))
+                                    )
+                                    Text(node.tag.name)
+                                }
+                                Text(
+                                    text = "${node.totalNoteCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        selected = homeState.filter.selectedTagId == node.tag.id,
+                        onClick = { onSelectTag(node.tag.id) },
+                        modifier = Modifier.testTag("drawer_tag_${node.tag.name}"),
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            NavigationDrawerItem(
+                label = { Text("Smart Templates") },
+                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.TEMPLATES) },
+                modifier = Modifier.testTag("drawer_templates"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Google Takeout Import") },
+                icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.TAKEOUT) },
+                modifier = Modifier.testTag("drawer_takeout"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Google Drive & App Sync") },
+                icon = { Icon(Icons.Default.CloudSync, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.SYNC) },
+                modifier = Modifier.testTag("drawer_sync"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Private Vault Security") },
+                icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.VAULT) },
+                modifier = Modifier.testTag("drawer_vault"),
+            )
+        }
+    }
+}

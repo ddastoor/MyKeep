@@ -1,0 +1,584 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
+import com.example.ui.MyKeepViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+data class DrawStroke(
+    val points: List<Offset>,
+    val color: Color,
+    val widthPx: Float,
+)
+
+private val InkPalette = listOf(
+    Color(0xFF1F1D1A), // Editorial Ink
+    Color(0xFFC2593F), // Terracotta
+    Color(0xFF3E6B5C), // Forest Sage
+    Color(0xFFB5852A), // Warm Ochre
+    Color(0xFF3A5A8C), // Ink Blue
+    Color(0xFFFFFDF9), // Eraser Paper
+)
+
+@Composable
+fun DrawingCanvasScreen(
+    noteId: String,
+    viewModel: MyKeepViewModel,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val strokes = remember { mutableStateListOf<DrawStroke>() }
+    var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var selectedColor by remember { mutableStateOf(InkPalette.first()) }
+    var strokeWidth by remember { mutableFloatStateOf(8f) }
+    var canvasSize by remember { mutableStateOf(IntSize(900, 900)) }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDone, modifier = Modifier.testTag("drawing_back_button")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel drawing")
+                }
+                Text("Sketch Note", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
+                    enabled = strokes.isNotEmpty(),
+                    modifier = Modifier.testTag("drawing_undo_button"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo stroke")
+                }
+                IconButton(
+                    onClick = { strokes.clear() },
+                    enabled = strokes.isNotEmpty(),
+                    modifier = Modifier.testTag("drawing_clear_button"),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Clear canvas")
+                }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val file = renderStrokesToPng(
+                                context = context,
+                                width = canvasSize.width.coerceAtLeast(600),
+                                height = canvasSize.height.coerceAtLeast(600),
+                                strokes = strokes.toList(),
+                            )
+                            viewModel.repository.addAttachment(
+                                AttachmentEntity(
+                                    noteId = noteId,
+                                    type = AttachmentType.DRAWING,
+                                    localPath = file.absolutePath,
+                                    caption = "Sketch (${strokes.size} strokes)",
+                                    mimeType = "image/png",
+                                )
+                            )
+                            viewModel.emitMessage("Sketch attached to note")
+                            onDone()
+                        }
+                    },
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .testTag("drawing_save_button"),
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Save")
+                }
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        InkPalette.forEachIndexed { idx, color ->
+                            val isSelected = selectedColor == color
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(color)
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { selectedColor = color }
+                                    .testTag("ink_color_$idx"),
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Brush: ${strokeWidth.toInt()}px", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = strokeWidth,
+                            onValueChange = { strokeWidth = it },
+                            valueRange = 3f..28f,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(16.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFFFFFDF9))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                .onSizeChanged { canvasSize = it }
+                .testTag("drawing_canvas_area")
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(selectedColor, strokeWidth) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                currentPoints = listOf(start)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                currentPoints = currentPoints + change.position
+                            },
+                            onDragEnd = {
+                                if (currentPoints.isNotEmpty()) {
+                                    strokes.add(DrawStroke(currentPoints, selectedColor, strokeWidth))
+                                    currentPoints = emptyList()
+                                }
+                            },
+                            onDragCancel = {
+                                currentPoints = emptyList()
+                            }
+                        )
+                    }
+            ) {
+                strokes.forEach { stroke ->
+                    drawStrokePath(stroke)
+                }
+                if (currentPoints.isNotEmpty()) {
+                    drawStrokePath(DrawStroke(currentPoints, selectedColor, strokeWidth))
+                }
+            }
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStrokePath(stroke: DrawStroke) {
+    if (stroke.points.size == 1) {
+        drawCircle(color = stroke.color, radius = stroke.widthPx / 2f, center = stroke.points.first())
+        return
+    }
+    val path = Path().apply {
+        moveTo(stroke.points.first().x, stroke.points.first().y)
+        for (i in 1 until stroke.points.size) {
+            lineTo(stroke.points[i].x, stroke.points[i].y)
+        }
+    }
+    drawPath(
+        path = path,
+        color = stroke.color,
+        style = Stroke(width = stroke.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+}
+
+private suspend fun renderStrokesToPng(
+    context: android.content.Context,
+    width: Int,
+    height: Int,
+    strokes: List<DrawStroke>,
+): File = withContext(Dispatchers.IO) {
+    val srcW = width.coerceAtLeast(300)
+    val srcH = height.coerceAtLeast(300)
+    val scale = minOf(1f, 800f / maxOf(srcW, srcH).toFloat())
+    val outW = (srcW * scale).toInt().coerceAtLeast(1)
+    val outH = (srcH * scale).toInt().coerceAtLeast(1)
+
+    val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.drawColor(0xFFFFFDF9.toInt())
+    canvas.scale(scale, scale)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    strokes.forEach { stroke ->
+        paint.color = stroke.color.toArgb()
+        paint.strokeWidth = stroke.widthPx
+        if (stroke.points.size == 1) {
+            canvas.drawPoint(stroke.points.first().x, stroke.points.first().y, paint)
+        } else if (stroke.points.size > 1) {
+            val path = android.graphics.Path()
+            path.moveTo(stroke.points.first().x, stroke.points.first().y)
+            for (i in 1 until stroke.points.size) {
+                path.lineTo(stroke.points[i].x, stroke.points[i].y)
+            }
+            canvas.drawPath(path, paint)
+        }
+    }
+    val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+    val outFile = File(dir, "drawing_${UUID.randomUUID().toString().take(8)}.png")
+    outFile.outputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 90, out)
+    }
+    bitmap.recycle()
+    outFile
+}
+
+@Composable
+fun VoiceNoteScreen(
+    noteId: String,
+    viewModel: MyKeepViewModel,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var isRecording by remember { mutableStateOf(false) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var transcript by remember { mutableStateOf("") }
+    var recordedFile by remember { mutableStateOf<File?>(null) }
+    var statusMessage by remember { mutableStateOf("Tap Record to capture audio or dictate speech into this note.") }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasMicPermission = granted
+        statusMessage = if (granted) "Microphone ready." else "Microphone permission is required to record voice notes."
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            val start = System.currentTimeMillis()
+            while (isRecording) {
+                elapsedMs = System.currentTimeMillis() - start
+                delay(200L)
+            }
+        }
+    }
+
+    fun stopRecording() {
+        runCatching {
+            recorder?.stop()
+            recorder?.release()
+        }
+        recorder = null
+        runCatching { speechRecognizer?.stopListening() }
+        isRecording = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopRecording()
+            runCatching { speechRecognizer?.destroy() }
+        }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = {
+                    stopRecording()
+                    onDone()
+                }, modifier = Modifier.testTag("voice_back_button")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Text("Voice Note & Dictation", style = MaterialTheme.typography.headlineSmall)
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        if (isRecording) Icons.Default.GraphicEq else Icons.Default.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        tint = if (isRecording) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%02d:%02d", (elapsedMs / 1000) / 60, (elapsedMs / 1000) % 60),
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    Text(statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                if (!hasMicPermission) {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    return@Button
+                                }
+                                if (isRecording) {
+                                    stopRecording()
+                                    statusMessage = "Recording stopped. Review transcript and attach."
+                                } else {
+                                    val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+                                    val outFile = File(dir, "voice_${UUID.randomUUID().toString().take(8)}.m4a")
+                                    recordedFile = outFile
+                                    runCatching {
+                                        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            MediaRecorder(context)
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            MediaRecorder()
+                                        }
+                                        mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+                                        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                                        mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                                        mr.setOutputFile(outFile.absolutePath)
+                                        mr.prepare()
+                                        mr.start()
+                                        recorder = mr
+                                        isRecording = true
+                                        statusMessage = "Recording audio…"
+                                    }.onFailure { err ->
+                                        statusMessage = "Audio hardware unavailable (${err.localizedMessage}); you can still type or dictate below."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("voice_record_toggle_button"),
+                        ) {
+                            Icon(if (isRecording) Icons.Default.Stop else Icons.Default.Mic, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isRecording) "Stop Recording" else "Record Audio")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (!hasMicPermission) {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    return@OutlinedButton
+                                }
+                                if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                                    val sr = SpeechRecognizer.createSpeechRecognizer(context)
+                                    speechRecognizer = sr
+                                    sr.setRecognitionListener(object : RecognitionListener {
+                                        override fun onResults(results: Bundle?) {
+                                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                            val spoken = matches?.firstOrNull().orEmpty()
+                                            if (spoken.isNotBlank()) {
+                                                transcript = if (transcript.isBlank()) spoken else "$transcript $spoken"
+                                            }
+                                            statusMessage = "Speech transcribed."
+                                        }
+                                        override fun onError(error: Int) { statusMessage = "Dictation ended (code $error)." }
+                                        override fun onReadyForSpeech(params: Bundle?) { statusMessage = "Listening for speech…" }
+                                        override fun onBeginningOfSpeech() {}
+                                        override fun onRmsChanged(rmsdB: Float) {}
+                                        override fun onBufferReceived(buffer: ByteArray?) {}
+                                        override fun onEndOfSpeech() {}
+                                        override fun onPartialResults(partialResults: Bundle?) {}
+                                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                                    })
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    }
+                                    sr.startListening(intent)
+                                } else {
+                                    statusMessage = "On-device SpeechRecognizer unavailable; type notes below."
+                                }
+                            },
+                            modifier = Modifier.testTag("voice_dictate_button"),
+                        ) {
+                            Text("Dictate")
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = transcript,
+                onValueChange = { transcript = it },
+                label = { Text("Voice note transcript (appended to note)") },
+                minLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_transcript_input"),
+            )
+
+            Button(
+                onClick = {
+                    stopRecording()
+                    scope.launch {
+                        val current = viewModel.repository.getNoteOnce(noteId)
+                        if (current != null && transcript.isNotBlank()) {
+                            val combined = if (current.note.body.isBlank()) transcript else "${current.note.body}\n\n$transcript"
+                            viewModel.repository.saveNoteEdits(
+                                current.note.copy(body = combined),
+                                current.sortedChecklist,
+                                recordVersion = true,
+                                versionLabel = "Added voice transcript",
+                            )
+                        }
+                        val file = recordedFile
+                        if (file != null && file.exists()) {
+                            viewModel.repository.addAttachment(
+                                AttachmentEntity(
+                                    noteId = noteId,
+                                    type = AttachmentType.VOICE,
+                                    localPath = file.absolutePath,
+                                    caption = transcript.take(40).ifBlank { "Voice Recording" },
+                                    mimeType = "audio/mp4",
+                                    durationMs = elapsedMs,
+                                )
+                            )
+                        }
+                        viewModel.emitMessage("Voice note saved")
+                        onDone()
+                    }
+                },
+                enabled = transcript.isNotBlank() || (recordedFile?.exists() == true),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_save_button"),
+            ) {
+                Text("Attach Voice Note")
+            }
+        }
+    }
+}

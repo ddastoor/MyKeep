@@ -1,0 +1,218 @@
+package com.example.data.local
+
+import androidx.room.Embedded
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Junction
+import androidx.room.PrimaryKey
+import androidx.room.Relation
+import java.util.UUID
+
+object NoteType {
+    const val TEXT = "TEXT"
+    const val CHECKLIST = "CHECKLIST"
+}
+
+object AttachmentType {
+    const val IMAGE = "IMAGE"
+    const val DRAWING = "DRAWING"
+    const val VOICE = "VOICE"
+    const val LINK_PREVIEW = "LINK_PREVIEW"
+}
+
+@Entity(tableName = "notes")
+data class NoteEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val title: String = "",
+    val body: String = "",
+    val noteType: String = NoteType.TEXT,
+    val colorKey: String = "DEFAULT",
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isTrashed: Boolean = false,
+    val isLocked: Boolean = false,
+    val reminderTimeMillis: Long? = null,
+    val locationName: String? = null,
+    val locationAddress: String? = null,
+    val locationLat: Double? = null,
+    val locationLng: Double? = null,
+    val locationRadiusMeters: Float = 150f,
+    val isGeofenceActive: Boolean = false,
+    val calendarEventId: Long? = null,
+    val autoSyncCalendar: Boolean = false,
+    val sourceFingerprint: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDirty: Boolean = true,
+)
+
+@Entity(
+    tableName = "checklist_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("noteId")]
+)
+data class ChecklistItemEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val noteId: String,
+    val text: String,
+    val isChecked: Boolean = false,
+    val sortOrder: Int = 0,
+    val indentLevel: Int = 0,
+)
+
+@Entity(
+    tableName = "tags",
+    indices = [Index("parentId")]
+)
+data class TagEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val parentId: String? = null,
+    val colorHex: Long = 0xFF3E6B5C,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "note_tag_cross_ref",
+    primaryKeys = ["noteId", "tagId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = TagEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tagId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("tagId"), Index("noteId")]
+)
+data class NoteTagCrossRef(
+    val noteId: String,
+    val tagId: String,
+)
+
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("noteId")]
+)
+data class AttachmentEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val noteId: String,
+    val type: String,
+    val localPath: String,
+    val caption: String = "",
+    val mimeType: String = "",
+    val durationMs: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "note_versions",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("noteId")]
+)
+data class NoteVersionEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val noteId: String,
+    val titleSnapshot: String,
+    val bodySnapshot: String,
+    val checklistJsonSnapshot: String = "[]",
+    val changeLabel: String = "Saved edit",
+    val savedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "note_templates")
+data class NoteTemplateEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val description: String,
+    val category: String,
+    val defaultTitle: String,
+    val defaultBody: String,
+    val defaultNoteType: String = NoteType.TEXT,
+    val defaultChecklistJson: String = "[]",
+    val defaultColorKey: String = "DEFAULT",
+    val isBuiltIn: Boolean = false,
+)
+
+@Entity(tableName = "cross_app_sync_logs")
+data class CrossAppSyncLogEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val noteId: String,
+    val noteTitle: String,
+    val targetApp: String,
+    val status: String,
+    val details: String,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+data class NoteWithDetails(
+    @Embedded val note: NoteEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "noteId"
+    )
+    val checklistItems: List<ChecklistItemEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "id",
+        associateBy = Junction(
+            value = NoteTagCrossRef::class,
+            parentColumn = "noteId",
+            entityColumn = "tagId"
+        )
+    )
+    val tags: List<TagEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "noteId"
+    )
+    val attachments: List<AttachmentEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "noteId"
+    )
+    val versions: List<NoteVersionEntity> = emptyList(),
+) {
+    val sortedChecklist: List<ChecklistItemEntity>
+        get() = checklistItems.sortedBy { it.sortOrder }
+
+    val sortedVersions: List<NoteVersionEntity>
+        get() = versions.sortedByDescending { it.savedAt }
+
+    val hasLocation: Boolean
+        get() = !note.locationName.isNullOrBlank() ||
+            !note.locationAddress.isNullOrBlank() ||
+            (note.locationLat != null && note.locationLng != null)
+
+    val checklistProgress: Pair<Int, Int>
+        get() = checklistItems.count { it.isChecked } to checklistItems.size
+}

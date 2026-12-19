@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">MyKeep</string>
+    <string name="nav_notes">Notes</string>
+    <string name="nav_reminders">Reminders</string>
+    <string name="nav_archive">Archive</string>
+    <string name="nav_trash">Trash</string>
+    <string name="nav_tags">Hierarchical Tags</string>
+    <string name="nav_templates">Smart Templates</string>
+    <string name="nav_takeout">Takeout Import</string>
+    <string name="nav_sync">Drive &amp; App Sync</string>
+    <string name="nav_vault">Private Vault</string>
+    <string name="mode_read">READ</string>
+    <string name="mode_edit">EDIT</string>
+    <string name="search_notes_hint">Search notes, tags, locations…</string>
+    <string name="empty_notes_title">Your notebook is quiet</string>
+    <string name="empty_notes_subtitle">Capture a note, build a checklist, or import your Google Keep Takeout archive.</string>
+    <string name="locked_note_placeholder">Locked note — tap to unlock with PIN or biometrics</string>
+    <string name="takeout_title">Import from Google Keep</string>
+    <string name="drive_sync_title">Google Drive &amp; Cross-App Sync</string>
+    <string name="channel_reminders_name">MyKeep Reminders</string>
+    <string name="channel_reminders_desc">Time-based and GPS location arrival reminders for your notes</string>
+</resources>
