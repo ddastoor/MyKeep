@@ -147,6 +147,9 @@ fun voiceTranscriptText(details: NoteWithDetails): String =
 
 private const val SHARED_LIST_POLL_MS = 30_000L
 
+/** How long after the last edit new notes are backed up to Drive. */
+private const val AUTO_BACKUP_DELAY_MS = 5_000L
+
 class MyKeepViewModel(
     val repository: NotesRepository,
     val preferencesRepository: UserPreferencesRepository,
@@ -247,6 +250,7 @@ class MyKeepViewModel(
         viewModelScope.launch {
             repository.ensureBuiltInTemplatesSeeded()
         }
+        startAutoDriveBackup()
         viewModelScope.launch {
             runAutoArchiveIfDue()
         }
@@ -1185,9 +1189,38 @@ class MyKeepViewModel(
         viewModelScope.launch {
             if (driveSyncManager.hasActiveSession()) return@launch
             val email = preferencesRepository.preferencesFlow.first().signedInEmail ?: return@launch
-            val token = driveSyncManager.restoreSession(appContext, email) ?: return@launch
+            val token = driveSyncManager.restoreSession(appContext, email)
+            if (token == null) {
+                emitMessage("Sign in to Google again in Settings to keep your notes backed up.")
+                return@launch
+            }
             driveSyncManager.syncWithGoogleDrive(token)
         }
+    }
+
+    /**
+     * Backs up new and edited notes (including a Takeout import) to Drive a few seconds after
+     * they change, when the user is signed in. Without this, notes only reached Drive on a manual
+     * "Sync Now", and were lost if the app was reinstalled before that.
+     */
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun startAutoDriveBackup() {
+        viewModelScope.launch {
+            repository.allNotesFlow
+                .map { notes -> notes.count { it.note.isDirty } }
+                .distinctUntilChanged()
+                .debounce(AUTO_BACKUP_DELAY_MS)
+                .collect { dirty -> if (dirty > 0) backUpToDriveQuietly() }
+        }
+    }
+
+    private suspend fun backUpToDriveQuietly() {
+        if (driveSyncManager.syncStatus.value is DriveSyncStatus.Syncing) return
+        if (!driveSyncManager.hasActiveSession()) {
+            val email = preferencesRepository.preferencesFlow.first().signedInEmail ?: return
+            driveSyncManager.restoreSession(appContext, email) ?: return
+        }
+        driveSyncManager.syncWithGoogleDrive()
     }
 
     fun triggerDriveSyncNow() {

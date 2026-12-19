@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -379,6 +381,12 @@ class GoogleDriveSyncManager(
      * Google Drive appDataFolder (`mykeep_vault.json`).
      */
     suspend fun syncWithGoogleDrive(accessToken: String? = cachedAccessToken): DriveSyncStatus =
+        // One sync at a time: an automatic sync and a tap on Sync Now must not interleave.
+        syncMutex.withLock { syncOnce(accessToken) }
+
+    private val syncMutex = Mutex()
+
+    private suspend fun syncOnce(accessToken: String?): DriveSyncStatus =
         withContext(Dispatchers.IO) {
             val token = accessToken?.takeIf { it.isNotBlank() }
             if (token == null) {
@@ -409,16 +417,28 @@ class GoogleDriveSyncManager(
                 var downloadedCount = 0
 
                 if (existingFile != null) {
+                    // Never upload without reading Drive's copy first: on a fresh install this
+                    // phone is empty, and uploading would replace the notes saved in Drive.
                     val downloadResponse = driveApi.downloadFile(bearerToken = authHeader, fileId = existingFile.id)
-                    if (downloadResponse.isSuccessful) {
-                        val remoteJson = downloadResponse.body()?.string().orEmpty()
-                        if (remoteJson.isNotBlank()) {
-                            downloadedCount = mergeRemoteBundleJson(remoteJson)
+                    if (!downloadResponse.isSuccessful) {
+                        val err = DriveSyncStatus.Error(
+                            "Couldn't read your notes from Google Drive (HTTP ${downloadResponse.code()}). Nothing was changed; try again."
+                        )
+                        _syncStatus.value = err
+                        return@withContext err
+                    }
+                    val remoteJson = downloadResponse.body()?.string().orEmpty()
+                    if (remoteJson.isNotBlank()) {
+                        if (runCatching { bundleAdapter.fromJson(remoteJson) }.getOrNull() == null) {
+                            val err = DriveSyncStatus.Error(
+                                "Your notes in Google Drive couldn't be read, so they were left as they are."
+                            )
+                            _syncStatus.value = err
+                            return@withContext err
                         }
+                        downloadedCount = mergeRemoteBundleJson(remoteJson)
                     }
                 }
-
-                syncMediaFiles(authHeader)
 
                 val mergedBundleJson = exportLocalBundleJson()
                 val localNotes = repository.getAllNotesOnce()
@@ -452,6 +472,11 @@ class GoogleDriveSyncManager(
                 }
 
                 repository.markNotesClean(localNotes.map { it.note.id })
+
+                // Images and voice notes go after the notes themselves, so a large first upload
+                // (e.g. a Takeout import full of photos) can't hold back the notes.
+                syncMediaFiles(authHeader)
+
                 val now = System.currentTimeMillis()
                 preferencesRepository.updateDriveAccount(
                     email = signedInEmail ?: "Google Drive AppData Connected",
