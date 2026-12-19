@@ -215,6 +215,8 @@ class GeminiBridgeController(
                         checklistItems = c.items.map { ChecklistSnapshotItem(it.text, it.done) },
                         tagIds = tagIds(c.tags),
                     )
+                    // Same exact-duplicate guard as every other way a note is made.
+                    if (repository.rejectIfExactDuplicate(id) != null) return@forEach
                     repository.recordSnapshot(id, label)
                     created += id
                 }
