@@ -267,6 +267,31 @@ class MyKeepMigrationTest {
         }
     }
 
+    @Test
+    fun `a version 7 database gains tag pins, last-edited device and conflict fields, all empty`() {
+        createDatabaseAtVersion(7) {
+            execSQL(
+                """INSERT INTO notes (id, title, body, noteType, colorKey, isPinned, isArchived, isTrashed, isLocked,
+                   reminderTimeMillis, locationRadiusMeters, isGeofenceActive, autoSyncCalendar,
+                   createdAt, updatedAt, isDirty, lastOpenedAt, pinnedToLockScreen, whenDone)
+                   VALUES ('n7', 'Plan', 'Steps', 'TEXT', 'DEFAULT', 1, 0, 0, 0, 7000, 150.0, 0, 0, 100, 200, 0, 300, 0, 'ARCHIVE')"""
+            )
+        }
+
+        val db = openCurrent()
+        try {
+            val note = runBlocking { db.dao().getNoteByIdOnce("n7") }!!.note
+            assertEquals("Plan", note.title)
+            assertEquals("ARCHIVE", note.whenDone)
+            assertEquals(true, note.isPinned)
+            assertEquals("", note.pinnedInTags)
+            assertNull(note.lastEditedBy)
+            assertNull(note.conflictJson)
+        } finally {
+            db.close()
+        }
+    }
+
     /**
      * The broadest guard: fills *every column of every table* that existed in v1 (the schema of the
      * first public release, 1.0.0) with distinct values, upgrades through the production database

@@ -84,7 +84,19 @@ data class NoteEntity(
     val doneAt: Long? = null,
     /** When a self-destructing note moves to Trash, unless the user taps Keep before then. */
     val destructAt: Long? = null,
+    /** Tags this note is pinned in (comma-separated tag ids): it sits at the top of those tag views. Added in version 8. */
+    @ColumnInfo(defaultValue = "") val pinnedInTags: String = "",
+    /** Which device last changed the note, e.g. "Pixel 8" or "Web (Chrome on Windows)". Added in version 8. */
+    val lastEditedBy: String? = null,
+    /**
+     * The other side of a sync conflict, when this device and another both edited the note offline:
+     * a JSON snapshot (see [com.example.domain.SyncConflict]). Null when there is no conflict. Added in version 8.
+     */
+    val conflictJson: String? = null,
 ) {
+    /** Tag ids this note is pinned in. */
+    val pinnedTagIds: Set<String> get() = pinnedInTags.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
     /** True when the note has its own password. */
     val isSensitive: Boolean get() = sensitiveKey != null
 
