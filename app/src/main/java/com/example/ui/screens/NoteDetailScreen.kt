@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -128,6 +129,8 @@ import com.example.data.local.TagEntity
 import com.example.integrations.CrossAppSyncModule
 import com.example.ui.MyKeepViewModel
 import com.example.ui.components.MarkdownEntityReader
+import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.ViewerImage
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NoteColorTint
 import kotlinx.coroutines.launch
@@ -194,6 +197,8 @@ fun NoteDetailScreen(
     var showReminderDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    // Index into the note's image attachments shown full screen, or null when closed.
+    var fullScreenImageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
@@ -785,18 +790,24 @@ fun NoteDetailScreen(
                         scope.launch { viewModel.repository.removeAttachment(attId) }
                     },
                     onOpenLink = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                    onOpenImage = { att ->
+                        val idx = currentDetails.attachments.viewableImages().indexOfFirst { it.id == att.id }
+                        if (idx >= 0) fullScreenImageIndex = idx
+                    },
                 )
             }
 
             // Title (Strictly Text in READ mode, OutlinedTextField in EDIT mode)
             if (mode == NoteInteractionMode.READ) {
                 if (titleDraft.isNotBlank()) {
-                    Text(
-                        text = titleDraft,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("note_title_readonly"),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = titleDraft,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("note_title_readonly"),
+                        )
+                    }
                 }
             } else {
                 OutlinedTextField(
@@ -910,20 +921,23 @@ fun NoteDetailScreen(
                 )
             } else {
                 if (mode == NoteInteractionMode.READ) {
-                    MarkdownEntityReader(
-                        bodyText = bodyDraft,
-                        onCopySnippet = { snippet ->
-                            copyToClipboard(context, snippet)
-                            viewModel.emitMessage("Snippet copied to clipboard")
-                        },
-                        onDialPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildDialIntent(phone)) },
-                        onSmsPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildSmsIntent(phone)) },
-                        onSendEmail = { email -> onLaunchExternalIntent(CrossAppSyncModule.buildEmailToIntent(email)) },
-                        onOpenUrl = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
-                        onOpenCoordinates = { lat, lng ->
-                            onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
-                        },
-                    )
+                    // Long-press any part of the body to select and copy it.
+                    SelectionContainer {
+                        MarkdownEntityReader(
+                            bodyText = bodyDraft,
+                            onCopySnippet = { snippet ->
+                                copyToClipboard(context, snippet)
+                                viewModel.emitMessage("Snippet copied to clipboard")
+                            },
+                            onDialPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildDialIntent(phone)) },
+                            onSmsPhone = { phone -> onLaunchExternalIntent(CrossAppSyncModule.buildSmsIntent(phone)) },
+                            onSendEmail = { email -> onLaunchExternalIntent(CrossAppSyncModule.buildEmailToIntent(email)) },
+                            onOpenUrl = { url -> onLaunchExternalIntent(CrossAppSyncModule.buildOpenUrlIntent(url)) },
+                            onOpenCoordinates = { lat, lng ->
+                                onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
+                            },
+                        )
+                    }
                 } else {
                     OutlinedTextField(
                         value = bodyDraft,
@@ -1150,8 +1164,24 @@ fun NoteDetailScreen(
             onDismiss = { showLocationDialog = false },
         )
     }
+
+    // Full-screen image viewer (tap an image to open; long-press inside to save, copy or share)
+    fullScreenImageIndex?.let { startIndex ->
+        val images = currentDetails.attachments.viewableImages()
+        if (images.isNotEmpty()) {
+            FullScreenImageViewer(
+                images = images.map { ViewerImage(File(it.localPath), it.mimeType, it.caption) },
+                initialIndex = startIndex,
+                onDismiss = { fullScreenImageIndex = null },
+            )
+        }
+    }
     }
 }
+
+/** Image and drawing attachments whose files exist on disk, in display order. */
+private fun List<AttachmentEntity>.viewableImages(): List<AttachmentEntity> =
+    filter { (it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING) && File(it.localPath).exists() }
 
 @Composable
 private fun ChecklistSection(
@@ -1256,14 +1286,15 @@ private fun ChecklistSection(
                     modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
                 )
                 if (mode == NoteInteractionMode.READ) {
-                    Text(
-                        text = item.text,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
-                        ),
-                        color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
+                            ),
+                            color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 } else {
                     OutlinedTextField(
                         value = item.text,
@@ -1464,6 +1495,7 @@ private fun AttachmentsSection(
     canDelete: Boolean,
     onDeleteAttachment: (String) -> Unit,
     onOpenLink: (String) -> Unit,
+    onOpenImage: (AttachmentEntity) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
@@ -1482,7 +1514,9 @@ private fun AttachmentsSection(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp),
+                                    .height(190.dp)
+                                    .clickable(onClickLabel = "View full screen") { onOpenImage(att) }
+                                    .testTag("attachment_image_${att.id}"),
                             )
                         } else {
                             Box(
