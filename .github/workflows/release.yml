@@ -145,7 +145,21 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.VERSION_NAME }}
           VERSION_CODE: ${{ steps.version.outputs.VERSION_CODE }}
         run: |
-          notes="MyKeep $VERSION_NAME (versionCode $VERSION_CODE), signed with the MyKeep release key. $WEAR_APK_NAME is the Wear OS companion: install it on the watch."
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          sha1=$("$apksigner" verify --print-certs "dist/$APK_NAME" | awk '/SHA-1 digest/ {print toupper($NF); exit}' | sed 's/../&:/g; s/:$//')
+          notes=$(printf '%s\n' \
+            "## MyKeep $VERSION_NAME" \
+            "" \
+            "**Download:** [$APK_NAME]($base/$APK_NAME) (phone)  ·  [$WEAR_APK_NAME]($base/$WEAR_APK_NAME) (Wear OS watch)" \
+            "" \
+            "| | |" \
+            "|---|---|" \
+            "| Version name | $VERSION_NAME |" \
+            "| Version code | $VERSION_CODE |" \
+            "| Signing cert SHA-1 | \`$sha1\` |" \
+            "" \
+            "Open the APK on your Android device to install or update. It installs over earlier GitHub releases because they share the same signing key.")
           gh release create "$TAG" "dist/$APK_NAME" "dist/$WEAR_APK_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
