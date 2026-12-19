@@ -53,6 +53,31 @@ A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from
 - Needs a Web OAuth client in Cloud project mykeep-518207 with origin https://ddastoor.github.io.
 - Pages deploy via a GitHub Actions workflow on pushes to main; show the same version number as the APK.
 
+## Time-saving features (phone and web)
+
+Requested by DD on 2026-12-19 ("all" of the list below). Status: **in progress**. Every item is built on
+both Android and the web app, as close to 1:1 as each platform allows.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 1 | **Search filters and saved searches:** narrow by type, color, tag and date (today, 7 days, this month, 30 days, this year); save a search such as "Receipts this month" and reapply it with one tap | to do | to do |
+| 2 | **Quick switcher:** type a few letters to jump to any note | swipe down on the search bar, or Ctrl+K on a keyboard | Ctrl+K / Cmd+K |
+| 3 | **Keyboard shortcuts:** new note, new list, search, switcher, archive, pin, trash, toggle checkbox, help (?) | hardware keyboards (Ctrl+N, Ctrl+K, Ctrl+F, Meta+/ shortcut list) | full set, ? shows the list |
+| 4 | **Paste to checklist:** pasting several lines into a list item makes one item per line (bullets, numbers and [x] are understood) | to do | to do |
+| 5 | **Web clipper:** save the current page or selected text into MyKeep in one click | "Save to MyKeep" in the text-selection menu, plus the share sheet | bookmarklet in Settings |
+| 6 | **Install the web app:** works offline and opens like a desktop app | Settings link to the web app for computers | Install button, offline precache |
+| 7 | **Share as image or PDF:** a clean, styled picture or PDF of a note | share sheet | share sheet or download |
+| 8 | **Read aloud:** listen to a note | Android text-to-speech | browser speech synthesis |
+| 9 | **Daily note:** one tap opens today's checklist; yesterday's unticked items carry over | to do | to do (shortcut t) |
+| 10 | **Snooze reminders:** 1 hour, this evening, tomorrow morning | notification buttons | notification and in-app reminder buttons |
+| 11 | **Bulk edit:** tag, color, pin, archive, move to vault, set or clear reminders on many notes at once | to do | to do |
+
+Notes:
+- Saved searches are kept per device (they are view settings, not notes).
+- The daily note is a checklist titled with the date and marked with `sourceFingerprint = "daily:YYYY-MM-DD"`, so
+  both apps find the same note after sync. Carried-over items are copied; yesterday's note is left as it was.
+- Browsers can only snooze while the tab is open, the same limit as web reminders.
+
 ## Google app integrations
 
 Requested by DD on 2026-12-19. Status: **built in 1.5.0** (all six). How to use them: docs/connected-apps.md.
