@@ -65,3 +65,15 @@ Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (
   own PIN or password; each sensitive note can have a different one.
 - Unlocking one note does not unlock others, and the note re-locks when you leave it.
 - Removing the sensitive status asks for the note's password first.
+
+## Smart merge suggestions
+
+Requested by DD on 2026-12-19. Status: backlog. Builds on the Duplicate Finder.
+
+- Scan all notes and suggest groups that belong together, based on shared keywords and entities
+  (for example "Aadhaar", a PAN or account number, a person's name), tags and similar titles.
+- The user picks which notes in a suggested group to merge (or adds/removes notes).
+- Ask for the merged note's title, pre-filled with a sensible default (the shared keyword or the
+  oldest note's title).
+- Merged note combines bodies, checklist items, attachments and tags in date order.
+- The user chooses to keep or delete (move to Trash) the original notes; undo is available.
