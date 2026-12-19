@@ -2,6 +2,7 @@ import * as whenDone from '../domain/whenDone'
 import { memo } from 'react'
 import { hasLocation, isPrivate, noteColor, sortedChecklist, tagColorCss, type Note, type Tag } from '../model'
 import { parseRecurrence, recurrenceShortLabel } from '../domain/notes'
+import { parseCover } from '../domain/insights'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 import { formatDuration, formatWhen, useObjectUrl } from './common'
@@ -11,7 +12,14 @@ function Thumb({ id, alt }: { id: string; alt: string }) {
   return url ? <img src={url} alt={alt} loading="lazy" /> : <div style={{ aspectRatio: '4 / 3', background: 'var(--surface-variant)' }} />
 }
 
-export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect }: {
+function CoverImage({ id }: { id: string }) {
+  const url = useObjectUrl(id)
+  return <div className="cover" data-testid="card-cover" style={{ backgroundImage: url ? `url("${url}")` : undefined, background: url ? undefined : 'var(--surface-variant)' }} />
+}
+
+export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, drag }: {
+  /** Drag-to-reorder handlers, in Sort: Custom. */
+  drag?: React.HTMLAttributes<HTMLDivElement> & { draggable?: boolean }
   note: Note
   open: boolean
   tags: Tag[]
@@ -29,6 +37,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   const tagById = new Map(tags.map((t) => [t.id, t]))
   const rec = parseRecurrence(note.recurrenceRule)
   const masked = isPrivate(note) && !open
+  const cover = parseCover(note.coverKey, note)
   const label = note.title || (masked ? 'Locked note' : note.body.slice(0, 60) || 'Untitled note')
   return (
     <div
@@ -39,11 +48,14 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
       aria-label={label}
       data-testid="note-card"
       data-note-id={note.id}
+      {...drag}
       onClick={(e) => { if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) onToggleSelect(note); else onOpen(note) }}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selecting) onToggleSelect(note); else onOpen(note) } }}
       onContextMenu={(e) => { e.preventDefault(); onToggleSelect(note) }}
     >
-      {!masked && visuals.length > 0 && (
+      {!masked && cover?.kind === 'gradient' && <div className="cover" data-testid="card-cover" style={{ backgroundImage: `linear-gradient(135deg, ${cover.colors[0]}, ${cover.colors[1]})` }} />}
+      {!masked && cover?.kind === 'image' && <CoverImage id={cover.attachmentId} />}
+      {!masked && !cover && visuals.length > 0 && (
         <div className="card-media">{visuals.slice(0, 3).map((a) => <Thumb key={a.id} id={a.id} alt={a.caption || 'Image'} />)}</div>
       )}
       <button type="button" className="icon-btn sm select-box" aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected}
@@ -92,6 +104,7 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
           <span key={t!.id} className="badge" style={{ background: tagColorCss(t!.colorHex) + '26' }}><span>{t!.name}</span></span>
         ))}
         {!masked && note.attachments.some((a) => a.type === 'LINK_PREVIEW') && <span className="badge"><Icon name="link" /><span>Link</span></span>}
+        {!masked && note.attachments.some((a) => a.type === 'DOCUMENT') && <span className="badge"><Icon name="attach" /><span>{note.attachments.filter((a) => a.type === 'DOCUMENT').length} file{note.attachments.filter((a) => a.type === 'DOCUMENT').length === 1 ? '' : 's'}</span></span>}
       </div>
     </div>
   )

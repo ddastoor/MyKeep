@@ -3,7 +3,7 @@
 // can be read by the other.
 
 export type NoteType = 'TEXT' | 'CHECKLIST'
-export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW'
+export type AttachmentType = 'IMAGE' | 'DRAWING' | 'VOICE' | 'LINK_PREVIEW' | 'DOCUMENT'
 
 export interface ChecklistItem {
   id: string
@@ -66,6 +66,10 @@ export interface Note {
   checklist: ChecklistItem[]
   tagIds: string[]
   attachments: Attachment[]
+  /** Card cover: `img:<attachment id>` or `grad:<name>` (see domain/insights.ts). */
+  coverKey?: string | null
+  /** Position in the custom order (Sort: Custom); smaller comes first. */
+  manualOrder?: number
 }
 
 export interface Tag {

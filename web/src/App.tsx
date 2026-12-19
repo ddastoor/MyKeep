@@ -20,6 +20,7 @@ import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAp
 import { parseMapsShare } from './domain/capture'
 import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, SearchSuggestions, StatsScreen, openJournal, openRandom } from './ui/insights'
 import * as insightPrefs from './insightsStore'
+import { AppLockGate, ClipboardBanner, openFloatingNote } from './ui/privacy'
 
 const NAV = [
   { id: 'notes', label: 'Notes', icon: 'bulb' },
@@ -209,6 +210,7 @@ export function App() {
             <button type="button" className="drawer-item" data-testid="drawer-daily" onClick={() => { setDrawer(false); void openDaily() }}><Icon name="today" /><span>Today's note</span></button>
             <button type="button" className="drawer-item" data-testid="drawer-journal" onClick={() => { setDrawer(false); void openJournal() }}><Icon name="journal" /><span>Today's journal</span></button>
             <button type="button" className="drawer-item" data-testid="drawer-random" onClick={() => { setDrawer(false); openRandom(store.displayNotes()) }}><Icon name="shuffle" /><span>Random note</span></button>
+            <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void openFloatingNote() }}><Icon name="pip" /><span>Floating quick note</span></button>
             <button type="button" className="drawer-item" onClick={() => { setDrawer(false); setOverlay('switcher') }}><Icon name="jump" /><span>Jump to a note</span></button>
             {install.canPrompt && !install.installed && <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void install.install() }}><Icon name="install" /><span>Install app</span></button>}
             <hr />
@@ -233,6 +235,7 @@ export function App() {
             {!wide && <VersionChip />}
             {wide && <button type="button" className="icon-btn" aria-label="Jump to a note" title="Jump to a note (Ctrl+K)" data-testid="open-switcher" onClick={() => setOverlay('switcher')}><Icon name="jump" /></button>}
             {wide && <button type="button" className="icon-btn" aria-label="Today's note" title="Today's daily note (t)" data-testid="open-daily" onClick={() => void openDaily()}><Icon name="today" /></button>}
+            {wide && <button type="button" className="icon-btn" aria-label="Floating quick note" title="Floating quick note (stays on top)" data-testid="open-floating" onClick={() => void openFloatingNote()}><Icon name="pip" /></button>}
             {wide && <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" data-testid="open-shortcuts" onClick={() => setOverlay('shortcuts')}><Icon name="keyboard" /></button>}
             <button type="button" className="icon-btn" aria-label={layout === 'grid' ? 'Switch to list view' : 'Switch to grid view'} title={layout === 'grid' ? 'List view' : 'Grid view'}
               onClick={() => store.updateSettings({ layout: layout === 'grid' ? 'list' : 'grid' })}><Icon name={layout === 'grid' ? 'list' : 'grid'} /></button>
@@ -321,6 +324,8 @@ export function App() {
       {overlay === 'switcher' && <QuickSwitcher onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
       <ReminderAlerts />
+      <ClipboardBanner />
+      <AppLockGate />
       {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
         const atts: Attachment[] = []
         for (const [i, b] of pages.entries()) {

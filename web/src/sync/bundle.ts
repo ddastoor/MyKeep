@@ -56,6 +56,10 @@ export interface DriveNoteDto {
   expiresAt?: number | null
   doneAt?: number | null
   destructAt?: number | null
+  /** Card cover: `img:<attachment id>` or `grad:<name>` (Android database v9). Absent = unknown, keep local. */
+  coverKey?: string | null
+  /** Position in the custom order (Sort: Custom). Absent = unknown, keep local. */
+  manualOrder?: number | null
 }
 export interface DriveSyncBundle {
   schemaVersion?: number
@@ -72,7 +76,7 @@ export interface DriveSyncBundle {
 }
 export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
-const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW']
+const ATTACHMENT_TYPES: AttachmentType[] = ['IMAGE', 'DRAWING', 'VOICE', 'LINK_PREVIEW', 'DOCUMENT']
 
 export function attachmentFromDto(d: DriveAttachmentDto): Attachment {
   return {
@@ -108,6 +112,8 @@ export function noteToDto(n: Note): DriveNoteDto {
     recurrenceRule: n.recurrenceRule, nextResetAt: n.nextResetAt, lastResetAt: n.lastResetAt,
     sourceUrl: n.sourceUrl, sourceLabel: n.sourceLabel,
     whenDone: n.whenDone, expiresAt: n.expiresAt, doneAt: n.doneAt, destructAt: n.destructAt,
+    coverKey: n.coverKey ?? null,
+    manualOrder: n.manualOrder ?? 0,
   }
 }
 
@@ -154,6 +160,8 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
     expiresAt: pick(d.expiresAt, b.expiresAt),
     doneAt: pick(d.doneAt, b.doneAt),
     destructAt: pick(d.destructAt, b.destructAt),
+    coverKey: d.coverKey !== undefined ? d.coverKey ?? null : b.coverKey ?? null,
+    manualOrder: d.manualOrder != null ? d.manualOrder : b.manualOrder ?? 0,
   }
 }
 

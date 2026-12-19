@@ -11,14 +11,15 @@ import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
 import { MergeNotesDialog } from './screens'
 import { OnThisDayCard } from './capture'
 import { matchesSearch, parseSearch } from '../domain/insights'
+import * as prefsStore from '../insightsStore'
 
 export type ViewMode = 'notes' | 'reminders' | 'archive' | 'trash' | 'tag' | 'vault'
 
-type Filter = 'all' | 'checklists' | 'reminders' | 'locations' | 'images' | 'drawings' | 'voice' | 'locked' | 'links'
+type Filter = 'all' | 'checklists' | 'reminders' | 'locations' | 'images' | 'drawings' | 'voice' | 'locked' | 'links' | 'files'
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' }, { id: 'checklists', label: 'Checklists' }, { id: 'reminders', label: 'Reminders' },
   { id: 'locations', label: 'Locations' }, { id: 'images', label: 'Images' }, { id: 'drawings', label: 'Drawings' },
-  { id: 'voice', label: 'Voice' }, { id: 'links', label: 'Links' }, { id: 'locked', label: 'Locked' },
+  { id: 'voice', label: 'Voice' }, { id: 'links', label: 'Links' }, { id: 'files', label: 'Files' }, { id: 'locked', label: 'Locked' },
 ]
 
 function matches(n: Note, f: Filter): boolean {
@@ -31,6 +32,7 @@ function matches(n: Note, f: Filter): boolean {
     case 'drawings': return n.attachments.some((a) => a.type === 'DRAWING')
     case 'voice': return n.attachments.some((a) => a.type === 'VOICE')
     case 'links': return n.attachments.some((a) => a.type === 'LINK_PREVIEW')
+    case 'files': return n.attachments.some((a) => a.type === 'DOCUMENT')
     case 'locked': return isPrivate(n)
   }
 }
@@ -60,6 +62,10 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
   }
   const clearFilters = () => { setFilter('all'); setColor(null); setDate('any'); setTagFilter(null); onQuery?.('') }
 
+  const prefs = prefsStore.usePrefs()
+  const custom = prefs.sortMode === 'custom' && mode !== 'reminders' && mode !== 'trash'
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dropId, setDropId] = useState<string | null>(null)
   const visible = useMemo(() => {
     const parsed = parseSearch(query)
     // in:all searches Archive and Trash as well (from the Notes view).
@@ -78,8 +84,9 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
       if (color && noteColor(n.colorKey).key !== color) return false
       if (!matchesSearch(n, parsed, noteSearchText(n))) return false
       return true
-    }).sort((a, b) => (mode === 'reminders' ? (a.reminderTimeMillis ?? Infinity) - (b.reminderTimeMillis ?? Infinity) : b.updatedAt - a.updatedAt))
-  }, [notes, mode, filter, color, query, tagScope, date])
+    }).sort((a, b) => (mode === 'reminders' ? (a.reminderTimeMillis ?? Infinity) - (b.reminderTimeMillis ?? Infinity)
+      : custom ? (a.manualOrder ?? 0) - (b.manualOrder ?? 0) || b.updatedAt - a.updatedAt : b.updatedAt - a.updatedAt))
+  }, [notes, mode, filter, color, query, tagScope, date, custom])
 
   const pinned = mode === 'notes' || mode === 'tag' ? visible.filter((n) => n.isPinned) : []
   const others = visible.filter((n) => !pinned.includes(n))
@@ -89,10 +96,27 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
   const clear = () => setSelected(new Set())
   const openFor = (n: Note) => openNote(n.id)
   const storedById = new Map(s.stored.map((n) => [n.id, n]))
+  const group = (n: Note) => (pinned.includes(n) ? pinned : others)
+  const dragFor = (n: Note) => (custom && !selecting && !isPrivate(n) ? {
+    draggable: true,
+    ...(dropId === n.id && dragId !== n.id ? { className: 'card drop-before' } : {}),
+    onDragStart: (e: React.DragEvent) => { setDragId(n.id); e.dataTransfer.effectAllowed = 'move' },
+    onDragOver: (e: React.DragEvent) => { if (dragId && group(n).some((x) => x.id === dragId)) { e.preventDefault(); setDropId(n.id) } },
+    onDragEnd: () => { setDragId(null); setDropId(null) },
+    onDrop: (e: React.DragEvent) => { e.preventDefault(); if (dragId && dragId !== n.id) void prefsStore.moveInCustomOrder(group(n), dragId, n.id); setDragId(null); setDropId(null) },
+  } : undefined)
   const card = (n: Note) => (
     <NoteCard key={n.id} note={n} open={store.isOpen(storedById.get(n.id)!, s)} tags={s.tags} dark={dark}
-      selected={selected.has(n.id)} selecting={selecting} onOpen={openFor} onToggleSelect={toggleSelect} />
+      selected={selected.has(n.id)} selecting={selecting} onOpen={openFor} onToggleSelect={toggleSelect} drag={dragFor(n)} />
   )
+  const moveSelected = async (delta: number) => {
+    const id = ids[0]
+    const list = group(visible.find((n) => n.id === id)!)
+    const i = list.findIndex((n) => n.id === id)
+    const j = i + delta
+    if (j < 0 || j >= list.length) return
+    await prefsStore.moveInCustomOrder(list, id, delta < 0 ? list[j].id : list[j + 1]?.id ?? null)
+  }
   const allPinned = ids.length > 0 && ids.every((id) => storedById.get(id)?.isPinned)
 
   // List shortcuts (Google Keep's): j/k move between notes, x selects, e archives, f pins,
@@ -153,6 +177,10 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
               <button type="button" className="icon-btn" aria-label={mode === 'archive' ? 'Unarchive selected' : 'Archive selected'} title="Archive"
                 onClick={() => { store.archiveNotes(ids, mode !== 'archive'); clear() }}><Icon name={mode === 'archive' ? 'unarchive' : 'archive'} /></button>
               <button type="button" className="icon-btn" aria-label="Move selected to Trash" title="Trash" onClick={() => { store.trashNotes(ids); clear() }}><Icon name="delete" /></button>
+              {custom && ids.length === 1 && <>
+                <button type="button" className="icon-btn" aria-label="Move earlier" title="Move earlier" data-testid="move-earlier" onClick={() => void moveSelected(-1)}>↑</button>
+                <button type="button" className="icon-btn" aria-label="Move later" title="Move later" data-testid="move-later" onClick={() => void moveSelected(1)}>↓</button>
+              </>}
               <button type="button" className="icon-btn" aria-label="More bulk actions" onClick={(e) => menu.open(e.currentTarget, [
                 { label: 'Select all', icon: 'checkbox', onClick: () => setSelected(new Set(visible.map((n) => n.id))) },
                 { label: 'Set reminder…', icon: 'alarm', testId: 'bulk-reminder', onClick: () => setDialog('reminder') },
@@ -188,6 +216,14 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
             {filter === f.id && f.id !== 'all' && <Icon name="check" size={16} />}{f.label}
           </button>
         ))}
+        {mode !== 'reminders' && mode !== 'trash' && (
+          <button type="button" className={`chip${custom ? ' selected' : ''}`} data-testid="sort-chip" onClick={(e) => menu.open(e.currentTarget, [
+            { label: 'Sort by last edited', onClick: () => void prefsStore.updatePrefs({ sortMode: 'edited' }) },
+            { label: 'Custom order (drag notes, or select one and use the arrows)', testId: 'sort-custom', onClick: () => void prefsStore.updatePrefs({ sortMode: 'custom' }) },
+          ])}>
+            <Icon name="sort" size={16} />{custom ? 'Custom order' : 'Last edited'}
+          </button>
+        )}
         <button type="button" className={`chip${color ? ' selected' : ''}`} onClick={(e) => menu.open(e.currentTarget, [
           { label: 'Any color', onClick: () => setColor(null) },
           ...NOTE_COLORS.map((c) => ({ label: c.name, onClick: () => setColor(c.key) })),

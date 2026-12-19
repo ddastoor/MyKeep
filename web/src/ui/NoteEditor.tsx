@@ -22,9 +22,11 @@ import { HistoryDialog } from './HistoryDialog'
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 import { NoteInsights } from './insights'
+import { DOCUMENT_ACCEPT, extractText } from '../docText'
+import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete'
+type Panel = null | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -254,7 +256,16 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     for (const f of list) {
       const isImg = f.type.startsWith('image/')
       const isAudio = f.type.startsWith('audio/')
-      if (!isImg && !isAudio) continue
+      if (!isImg && !isAudio) {
+        // PDFs and documents: keep the file and its text, so search and Ask MyKeep can read it.
+        let text = ''
+        try { text = await extractText(f, f.name) } catch { /* keep the file without text */ }
+        const doc: Attachment = { id: uuid(), type: 'DOCUMENT', caption: f.name || 'Document', mimeType: f.type || 'application/octet-stream', durationMs: f.size, createdAt: Date.now(), transcript: text }
+        await db.putBlob(doc.id, f)
+        atts.push(doc)
+        added++
+        continue
+      }
       const blob = isImg ? await prepareImage(f) : f
       const att: Attachment = {
         id: uuid(), type: isImg ? 'IMAGE' : 'VOICE', caption: f.name || (isImg ? 'Image' : 'Audio'), mimeType: blob.type || f.type,
@@ -267,7 +278,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     if (added) {
       await commit({ attachments: [...draftRef.current.attachments, ...atts] })
       store.toast(added === 1 ? 'Attachment added' : `${added} attachments added`)
-    } else if (list.length) store.toast('Only images and audio files can be attached')
+    }
   }
   const removeAtt = async (a: Attachment) => {
     const blob = await db.getBlob(a.id)
@@ -383,6 +394,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     { label: 'Print or save as PDF', icon: 'download', onClick: () => window.print() },
     ...(readAloudSupported() ? [{ label: speech.state === 'idle' ? 'Read aloud' : 'Stop reading aloud', icon: 'volume', testId: 'menu-read-aloud', onClick: () => (speech.state === 'idle' ? speech.start(draftRef.current) : speech.stop()) }] : []),
     ...(typeof navigator.share === 'function' ? [{ label: 'Share…', icon: 'share', onClick: () => navigator.share({ title: draft.title || 'Note', text: noteAsPlainText(draft) }).catch(() => undefined) }] : []),
+    ...(!draft.isTrashed ? [{ label: 'Cover…', icon: 'cover', testId: 'menu-cover', onClick: () => setPanel('cover') }] : []),
     { label: 'Version history', icon: 'history', divider: true, onClick: () => setPanel('history') },
     { label: rec ? `Repeat: ${recurrenceShortLabel(rec)}` : 'Repeat (reset ticks)', icon: 'refresh', onClick: () => setPanel('recurrence') },
     ...(draft.isTrashed ? [] : [{
@@ -557,6 +569,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           )}
 
           {mode === 'read' && !draft.isTrashed && <TapToActRow note={draft} />}
+          <RecognizeTextRow note={draft} editable={editable} onUpdate={(attachments, patch) => commit({ attachments, ...patch }, { recordVersion: true, label: patch?.title ? 'Receipt recognised' : 'Recognised text' })} />
+          {draft.attachments.filter((a) => a.type === 'DOCUMENT').map((a) => <DocumentRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {links.map((a) => (
             <div key={a.id} className="att-row">
@@ -610,6 +624,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="icon-btn" aria-label="Note color" title="Color" data-testid="tool-color" onClick={() => setPanel('color')}><Icon name="palette" /></button>
             <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
+            <button type="button" className="icon-btn" aria-label="Attach a PDF or document" title="Attach a PDF or document" data-testid="tool-attach" onClick={() => fileInput.current?.click()}><Icon name="attach" /></button>
             <button type="button" className="icon-btn" aria-label="Add from Google Photos" title="Google Photos" data-testid="tool-google-photos" onClick={() => setGooglePhotos(true)}><Icon name="picture" /></button>
             <button type="button" className="icon-btn" aria-label="Take a photo" title="Camera" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
             <button type="button" className="icon-btn" aria-label="Scan a document" title="Scan" data-testid="tool-scan" onClick={() => setPanel('scan')}><Icon name="scan" /></button>
@@ -620,7 +635,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <span className="meta">Edited {formatWhen(draft.updatedAt)}</span>
           </div>
         )}
-        <input ref={fileInput} type="file" accept="image/*,audio/*" multiple hidden data-testid="file-input" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
+        <input ref={fileInput} type="file" accept={`image/*,audio/*,${DOCUMENT_ACCEPT}`} multiple hidden data-testid="file-input" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
         <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
         {dragOver && <div className="drop-overlay">Drop images or audio to attach</div>}
       </div>
@@ -629,6 +644,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {panel === 'tags' && <Dialog title="Hierarchical tags" onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) setDraft((d) => ({ ...d, tagIds: n.tagIds, updatedAt: n.updatedAt })) }}>
         <TagPickerForDraft id={id} save={save} />
       </Dialog>}
+      {panel === 'cover' && <CoverDialog note={draft} onClose={() => setPanel(null)} onPick={(k) => { void commit({ coverKey: k }); setPanel(null) }} />}
       {panel === 'reminder' && <ReminderDialog note={draft} onClose={() => setPanel(null)} onSave={(ms) => { void commit({ reminderTimeMillis: ms }); if (ms != null) askForNotifications(); setPanel(null) }} />}
       {panel === 'location' && <LocationDialog note={draft} onClose={() => setPanel(null)} onSave={(p) => {
         void commit(p ?? { locationName: null, locationAddress: null, locationLat: null, locationLng: null, isGeofenceActive: false })

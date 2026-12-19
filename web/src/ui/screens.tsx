@@ -12,6 +12,7 @@ import { ConfirmDialog, Dialog, VersionChip, formatWhen, go, openNote, useMenu }
 import { NoteCard } from './NoteCard'
 import { TagColorPicker, flattenTags } from './pickers'
 import { freshNotes } from './NoteEditor'
+import { AppLockSettings, ClipboardPanel, SecureExportPanel } from './privacy'
 
 // ---------------- Tags ----------------
 
@@ -366,6 +367,7 @@ export function ImportScreen() {
             <Icon name="download" size={18} /><span>Download Markdown .zip</span>
           </button>
         </div>
+        <SecureExportPanel />
       </div>
     </div>
   )
@@ -471,6 +473,8 @@ export function SettingsScreen() {
     <div>
       <h1 className="page-title">Settings</h1>
       <div className="panels">
+        <AppLockSettings />
+        <ClipboardPanel />
         <div className="panel">
           <h3>Appearance</h3>
           <label className="field"><span>Theme</span>

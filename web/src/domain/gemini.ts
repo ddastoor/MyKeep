@@ -117,7 +117,7 @@ export function formatNote(n: Note, shortId: string, tags: Tag[]): string {
   lines.push(`updated: ${ymd(n.updatedAt)}`)
   for (const a of n.attachments) {
     // Images are never sent; only their captions, and voice notes' transcripts.
-    const kind = a.type === 'IMAGE' ? 'image' : a.type === 'DRAWING' ? 'drawing' : a.type === 'VOICE' ? 'voice note' : a.type === 'LINK_PREVIEW' ? 'link' : 'attachment'
+    const kind = a.type === 'IMAGE' ? 'image' : a.type === 'DRAWING' ? 'drawing' : a.type === 'VOICE' ? 'voice note' : a.type === 'LINK_PREVIEW' ? 'link' : a.type === 'DOCUMENT' ? 'document' : 'attachment'
     const parts = [oneLine(a.caption) && `caption "${oneLine(a.caption)}"`, oneLine(a.transcript) && `transcript "${oneLine(a.transcript)}"`].filter(Boolean)
     if (parts.length) lines.push(`${kind}: ${parts.join(', ')}`)
   }

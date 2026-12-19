@@ -97,6 +97,8 @@ test('dashboard, habits, journal, stats, graph and map', async ({ page }, info) 
   await expect(page.getByTestId('note-editor')).toBeVisible()
   await expect(page.getByTestId('editor-title')).toHaveValue(/^Journal · /)
   await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('note-editor')).toHaveCount(0)
+  await page.waitForTimeout(300)
 
   await page.goto('./#/stats')
   await expect(page.getByTestId('stats-screen')).toContainText('notes')
@@ -123,4 +125,109 @@ test('reminder dialog offers follow-ups', async ({ page }) => {
   await page.getByRole('button', { name: 'Time reminder' }).click()
   await page.getByTestId('follow-up-chips').getByRole('button', { name: 'In 1 week' }).click()
   await expect(page.getByTestId('reminder-dialog')).toHaveCount(0)
+})
+
+function tinyPdf(text: string): Buffer {
+  const stream = `BT /F1 18 Tf 20 100 Td (${text}) Tj ET`
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let out = '%PDF-1.4\n'
+  const offsets: number[] = []
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n` })
+  const xref = out.length
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+
+test('PDF and document attachments are searchable', async ({ page }, info) => {
+  await fresh(page)
+  await seed(page)
+  await page.getByRole('button', { name: 'Home wifi', exact: true }).click()
+  await page.getByTestId('mode-edit').click()
+  await page.getByTestId('file-input').setInputFiles([
+    { name: 'manual.pdf', mimeType: 'application/pdf', buffer: tinyPdf('Zebra router manual') },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Quokka serial number 12345') },
+  ])
+  await expect(page.getByTestId('document-attachment')).toHaveCount(2)
+  await shot(page, info, 'insights_documents')
+  await page.getByTestId('editor-back').click()
+  await page.locator('#search').fill('quokka')
+  await expect(page.getByTestId('note-card')).toHaveCount(1)
+  await page.locator('#search').fill('zebra router')
+  await expect(page.getByTestId('note-card')).toHaveCount(1)
+  await page.locator('#search').fill('')
+  await page.getByTestId('note-grid').getByText('Files').first().isVisible().catch(() => undefined)
+})
+
+test('encrypted backup round trip', async ({ page }) => {
+  await fresh(page)
+  await seed(page)
+  await page.goto('./#/import')
+  await page.getByTestId('secure-export-open').click()
+  await page.getByTestId('secure-export-pw').fill('hunter22')
+  await page.getByTestId('secure-export-pw2').fill('hunter22')
+  const dl = page.waitForEvent('download')
+  await page.getByTestId('secure-export-go').click()
+  const file = await (await dl).path()
+  const text = (await import('node:fs')).readFileSync(file, 'utf8')
+  expect(text).toContain('mykeepEncrypted')
+  expect(text).not.toContain('blue-falcon')
+  await page.getByTestId('secure-import-file').setInputFiles(file)
+  await page.getByTestId('secure-import-pw').fill('wrong-one')
+  await page.getByTestId('secure-import-go').click()
+  await expect(page.getByTestId('secure-import-dialog')).toContainText('Wrong password')
+  await page.getByTestId('secure-import-pw').fill('hunter22')
+  await page.getByTestId('secure-import-go').click()
+  await expect(page.getByTestId('secure-import-dialog')).toHaveCount(0)
+})
+
+test('covers and custom order', async ({ page }, info) => {
+  await fresh(page)
+  await seed(page)
+  await page.getByRole('button', { name: 'Goa trip', exact: true }).click()
+  await page.getByTestId('editor-more').click()
+  await page.getByTestId('menu-cover').click()
+  await page.getByTestId('cover-ocean').click()
+  await page.getByTestId('editor-back').click()
+  await expect(page.getByRole('button', { name: 'Goa trip', exact: true }).getByTestId('card-cover')).toBeVisible()
+  await page.getByTestId('sort-chip').click()
+  await page.getByTestId('sort-custom').click()
+  const titles = () => page.getByTestId('note-grid').getByTestId('note-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+  const before = await titles()
+  const last = before[before.length - 1]!
+  await page.getByRole('button', { name: last, exact: true }).getByRole('button', { name: 'Select note' }).click()
+  await page.getByTestId('move-earlier').click()
+  await expect.poll(async () => (await titles()).indexOf(last)).toBe(before.length - 2)
+  await page.getByRole('button', { name: 'Cancel selection' }).click()
+  await shot(page, info, 'insights_cover_custom_order')
+})
+
+test('clipboard goes to a synced note', async ({ page }) => {
+  await fresh(page)
+  await page.goto('./#/settings')
+  await page.getByTestId('clip-text').fill('OTP 4421')
+  await page.getByTestId('clip-send').click()
+  await expect(page.getByTestId('clipboard-panel')).toContainText('Latest: From Web')
+})
+
+test('app lock with a passkey', async ({ page, browserName }, info) => {
+  test.skip(browserName !== 'chromium' || info.project.name !== 'desktop')
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+  await fresh(page)
+  await page.goto('./#/settings')
+  await page.getByTestId('app-lock-on').click()
+  await expect(page.getByTestId('app-lock-settings')).toContainText('Turn off app lock')
+  await page.reload()
+  await expect(page.getByTestId('app-lock')).toBeVisible()
+  await shot(page, info, 'insights_app_lock')
+  await page.getByTestId('app-lock').getByRole('button', { name: 'Unlock' }).click()
+  await expect(page.getByTestId('app-lock')).toHaveCount(0)
 })
