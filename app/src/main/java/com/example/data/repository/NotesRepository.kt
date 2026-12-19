@@ -25,6 +25,7 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.example.data.vault.VaultCrypto
 import com.example.data.vault.VaultSealingDao
 import com.example.data.vault.VaultSession
+import com.example.data.vault.SensitiveNotes
 import com.example.data.vault.canOpenAll
 import com.example.data.vault.hasPlainLockedText
 import com.example.data.vault.hasSealedText
@@ -94,7 +95,7 @@ class NotesRepository(
     suspend fun sealLockedNotes(): Int {
         val key = vaultSession.value.key ?: return 0
         var changed = 0
-        rawDao.getAllNotesWithDetailsOnce().forEach { stored ->
+        rawDao.getAllNotesWithDetailsOnce().filterNot { it.note.isSensitive }.forEach { stored ->
             val needsSealing = stored.hasPlainLockedText()
             val needsOpening = !stored.note.isLocked && stored.hasSealedText() && stored.canOpenAll(key)
             if (needsSealing || needsOpening) {
@@ -108,7 +109,7 @@ class NotesRepository(
     /** True when some note is encrypted with a key this device doesn't have open right now. */
     suspend fun hasUnreadableNotes(): Boolean {
         val key = vaultSession.value.key
-        return rawDao.getAllNotesWithDetailsOnce().any { it.hasSealedText() && !it.canOpenAll(key) }
+        return rawDao.getAllNotesWithDetailsOnce().any { !it.note.isSensitive && it.hasSealedText() && !it.canOpenAll(key) }
     }
 
     /**
@@ -117,7 +118,7 @@ class NotesRepository(
      */
     suspend fun unsealAllNotes(): Boolean {
         val key = vaultSession.value.key
-        val sealed = rawDao.getAllNotesWithDetailsOnce().filter { it.hasSealedText() }
+        val sealed = rawDao.getAllNotesWithDetailsOnce().filter { !it.note.isSensitive && it.hasSealedText() }
         if (sealed.isEmpty()) return true
         if (key == null || sealed.any { !it.canOpenAll(key) }) return false
         sealed.forEach { stored ->
@@ -128,6 +129,70 @@ class NotesRepository(
             open.attachments.forEach { rawDao.upsertAttachment(it) }
         }
         return true
+    }
+
+    // Sensitive notes (own password)
+    /**
+     * Gives a note its own password (see [SensitiveNotes.protect]): its text is encrypted with a new
+     * key that only that password opens. False when the note can't be read right now (vault locked)
+     * or already has a password.
+     */
+    suspend fun setSensitivePassword(noteId: String, protection: SensitiveNotes.Protection): Boolean {
+        val stored = rawDao.getNoteByIdOnce(noteId) ?: return false
+        val current = vaultSession.value.keyFor(stored.note)
+        if (stored.note.isSensitive || !stored.canOpenAll(current)) return false
+        writeTextUnderneath(VaultSealingDao.openDetails(stored, current), protection.stored) {
+            VaultCrypto.seal(it, protection.key)
+        }
+        return true
+    }
+
+    /** The key of a sensitive note if [password] is its password, otherwise null. */
+    suspend fun openSensitiveNote(noteId: String, password: String): javax.crypto.SecretKey? {
+        val protection = rawDao.getNoteByIdOnce(noteId)?.note?.sensitiveKey ?: return null
+        return SensitiveNotes.open(protection, password)
+    }
+
+    /**
+     * Turns a sensitive note back into an ordinary one (still in the vault if it was locked there).
+     * The note must be open, i.e. its password entered. Returns false otherwise.
+     */
+    suspend fun removeSensitivePassword(noteId: String): Boolean {
+        val stored = rawDao.getNoteByIdOnce(noteId) ?: return false
+        if (!stored.note.isSensitive) return true
+        val key = vaultSession.value.keyFor(stored.note) ?: return false
+        if (!stored.canOpenAll(key)) return false
+        writeTextUnderneath(VaultSealingDao.openDetails(stored, key), sensitiveKey = null) { it }
+        // Re-encrypt with the vault key if the note is locked in the vault (and the vault is open).
+        rewriteNoteContent(noteId, rewriteNote = true)
+        return true
+    }
+
+    /** Stores [open]'s text transformed by [text], bypassing the vault layer. */
+    private suspend fun writeTextUnderneath(open: NoteWithDetails, sensitiveKey: String?, text: (String) -> String) {
+        val id = open.note.id
+        rawDao.upsertNote(
+            open.note.copy(
+                title = text(open.note.title),
+                body = text(open.note.body),
+                sensitiveKey = sensitiveKey,
+                updatedAt = System.currentTimeMillis(),
+                isDirty = true,
+            )
+        )
+        rawDao.replaceChecklistItems(id, open.sortedChecklist.map { it.copy(text = text(it.text)) })
+        open.versions.forEach {
+            rawDao.insertVersion(
+                it.copy(
+                    titleSnapshot = text(it.titleSnapshot),
+                    bodySnapshot = text(it.bodySnapshot),
+                    checklistJsonSnapshot = text(it.checklistJsonSnapshot),
+                )
+            )
+        }
+        open.attachments.forEach {
+            rawDao.upsertAttachment(it.copy(caption = text(it.caption), transcript = text(it.transcript)))
+        }
     }
 
     /** Writes a note's text back through the vault layer, so it is sealed or opened to match its lock. */
@@ -654,8 +719,8 @@ class NotesRepository(
 
     suspend fun duplicateNote(noteId: String): String? {
         val stored = rawDao.getNoteByIdOnce(noteId) ?: return null
-        // Without the key a copy would come out blank.
-        if (!stored.canOpenAll(vaultSession.value.key)) return null
+        // A copy would not have the original's password; without the key it would come out blank.
+        if (stored.note.isSensitive || !stored.canOpenAll(vaultSession.value.key)) return null
         val original = dao.getNoteByIdOnce(noteId) ?: return null
         val newId = createNote(
             title = if (original.note.title.isBlank()) "Copy" else "${original.note.title} (Copy)",

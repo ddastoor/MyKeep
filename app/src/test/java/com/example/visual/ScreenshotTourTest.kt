@@ -25,6 +25,7 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
+import com.example.data.vault.SensitiveNotes
 import com.example.domain.TakeoutImportEngine
 import com.example.integrations.LocationReminderManager
 import com.example.ui.MyKeepApp
@@ -92,6 +93,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
     private lateinit var dataStoreScope: CoroutineScope
     private lateinit var longNoteId: String
     private lateinit var checklistNoteId: String
+    private lateinit var sensitiveNoteId: String
 
     @Before
     fun setup() {
@@ -174,6 +176,8 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         repository.createNote(title = "Gift ideas", body = "Ceramic mug\nFilm camera\nBook: The Overstory", colorKey = "PINK", tagIds = listOf(ideas.id))
         repository.createNote(title = "", body = "Untitled quick thought with no title at all.")
         repository.createNote(title = "Wi-Fi password", body = "hunter2", isLocked = true)
+        sensitiveNoteId = repository.createNote(title = "Medical record", body = "Blood type and allergies", colorKey = "PURPLE")
+        repository.setSensitivePassword(sensitiveNoteId, SensitiveNotes.protect("tour-pass"))
         repository.createNote(title = "Supercalifragilisticexpialidocious_unbroken_identifier_without_spaces", body = "Unbreakable_word_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", colorKey = "BLUE")
         repeat(14) { i ->
             repository.createNote(
@@ -285,6 +289,15 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
         if (openDrawerItem("drawer_archive")) shot("09_archive")
         if (openDrawerItem("drawer_trash")) shot("10_trash")
         if (openDrawerItem("drawer_reminders")) shot("11_reminders")
+    }
+
+    @Test
+    fun sensitiveNoteGate() {
+        composeRule.setContent { MyKeepApp(viewModel = viewModel, initialOpenNoteId = sensitiveNoteId) }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("sensitive_note_gate").fetchSemanticsNodes().isNotEmpty()
+        }
+        shot("60_sensitive_gate")
     }
 
     @Test

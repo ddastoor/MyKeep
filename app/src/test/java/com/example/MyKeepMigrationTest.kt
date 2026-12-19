@@ -158,7 +158,8 @@ class MyKeepMigrationTest {
 
         val db = openCurrent()
         try {
-            assertEquals(4, db.openHelper.readableDatabase.version)
+            assertEquals(ALL_MIGRATIONS.size + 1, db.openHelper.readableDatabase.version)
+            assertEquals(null, runBlocking { db.dao().getNoteByIdOnce("n1") }!!.note.sensitiveKey)
             val details = runBlocking { db.dao().getNoteByIdOnce("n1") }!!
             assertEquals("Car memo", details.note.title)
             assertEquals("Errands", details.note.body)

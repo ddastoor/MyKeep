@@ -109,7 +109,7 @@ object PlaceGeofences {
             .setContentIntent(open)
             .addAction(0, "Open note", open)
 
-        if (note.isLocked) {
+        if (note.isPrivate) {
             builder.setContentText("A note in your vault is linked here. Tap to unlock it.")
         } else {
             val items = arrival.openItems

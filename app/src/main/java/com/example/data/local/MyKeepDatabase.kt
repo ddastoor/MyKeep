@@ -197,7 +197,7 @@ interface MyKeepDao {
         CrossAppSyncLogEntity::class,
         SharedChecklistEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MyKeepDatabase : RoomDatabase() {
@@ -266,4 +266,11 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
  * step has a migration here: bump the @Database version, add a Migration and list it, and add a
  * test in MyKeepMigrationTest against the exported schema in app/schemas.
  */
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+/** v4 → v5: sensitive notes, each with its own password (notes.sensitiveKey). */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN sensitiveKey TEXT")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)

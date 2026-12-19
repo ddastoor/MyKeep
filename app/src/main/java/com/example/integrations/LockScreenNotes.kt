@@ -76,7 +76,7 @@ object LockScreenNotes {
     @SuppressLint("MissingPermission")
     fun show(context: Context, details: NoteWithDetails) {
         // A vault-locked note must never be readable without unlocking.
-        if (details.note.isLocked || details.note.isTrashed) {
+        if (details.note.isPrivate || details.note.isTrashed) {
             cancel(context, details.note.id)
             return
         }

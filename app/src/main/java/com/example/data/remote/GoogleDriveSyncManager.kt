@@ -92,6 +92,8 @@ data class DriveNoteDto(
     val updatedAt: Long,
     val tagIds: List<String> = emptyList(),
     val checklist: List<DriveChecklistDto> = emptyList(),
+    /** A sensitive note's password-wrapped key; its text is encrypted with that key. */
+    val sensitiveKey: String? = null,
 )
 
 sealed class DriveSyncStatus {
@@ -500,6 +502,7 @@ class GoogleDriveSyncManager(
                     isArchived = remote.isArchived,
                     isTrashed = remote.isTrashed,
                     isLocked = remote.isLocked,
+                    sensitiveKey = remote.sensitiveKey,
                     reminderTimeMillis = remote.reminderTimeMillis,
                     locationName = remote.locationName,
                     locationAddress = remote.locationAddress,
@@ -544,6 +547,7 @@ class GoogleDriveSyncManager(
         isArchived = note.isArchived,
         isTrashed = note.isTrashed,
         isLocked = note.isLocked,
+        sensitiveKey = note.sensitiveKey,
         reminderTimeMillis = note.reminderTimeMillis,
         locationName = note.locationName,
         locationAddress = note.locationAddress,

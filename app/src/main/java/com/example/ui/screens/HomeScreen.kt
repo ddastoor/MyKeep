@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
@@ -888,7 +889,8 @@ private fun EditorialNoteCard(
     val bgColor = tint.background(isDark)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else tint.border(isDark)
     val borderWidth = if (isSelected) 2.5.dp else 1.dp
-    val isMasked = details.note.isLocked && !vaultUnlocked
+    // A sensitive note opens only on its own screen, after its password, so its card is always masked.
+    val isMasked = (details.note.isLocked && !vaultUnlocked) || details.note.isSensitive
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -941,6 +943,14 @@ private fun EditorialNoteCard(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
+                if (details.note.isSensitive) {
+                    Icon(
+                        Icons.Default.Key,
+                        contentDescription = "Sensitive note with its own password",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 if (details.note.isLocked) {
                     Icon(
                         Icons.Default.Lock,
@@ -967,13 +977,13 @@ private fun EditorialNoteCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        Icons.Default.Lock,
+                        if (details.note.isSensitive) Icons.Default.Key else Icons.Default.Lock,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Locked note — tap to unlock",
+                        text = if (details.note.isSensitive) "Sensitive note — tap and enter its password" else "Locked note — tap to unlock",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

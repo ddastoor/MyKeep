@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Map
@@ -171,6 +172,7 @@ import java.util.Locale
 import java.util.UUID
 import android.os.Build
 import androidx.compose.runtime.DisposableEffect
+import com.example.data.vault.VaultSession
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Groups
 import com.example.integrations.LockScreenNotes
@@ -187,7 +189,11 @@ private data class EditorSnapshot(
     val items: List<ChecklistItemEntity>,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * A note's screen. A sensitive note shows [SensitiveNoteGate] until its own password is entered,
+ * and is closed (its key forgotten) again as soon as this screen goes away. The editor is only
+ * composed once the note is open, so it never starts from the blank, still-encrypted note.
+ */
 @Composable
 fun NoteDetailScreen(
     noteId: String,
@@ -200,6 +206,45 @@ fun NoteDetailScreen(
     modifier: Modifier = Modifier,
     /** Opens another note, e.g. from a `[[link]]` or a backlink; the Boolean starts it in EDIT mode. */
     onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit = { _, _ -> },
+) {
+    val details by viewModel.repository.observeNote(noteId).collectAsStateWithLifecycle(initialValue = null)
+    val vault by VaultSession.state.collectAsStateWithLifecycle()
+    DisposableEffect(noteId) {
+        onDispose { viewModel.closeSensitiveNote(noteId) }
+    }
+    if (details?.note?.isSensitive == true && noteId !in vault.noteKeys) {
+        SensitiveNoteGate(
+            onOpen = { password -> viewModel.openSensitiveNote(noteId, password) },
+            onCancel = onNavigateBack,
+            modifier = modifier,
+        )
+        return
+    }
+    NoteDetailContent(
+        noteId = noteId,
+        startInEditMode = startInEditMode,
+        viewModel = viewModel,
+        onNavigateBack = onNavigateBack,
+        onOpenDrawingCanvas = onOpenDrawingCanvas,
+        onOpenVoiceRecorder = onOpenVoiceRecorder,
+        onLaunchExternalIntent = onLaunchExternalIntent,
+        modifier = modifier,
+        onOpenNote = onOpenNote,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NoteDetailContent(
+    noteId: String,
+    startInEditMode: Boolean,
+    viewModel: MyKeepViewModel,
+    onNavigateBack: () -> Unit,
+    onOpenDrawingCanvas: (String) -> Unit,
+    onOpenVoiceRecorder: (String) -> Unit,
+    onLaunchExternalIntent: (Intent) -> Unit,
+    modifier: Modifier,
+    onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -244,6 +289,7 @@ fun NoteDetailScreen(
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showShareLiveDialog by remember { mutableStateOf(false) }
+    var showSetPasswordDialog by remember { mutableStateOf(false) }
 
     val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
     val transcribingIds by viewModel.transcribingAttachmentIds.collectAsStateWithLifecycle()
@@ -719,6 +765,19 @@ fun NoteDetailScreen(
                                     viewModel.setNoteLocked(noteId, locked = !currentDetails.note.isLocked)
                                 },
                                 modifier = Modifier.testTag("menu_toggle_lock"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (currentDetails.note.isSensitive) "Remove note password" else "Add note password") },
+                                leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (currentDetails.note.isSensitive) {
+                                        viewModel.removeNotePassword(noteId)
+                                    } else {
+                                        showSetPasswordDialog = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_toggle_sensitive"),
                             )
                             DropdownMenuItem(
                                 text = { Text("Make a Copy") },
@@ -1377,6 +1436,16 @@ fun NoteDetailScreen(
                 }
             },
             onDismiss = { showTagDialog = false },
+        )
+    }
+
+    if (showSetPasswordDialog) {
+        SetNotePasswordDialog(
+            onConfirm = { password ->
+                showSetPasswordDialog = false
+                viewModel.setNotePassword(noteId, password)
+            },
+            onDismiss = { showSetPasswordDialog = false },
         )
     }
 

@@ -41,9 +41,9 @@ class AutomationExecutor(private val repository: NotesRepository) {
 
     private suspend fun append(cmd: AutomationCommand.AppendToNote): AutomationOutcome {
         val target = when {
-            cmd.noteId != null -> repository.getNoteOnce(cmd.noteId)?.takeIf { !it.note.isTrashed && !it.note.isLocked }
+            cmd.noteId != null -> repository.getNoteOnce(cmd.noteId)?.takeIf { !it.note.isTrashed && !it.note.isPrivate }
             else -> repository.getAllNotesOnce()
-                .filter { !it.note.isTrashed && !it.note.isLocked && it.note.title.trim().equals(cmd.noteTitle, ignoreCase = true) }
+                .filter { !it.note.isTrashed && !it.note.isPrivate && it.note.title.trim().equals(cmd.noteTitle, ignoreCase = true) }
                 .maxByOrNull { it.note.updatedAt }
         }
         if (target == null) {

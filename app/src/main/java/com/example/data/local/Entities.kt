@@ -56,7 +56,18 @@ data class NoteEntity(
     @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
     /** Shown as a persistent notification that is readable on the lock screen. */
     @ColumnInfo(defaultValue = "0") val pinnedToLockScreen: Boolean = false,
-)
+    /**
+     * Set for a sensitive note, which has its own password: `<salt>|<wrapped note key>`, see
+     * [com.example.data.vault.SensitiveNotes]. Null for every other note. Added in database version 5.
+     */
+    val sensitiveKey: String? = null,
+) {
+    /** True when the note has its own password. */
+    val isSensitive: Boolean get() = sensitiveKey != null
+
+    /** Locked in the vault or protected by its own password: keep it out of anything shown or sent elsewhere. */
+    val isPrivate: Boolean get() = isLocked || sensitiveKey != null
+}
 
 @Entity(
     tableName = "checklist_items",

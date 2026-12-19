@@ -59,7 +59,7 @@ object DuplicateFinder {
         threshold: Double = DEFAULT_THRESHOLD,
     ): List<DuplicateGroup> {
         val candidates = notes
-            .filter { !it.note.isTrashed && !it.note.isLocked }
+            .filter { !it.note.isTrashed && !it.note.isPrivate }
             .map { it to wordSet(it) }
             .filter { it.second.isNotEmpty() }
         val n = candidates.size
