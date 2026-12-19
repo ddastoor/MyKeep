@@ -28,3 +28,40 @@ A web version of MyKeep, like Google Keep's web app, hosted on GitHub Pages from
 - Browser storage (IndexedDB/OPFS) for notes and media; Google Drive sync keeps web and phone in step.
 - Needs a Web OAuth client in Cloud project mykeep-518207 with origin https://ddastoor.github.io.
 - Pages deploy via a GitHub Actions workflow on pushes to main; show the same version number as the APK.
+
+## Google app integrations
+
+Requested by DD on 2026-12-19. Status: backlog, approved to build.
+
+1. **Google Tasks sync.** Checklist items with a due date appear in Google Tasks (and so in the
+   Calendar and Gmail side panels); ticking them off on either side syncs both ways.
+2. **"Hey Google" voice commands.** Assistant/Gemini app actions: "add milk to my Groceries list in
+   MyKeep", "open my Packing note", without opening the app.
+3. **Notes tied to Calendar events.** Attach a note to a meeting; it pops up as a notification
+   5 minutes before the event starts and is linked from the event.
+4. **Contacts linking.** Mention a person in a note (`@Shehnaz`) and see every note about them in
+   one place, with one-tap call or WhatsApp.
+5. **Send to Google Docs.** Turn a long note into a formatted Google Doc for editing or sharing,
+   with a link back to the note.
+6. **Gmail capture with a link back.** Sharing an email to MyKeep keeps a link that reopens that
+   exact email thread.
+
+## Exact-duplicate guard (SHA-256)
+
+Requested by DD on 2026-12-19. Status: backlog.
+
+When a new note is saved, compute a SHA-256 of its normalized content (title, body or checklist
+items, and attachment file hashes). If an existing note (not in Trash) has the same hash, warn the
+user and reject the new note, with a button to open the existing one. Applies to every way a note
+is created: typing, share-to, clipboard catcher, Takeout import, automation and Wear OS. The
+existing Duplicate Finder keeps handling near-duplicates.
+
+## Sensitive notes with their own password
+
+Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (in progress).
+
+- Any note can be marked **Sensitive** and later turned back into an ordinary note. Off by default.
+- A sensitive note shows a separate lock icon. Its content opens only after entering that note's
+  own PIN or password; each sensitive note can have a different one.
+- Unlocking one note does not unlock others, and the note re-locks when you leave it.
+- Removing the sensitive status asks for the note's password first.
