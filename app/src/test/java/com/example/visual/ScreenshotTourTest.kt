@@ -221,7 +221,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
 
     private val railLabels = mapOf(
         "drawer_manage_tags" to "Tags", "drawer_templates" to "Templates", "drawer_takeout" to "Import",
-        "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_reminders" to "Alerts",
+        "drawer_sync" to "Sync", "drawer_vault" to "Vault", "drawer_duplicates" to "Duplicates", "drawer_reminders" to "Alerts",
     )
 
     /** Phones use the modal drawer; wide layouts (>= 840dp) use a navigation rail instead. */
@@ -232,6 +232,7 @@ class ScreenshotTourTest(private val device: DeviceConfig) {
             return true
         }
         val label = railLabels[tag] ?: return false
+        runCatching { composeRule.onNodeWithText(label, useUnmergedTree = true).performScrollTo() }
         composeRule.onNodeWithText(label, useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
         return true

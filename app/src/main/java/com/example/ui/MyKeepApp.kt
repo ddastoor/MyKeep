@@ -473,60 +473,66 @@ fun MyKeepApp(
                             .fillMaxHeight()
                             .statusBarsPadding(),
                     ) {
-                        NavigationRailItem(
-                            selected = homeState.filter.section == NavSection.NOTES,
-                            onClick = {
-                                viewModel.setSection(NavSection.NOTES)
-                                navController.popBackStack(Routes.HOME, inclusive = false)
-                            },
-                            icon = { Icon(Icons.Default.Lightbulb, contentDescription = "Notes") },
-                            label = { Text("Notes") },
-                        )
-                        NavigationRailItem(
-                            selected = homeState.filter.section == NavSection.REMINDERS,
-                            onClick = {
-                                viewModel.setSection(NavSection.REMINDERS)
-                                navController.popBackStack(Routes.HOME, inclusive = false)
-                            },
-                            icon = { Icon(Icons.Default.Alarm, contentDescription = "Reminders") },
-                            label = { Text("Alerts") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.TAGS) },
-                            icon = { Icon(Icons.Default.AccountTree, contentDescription = "Tags") },
-                            label = { Text("Tags") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.TAKEOUT) },
-                            icon = { Icon(Icons.Default.FolderZip, contentDescription = "Takeout") },
-                            label = { Text("Import") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.SYNC) },
-                            icon = { Icon(Icons.Default.CloudSync, contentDescription = "Sync") },
-                            label = { Text("Sync") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.TEMPLATES) },
-                            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Templates") },
-                            label = { Text("Templates") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.DUPLICATES) },
-                            icon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicates") },
-                            label = { Text("Duplicates") },
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { navController.navigate(Routes.VAULT) },
-                            icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
-                            label = { Text("Vault") },
-                        )
+                        // Scrolls when the rail has more items than fit (e.g. phones in landscape).
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()).testTag("navigation_rail_items"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            NavigationRailItem(
+                                selected = homeState.filter.section == NavSection.NOTES,
+                                onClick = {
+                                    viewModel.setSection(NavSection.NOTES)
+                                    navController.popBackStack(Routes.HOME, inclusive = false)
+                                },
+                                icon = { Icon(Icons.Default.Lightbulb, contentDescription = "Notes") },
+                                label = { Text("Notes") },
+                            )
+                            NavigationRailItem(
+                                selected = homeState.filter.section == NavSection.REMINDERS,
+                                onClick = {
+                                    viewModel.setSection(NavSection.REMINDERS)
+                                    navController.popBackStack(Routes.HOME, inclusive = false)
+                                },
+                                icon = { Icon(Icons.Default.Alarm, contentDescription = "Reminders") },
+                                label = { Text("Alerts") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.TAGS) },
+                                icon = { Icon(Icons.Default.AccountTree, contentDescription = "Tags") },
+                                label = { Text("Tags") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.TAKEOUT) },
+                                icon = { Icon(Icons.Default.FolderZip, contentDescription = "Takeout") },
+                                label = { Text("Import") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.SYNC) },
+                                icon = { Icon(Icons.Default.CloudSync, contentDescription = "Sync") },
+                                label = { Text("Sync") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.TEMPLATES) },
+                                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Templates") },
+                                label = { Text("Templates") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.DUPLICATES) },
+                                icon = { Icon(Icons.Default.ContentCopy, contentDescription = "Duplicates") },
+                                label = { Text("Duplicates") },
+                            )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { navController.navigate(Routes.VAULT) },
+                                icon = { Icon(Icons.Default.Lock, contentDescription = "Vault") },
+                                label = { Text("Vault") },
+                            )
+                        }
                     }
                     Box(modifier = Modifier.weight(1f)) {
                         appNavContent()
