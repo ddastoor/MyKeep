@@ -283,3 +283,46 @@ Notes:
   https://console.cloud.google.com/apis/library/drive.googleapis.com?project=mykeep-518207 .
   The web client also needs the gmail.readonly scope on its OAuth consent screen
   (https://console.cloud.google.com/auth/scopes?project=mykeep-518207).
+
+## Editing, privacy and reliability (items 33–50, phone and web)
+
+Requested by DD on 2026-12-19 ("build out all 50 features"). Status: **built in 1.19.0**. Shared logic is in
+`app/.../domain/EditingTools.kt`, `Reliability.kt`, `Integrations.kt` and `web/src/domain/editing.ts`,
+`reliability.ts`, `integrations.ts`, with the same test cases on both sides. On Android the note tools are
+under note ⋮ › **Editing tools…** and the rest under drawer › **Recent notes**, **Find & replace, activity,
+privacy** and **Good morning & today's agenda** (one "Notes tools" page with tabs; "Tools" on the rail). On
+the web they are in the note ⋮ menu, the format bar, Settings, and the Recent, Find & replace and Activity pages.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 33 | **Find and replace** in a note (title, text and list items; match case, whole word; Replace / Replace all, one undo step) and **across all notes** (locked and trashed notes left alone; Undo) | yes | yes (Ctrl+F / Ctrl+H in a note) |
+| 34 | **Tables:** insert or edit a Markdown table in a grid editor; shown as a real table in READ mode | format bar › Table, ⋮ › Editing tools › Edit table | format bar, or the edit button on a table |
+| 35 | **Word count, characters and reading time** under every note | yes | yes |
+| 36 | **Spell check and auto-capitalise** toggles, both on by default | keyboard suggestions and sentence caps | browser spellcheck and sentence caps |
+| 37 | **Code blocks** with a language label and a copy button | yes | yes |
+| 38 | **Recent notes:** the last 10 opened or changed | yes | yes |
+| 39 | **Pin within a tag:** a note pinned in one tag shows first only in that tag | ⋮ › Editing tools › Pin in “tag” | ⋮ › Pin in “tag”, bulk pin, `f` key |
+| 40 | **Note outline:** the note's headings; tap one to jump there | yes | yes |
+| 41 | **Auto-lock timer:** the vault and open password notes relock after 1, 2, 5 (default), 15 or 30 minutes idle, or never | counts time in the background too | counts while the tab is open |
+| 42 | **Hide note previews:** cards show only titles, for using MyKeep in public | yes | yes |
+| 43 | **Activity log:** the device that last changed each note, with its sync state | yes | yes |
+| 44 | **"Good morning" briefing:** reads today's reminders and today's open daily-checklist items aloud | "Hey Google, good morning briefing in MyKeep" (App Actions), a launcher shortcut, or add that shortcut to a Google Assistant morning routine | button and installed-app shortcut; **Assistant routines are phone only** |
+| 45 | **Export to Google Sheets:** a list (item, quantity, unit, price, line total, done, and a total row) becomes a Google Sheet; also Share / Download as CSV | yes | yes |
+| 46 | **Share target on the web:** share photos, recordings and text from other apps into the installed web app | n/a (Android already has Share › MyKeep) | **web only** (installed web app on Android/ChromeOS) |
+| 47 | **Calendar agenda note:** today's events as a note with room to write under each; opening it again adds new events | phone calendars (Calendar permission) | Google Calendar API (see below) |
+| 48 | **Conflict view:** when a note was changed on two devices between syncs, both versions are kept and shown side by side: Keep this, Use other, Keep both, or Merge | yes | yes |
+| 49 | **Sync state per note:** synced, waiting, failed or sync off, on each card and in the note | yes | yes |
+| 50 | **Weekly JSON backup to a Drive folder** (default "MyKeep Backups"), keeping the newest 8; Back up now | WorkManager, runs with the app closed | **only while a MyKeep tab is open** (checked at each sync) |
+
+Notes:
+- Database version 8 adds `pinnedInTags`, `lastEditedBy` and `conflictJson` to notes (no destructive
+  migration); Drive sync carries the same three fields, so the two apps share tag pins, the last-edited
+  device and open conflicts.
+- A conflict is only raised when this device changed the note since the last sync *and* the other copy is
+  newer than that sync and different; locked and password notes stay last-write-wins.
+- Google Sheets export and backups use only the Drive API with the drive.file scope (Drive converts the CSV
+  into a Sheet), so the Sheets API isn't needed.
+- **Google APIs:** the web agenda note needs the Google Calendar API enabled in Cloud project mykeep-518207
+  (https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project=mykeep-518207) and the
+  `https://www.googleapis.com/auth/calendar.readonly` scope on the OAuth consent screen
+  (https://console.cloud.google.com/auth/scopes?project=mykeep-518207). Drive API is already enabled for sync.
