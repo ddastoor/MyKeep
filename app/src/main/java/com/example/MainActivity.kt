@@ -188,6 +188,27 @@ class MainActivity : FragmentActivity() {
                 }
                 return
             }
+            QuickCapture.ACTION_DAILY_NOTE -> {
+                intent.action = Intent.ACTION_MAIN
+                lifecycleScope.launch {
+                    val id = viewModel.openOrCreateDailyNote()
+                    openRequest = OpenNoteRequest(id, startInEditMode = false)
+                }
+                return
+            }
+            // "Save to MyKeep" in another app's text-selection menu.
+            Intent.ACTION_PROCESS_TEXT -> {
+                intent.action = Intent.ACTION_MAIN
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                if (!text.isNullOrBlank()) {
+                    lifecycleScope.launch {
+                        val id = viewModel.captureSharedContent(sharedTitle = null, sharedText = text, sharedImageUris = emptyList())
+                        deepLinkNoteId = id
+                        viewModel.emitMessage("Saved the selected text to MyKeep")
+                    }
+                }
+                return
+            }
             QuickCapture.ACTION_TEXT_FROM_PHOTO -> {
                 intent.action = Intent.ACTION_MAIN
                 photoTextRequests += 1
@@ -237,6 +258,46 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    /** Ctrl+K, Ctrl+N, Ctrl+L and Ctrl+T work everywhere in the app (also while typing in a note). */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && !event.isAltPressed && !event.isShiftPressed) {
+            val key = when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_K -> 'k'
+                android.view.KeyEvent.KEYCODE_N -> 'n'
+                android.view.KeyEvent.KEYCODE_L -> 'l'
+                android.view.KeyEvent.KEYCODE_T -> 't'
+                else -> null
+            }
+            if (key != null && ::viewModel.isInitialized) {
+                viewModel.keyboardCommand(key)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** The list shown by Meta + / (or Search + /) on a hardware keyboard. */
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<android.view.KeyboardShortcutGroup>?,
+        menu: android.view.Menu?,
+        deviceId: Int,
+    ) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        val ctrl = android.view.KeyEvent.META_CTRL_ON
+        fun item(label: String, key: Int, mods: Int = ctrl) = android.view.KeyboardShortcutInfo(label, key, mods)
+        data?.add(
+            android.view.KeyboardShortcutGroup(
+                "MyKeep",
+                listOf(
+                    item("Jump to a note", android.view.KeyEvent.KEYCODE_K),
+                    item("New note", android.view.KeyEvent.KEYCODE_N),
+                    item("New checklist", android.view.KeyEvent.KEYCODE_L),
+                    item("Today's daily note", android.view.KeyEvent.KEYCODE_T),
+                ),
+            ),
+        )
     }
 
     @Suppress("DEPRECATION")

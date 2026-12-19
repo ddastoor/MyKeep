@@ -24,6 +24,17 @@
     </shortcut>
     <shortcut
         android:enabled="true"
+        android:icon="@drawable/ic_qc_checklist"
+        android:shortcutId="daily_note"
+        android:shortcutShortLabel="@string/shortcut_daily_note_short"
+        android:shortcutLongLabel="@string/shortcut_daily_note_long">
+        <intent
+            android:action="com.example.mykeep.action.DAILY_NOTE"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.mykeep.vqtxnb" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
         android:icon="@drawable/ic_qc_photo_text"
         android:shortcutId="text_from_photo"
         android:shortcutShortLabel="@string/shortcut_text_from_photo_short"

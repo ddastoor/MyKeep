@@ -1,5 +1,16 @@
 package com.example.ui.screens
 
+import com.example.connect.export.NoteImageExporter
+import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.filled.Image
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.example.domain.PasteToChecklist
+import com.example.domain.ReadAloud
+import com.example.integrations.ReadAloudPlayer
+import com.example.ui.components.ReadAloudBar
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.PictureAsPdf
 import com.example.google.contacts.ContactMentions
 import com.example.google.ui.GoogleAppsNoteDialog
 import com.example.google.ui.GoogleLinksStrip
@@ -258,6 +269,18 @@ private fun NoteDetailContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Read aloud: the text-to-speech engine starts only when it is first used.
+    var readAloudPlayer by remember(noteId) { mutableStateOf<ReadAloudPlayer?>(null) }
+    val idleSpeech = remember { kotlinx.coroutines.flow.MutableStateFlow(ReadAloudPlayer.State.IDLE) }
+    val defaultRate = remember { kotlinx.coroutines.flow.MutableStateFlow(1f) }
+    val readAloudState by (readAloudPlayer?.state ?: idleSpeech).collectAsState()
+    val readAloudRate by (readAloudPlayer?.rate ?: defaultRate).collectAsState()
+    fun readAloud(): ReadAloudPlayer = readAloudPlayer ?: ReadAloudPlayer(context).also { p ->
+        p.onError = { viewModel.emitMessage(it) }
+        readAloudPlayer = p
+    }
+    val currentPlayer by androidx.compose.runtime.rememberUpdatedState(readAloudPlayer)
+    androidx.compose.runtime.DisposableEffect(noteId) { onDispose { currentPlayer?.shutdown() } }
     val keyboard = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
     val isDark = LocalIsDarkTheme.current
@@ -497,6 +520,12 @@ private fun NoteDetailContent(
         }
         return
     }
+
+    /** The note as currently shown, including unsaved edits (for sharing and reading aloud). */
+    fun NoteWithDetails.withDraft(): NoteWithDetails = if (mode != NoteInteractionMode.EDIT) this else copy(
+        note = note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft),
+        checklistItems = if (noteTypeDraft == NoteType.CHECKLIST) checklistDraft else checklistItems,
+    )
 
     val tint = NoteColorTint.fromKey(currentDetails.note.colorKey)
     val pageBackground = tint.background(isDark)
@@ -808,6 +837,49 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("menu_share_sheet"),
                             )
                             DropdownMenuItem(
+                                text = { Text("Share as image") },
+                                leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false)
+                                    scope.launch {
+                                        val intent = withContext(Dispatchers.IO) {
+                                            runCatching { NoteImageExporter.shareIntent(context, currentDetails.withDraft(), pdf = false) }.onFailure { android.util.Log.w("MyKeep", "Note export failed", it) }.getOrNull()
+                                        }
+                                        if (intent != null) onLaunchExternalIntent(intent) else viewModel.emitMessage("Couldn't make a picture of this note")
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_share_image"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share as PDF") },
+                                leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = false)
+                                    scope.launch {
+                                        val intent = withContext(Dispatchers.IO) {
+                                            runCatching { NoteImageExporter.shareIntent(context, currentDetails.withDraft(), pdf = true) }.onFailure { android.util.Log.w("MyKeep", "Note export failed", it) }.getOrNull()
+                                        }
+                                        if (intent != null) onLaunchExternalIntent(intent) else viewModel.emitMessage("Couldn't make a PDF of this note")
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_share_pdf"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (readAloudState == ReadAloudPlayer.State.IDLE) "Read aloud" else "Stop reading aloud") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (readAloudState == ReadAloudPlayer.State.IDLE) {
+                                        readAloud().start(ReadAloud.chunks(currentDetails.withDraft()))
+                                    } else {
+                                        readAloud().stop()
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_read_aloud"),
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (currentDetails.note.isLocked) "Unlock Note" else "Lock Note in Vault") },
                                 leadingIcon = {
                                     Icon(
@@ -1115,6 +1187,14 @@ private fun NoteDetailContent(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            ReadAloudBar(
+                state = readAloudState,
+                rate = readAloudRate,
+                onPause = { readAloudPlayer?.pause() },
+                onResume = { readAloudPlayer?.resume() },
+                onStop = { readAloudPlayer?.stop() },
+                onRate = { readAloudPlayer?.cycleRate() },
+            )
             // Attachments Strip (Images, Drawings, Voice, Link Previews)
             if (currentDetails.attachments.isNotEmpty()) {
                 AttachmentsSection(
@@ -1250,7 +1330,20 @@ private fun NoteDetailContent(
                         }
                     },
                     newItemInput = newItemInput,
-                    onNewItemInputChange = { newItemInput = it },
+                    onNewItemInputChange = { typed ->
+                        // Several pasted lines (a list from WhatsApp, email, a web page) become one item each.
+                        val pasted = if ('\n' in typed || '\r' in typed) PasteToChecklist.parse(typed) else null
+                        if (pasted != null) {
+                            pushUndoState()
+                            checklistDraft = checklistDraft + pasted.mapIndexed { i, p ->
+                                ChecklistItemEntity(noteId = noteId, text = p.text, isChecked = p.checked, indentLevel = minOf(1, p.indent), sortOrder = checklistDraft.size + i)
+                            }
+                            newItemInput = ""
+                            viewModel.emitMessage("Pasted ${pasted.size} list items")
+                        } else {
+                            newItemInput = typed
+                        }
+                    },
                     onAddItem = {
                         val trimmed = newItemInput.trim()
                         if (trimmed.isNotEmpty()) {
@@ -1281,8 +1374,18 @@ private fun NoteDetailContent(
                     },
                     onUpdateItemText = { itemId, newText ->
                         pushUndoState()
-                        checklistDraft = checklistDraft.map {
-                            if (it.id == itemId) it.copy(text = newText) else it
+                        val pasted = if ('\n' in newText || '\r' in newText) PasteToChecklist.parse(newText) else null
+                        checklistDraft = if (pasted != null) {
+                            val at = checklistDraft.indexOfFirst { it.id == itemId }
+                            val current = checklistDraft[at]
+                            val head = current.copy(text = pasted.first().text, isChecked = pasted.first().checked)
+                            val added = pasted.drop(1).map { p ->
+                                ChecklistItemEntity(noteId = noteId, text = p.text, isChecked = p.checked, indentLevel = minOf(1, current.indentLevel + p.indent))
+                            }
+                            viewModel.emitMessage("Pasted ${pasted.size} list items")
+                            (checklistDraft.take(at) + head + added + checklistDraft.drop(at + 1)).mapIndexed { i, c -> c.copy(sortOrder = i) }
+                        } else {
+                            checklistDraft.map { if (it.id == itemId) it.copy(text = newText) else it }
                         }
                     },
                     onToggleIndent = { itemId ->

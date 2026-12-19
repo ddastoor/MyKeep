@@ -211,7 +211,7 @@ class NoteFeaturesUiTest {
         composeRule.onNodeWithTag("drawer_timeline").performClick()
 
         waitForTag("timeline_entry_$id")
-        composeRule.onNodeWithText("Today", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Today · ", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("timeline_entry_$id").performClick()
         waitForTag("note_title_readonly")
         composeRule.onNodeWithTag("note_title_readonly").assertTextContains("Journal entry")
