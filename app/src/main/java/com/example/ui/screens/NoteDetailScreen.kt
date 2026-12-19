@@ -106,6 +106,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -335,6 +341,12 @@ fun NoteDetailScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
             ) {
+                // Narrow windows or large font scales can't fit the labelled READ/EDIT pill plus every
+                // action. In compact mode the pill drops its labels and secondary actions move into the
+                // overflow menu, so nothing gets squeezed off screen.
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val compactTopBar = maxWidth < 280.dp + 150.dp * fontScale
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -381,8 +393,10 @@ fun NoteDetailScreen(
                                         modifier = Modifier.size(15.dp),
                                         tint = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(
+                                    if (!compactTopBar) Text(
                                         text = "READ",
+                                        maxLines = 1,
+                                        softWrap = false,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (readSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -409,8 +423,10 @@ fun NoteDetailScreen(
                                         modifier = Modifier.size(15.dp),
                                         tint = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(
+                                    if (!compactTopBar) Text(
                                         text = "EDIT",
+                                        maxLines = 1,
+                                        softWrap = false,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (editSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -452,7 +468,7 @@ fun NoteDetailScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
                         }
-                    } else {
+                    } else if (!compactTopBar) {
                         IconButton(
                             onClick = {
                                 copyToClipboard(context, CrossAppSyncModule.formatNotePlainText(currentDetails))
@@ -464,7 +480,7 @@ fun NoteDetailScreen(
                         }
                     }
 
-                    IconButton(
+                    if (!compactTopBar) IconButton(
                         onClick = {
                             scope.launch {
                                 viewModel.repository.updateNoteFlags(
@@ -490,6 +506,30 @@ fun NoteDetailScreen(
                             Icon(Icons.Default.MoreVert, contentDescription = "More note actions")
                         }
                         DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                            if (compactTopBar) {
+                                DropdownMenuItem(
+                                    text = { Text(if (currentDetails.note.isPinned) "Unpin" else "Pin") },
+                                    leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        scope.launch {
+                                            viewModel.repository.updateNoteFlags(listOf(noteId), isPinned = !currentDetails.note.isPinned)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("menu_pin_note"),
+                                )
+                                if (mode == NoteInteractionMode.READ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Copy note text") },
+                                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            copyToClipboard(context, CrossAppSyncModule.formatNotePlainText(currentDetails))
+                                            viewModel.emitMessage("Copied full note to clipboard")
+                                        },
+                                    )
+                                }
+                            }
                             DropdownMenuItem(
                                 text = { Text("Version History (${currentDetails.versions.size})") },
                                 leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
@@ -591,6 +631,7 @@ fun NoteDetailScreen(
                         }
                     }
                 }
+                }
 
                 // Subtle Vim Status Strip
                 Surface(
@@ -599,25 +640,28 @@ fun NoteDetailScreen(
                         .fillMaxWidth()
                         .testTag("vim_status_banner"),
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = if (mode == NoteInteractionMode.READ) {
-                                "NORMAL • READ-ONLY MODE (tap EDIT to modify)"
+                                "NORMAL · read-only, tap EDIT to change"
                             } else {
-                                "INSERT • EDIT MODE (changes save on READ or Back)"
+                                "INSERT · saves on READ or Back"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = modePillTextColor,
+                            modifier = Modifier.padding(end = 12.dp),
                         )
                         if (mode == NoteInteractionMode.READ && noteTypeDraft == NoteType.CHECKLIST) {
                             Text(
-                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks Locked" else "Checks Tappable",
+                                text = if (homeState.preferences.lockCheckboxesInReadMode) "Checks locked" else "Checks tappable",
+                                maxLines = 1,
+                                softWrap = false,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = modePillTextColor,
                                 modifier = Modifier
@@ -803,11 +847,12 @@ fun NoteDetailScreen(
                     value = titleDraft,
                     onValueChange = {
                         pushUndoState()
-                        titleDraft = it
+                        titleDraft = it.replace("\n", " ")
                     },
-                    label = { Text("Title") },
-                    textStyle = MaterialTheme.typography.titleLarge,
-                    singleLine = true,
+                    placeholder = { Text("Title", style = MaterialTheme.typography.headlineMedium) },
+                    textStyle = MaterialTheme.typography.headlineMedium,
+                    colors = borderlessFieldColors(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("note_title_input"),
@@ -931,9 +976,11 @@ fun NoteDetailScreen(
                             pushUndoState()
                             bodyDraft = it
                         },
-                        label = { Text("Note content (Markdown supported)") },
+                        placeholder = { Text("Note  ·  Markdown supported") },
                         minLines = 8,
                         textStyle = MaterialTheme.typography.bodyLarge,
+                        colors = borderlessFieldColors(),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("note_body_input"),
@@ -1195,7 +1242,9 @@ private fun ChecklistSection(
                         text = "$done of $total completed",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.testTag("checklist_progress_label"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("checklist_progress_label"),
                     )
                     Text(
                         text = if (total == 0) "0%" else "${(done * 100) / total}%",
@@ -1884,3 +1933,13 @@ private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("MyKeep", text))
 }
+
+/** Keep-style editor fields: no outline or underline, just text on the note surface. */
+@Composable
+private fun borderlessFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Color.Transparent,
+    unfocusedBorderColor = Color.Transparent,
+    disabledBorderColor = Color.Transparent,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+)
