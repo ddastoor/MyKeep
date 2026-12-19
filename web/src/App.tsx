@@ -237,6 +237,8 @@ export function App() {
             {install.canPrompt && !install.installed && <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void install.install() }}><Icon name="install" /><span>Install app</span></button>}
             <hr />
             {NAV.slice(6).map((n) => navItem(n, 'drawer'))}
+            <hr />
+            <a className="drawer-item" href="./privacy.html" target="_blank" rel="noopener" data-testid="drawer-privacy"><Icon name="lock" /><span>Privacy policy & terms</span></a>
           </nav>
         </>
       )}

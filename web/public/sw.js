@@ -19,6 +19,9 @@ self.addEventListener('fetch', (e) => {
     return
   }
   if (req.method !== 'GET' || url.origin !== self.location.origin) return
+  // Plain pages next to the app (privacy.html, terms.html) are just fetched: they must never
+  // replace the cached app shell.
+  if (req.mode === 'navigate' && /\.html$/.test(url.pathname) && !url.pathname.endsWith('/index.html')) return
   if (req.mode === 'navigate') {
     // Network first, so a new version shows up on the next load.
     e.respondWith(fetch(req).then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('./', copy)); return res }).catch(() => caches.match('./')))

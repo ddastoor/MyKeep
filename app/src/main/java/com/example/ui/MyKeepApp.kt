@@ -28,10 +28,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Policy
 import com.example.ui.components.InsightDrawerItems
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.FindReplace
@@ -1418,6 +1420,16 @@ private fun MyKeepDrawerSheet(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             InsightDrawerItems(onNavigate)
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            val uriHandler = LocalUriHandler.current
+            NavigationDrawerItem(
+                label = { Text("Privacy policy & terms") },
+                icon = { Icon(Icons.Default.Policy, contentDescription = null) },
+                selected = false,
+                onClick = { runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) } },
+                modifier = Modifier.testTag("drawer_privacy"),
+            )
         }
     }
 }
@@ -1461,3 +1473,6 @@ private fun AutoArchiveDialog(
 
 /** The web version of MyKeep, for computers (same notes through Google Drive). */
 const val WEB_APP_URL = "https://ddastoor.github.io/MyKeep/"
+
+/** Privacy policy (and a link to the terms), served with the web app on GitHub Pages. */
+private const val PRIVACY_POLICY_URL = "https://ddastoor.github.io/MyKeep/privacy.html"

@@ -537,6 +537,7 @@ export function SettingsScreen() {
           <p className="muted small">The version matches the Android app. The chip downloads that version's APK from GitHub Releases.</p>
           <p className="row"><a className="btn" href={`https://github.com/${__GITHUB_REPO__}`} target="_blank" rel="noopener noreferrer"><Icon name="github" size={18} /><span>Source on GitHub</span></a></p>
           <p className="muted small">{count} notes stored in this browser.</p>
+          <p className="small" data-testid="legal-links"><a href="./privacy.html" target="_blank" rel="noopener">Privacy policy</a> · <a href="./terms.html" target="_blank" rel="noopener">Terms of service</a></p>
         </div>
         <div className="panel">
           <h3>This browser</h3>

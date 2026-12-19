@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/png" href="./icon-192.png" />
+<title>Privacy policy · MyKeep</title>
+<style>
+  :root { color-scheme: light dark; --bg: #FAF7F2; --fg: #1f1d1a; --muted: #5f5a53; --line: #e3ddd3; --link: #8a5a00; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #171614; --fg: #ece7df; --muted: #b3ab9f; --line: #34302b; --link: #f0b44c; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.9rem; margin: 0 0 4px; }
+  h2 { font-size: 1.2rem; margin: 32px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+  a { color: var(--link); }
+  .muted { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); }
+  code { font-size: .85em; word-break: break-all; }
+  nav { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="./">Open MyKeep</a><a href="./privacy.html">Privacy policy</a><a href="./terms.html">Terms of service</a></nav>
+<h1>Privacy policy</h1>
+<p class="muted">MyKeep for Android, Wear OS and the web (https://ddastoor.github.io/MyKeep/). Effective 19 December 2026.</p>
+
+<h2>The short version</h2>
+<p>MyKeep is a notes app with no servers of its own. Your notes are stored on your devices and, if you turn on sync, in your own Google Drive. The developer never receives, stores or sees your notes or your Google data. MyKeep has no ads, no analytics, no tracking and no accounts of its own, and it does not sell or share your data with anyone.</p>
+
+<h2>Where your notes live</h2>
+<ul>
+  <li><strong>On your device.</strong> On Android, notes are kept in the app's private storage. On the web, they are kept in your browser (IndexedDB and local storage) on that computer.</li>
+  <li><strong>In your Google Drive, if you turn on sync.</strong> MyKeep saves your notes in the hidden app-data folder of your own Drive, which only MyKeep can read. That is how the phone, watch and web app stay in step. Nothing passes through a server run by the developer: the app talks to Google's APIs directly from your device or browser.</li>
+  <li><strong>Backups and exports</strong> you ask for (a Drive backup folder, a Markdown folder, a file you download) go only where you choose.</li>
+</ul>
+
+<h2>Google sign-in and the Google data MyKeep uses</h2>
+<p>Signing in with Google is optional. Each feature asks for its own permission only when you first use it, and you can use MyKeep without any of them.</p>
+<table>
+  <tr><th>Permission</th><th>What MyKeep does with it</th></tr>
+  <tr><td>Your email address and basic profile (<code>openid</code>, <code>email</code>)</td><td>Shows which Google account is signed in.</td></tr>
+  <tr><td>Drive app data (<code>drive.appdata</code>)</td><td>Syncs your notes, attachments and settings to MyKeep's private folder in your Drive.</td></tr>
+  <tr><td>Drive files MyKeep creates (<code>drive.file</code>)</td><td>Creates and updates the Google Docs and Google Sheets you send notes to, scheduled backup files, and the shared checklists you create.</td></tr>
+  <tr><td>Google Drive (<code>drive</code>)</td><td>Only when you join a shared checklist someone else made: MyKeep opens and edits that one shared list file. It does not browse or read your other files.</td></tr>
+  <tr><td>Drive read-only (<code>drive.readonly</code>)</td><td>Only when you import a Google Takeout file from Drive: MyKeep reads the Takeout file you pick and turns it into notes.</td></tr>
+  <tr><td>Gmail read-only (<code>gmail.readonly</code>)</td><td>Only if you turn on Gmail capture: reads the emails under the Gmail label you choose (or finds the exact email you shared) and saves them as notes. MyKeep never sends, deletes or changes email.</td></tr>
+  <tr><td>Google Calendar read-only (<code>calendar.readonly</code>)</td><td>Reads today's events for the "Today's agenda" note. MyKeep never changes your calendar through Google's API.</td></tr>
+  <tr><td>Google Tasks (<code>tasks</code>)</td><td>Only if you turn on Google Tasks sync: keeps dated checklist items in step with a task list named "MyKeep".</td></tr>
+  <tr><td>Google Photos picker (<code>photospicker.mediaitems.readonly</code>)</td><td>Lets you pick photos to attach to a note. MyKeep only sees the photos you pick.</td></tr>
+</table>
+<p>Google user data is used only to provide these features to you, on your device or in your browser. It is not sent to the developer or anyone else, not used for advertising, not sold, and not used to train AI or machine-learning models. No person reads it.</p>
+<p>MyKeep's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+<h2>Device permissions (Android)</h2>
+<ul>
+  <li><strong>Camera and photos</strong>: to scan documents and attach pictures. Text recognition in pictures runs on the device (Google ML Kit).</li>
+  <li><strong>Microphone</strong>: for voice notes and dictation. Dictation uses your phone's speech recognition service, which may be Google's.</li>
+  <li><strong>Location</strong>, including in the background: only for reminders tied to a place you set. Locations stay on the device.</li>
+  <li><strong>Calendar</strong>: to attach notes to events on your phone's calendar and remind you before they start.</li>
+  <li><strong>Notifications and alarms</strong>: for reminders.</li>
+</ul>
+<p>On the web, the browser asks before MyKeep uses your webcam, microphone, location or notifications. Dictation in the browser uses the browser's own speech service (in Chrome, that is Google's).</p>
+
+<h2>Other services you may reach from MyKeep</h2>
+<ul>
+  <li><strong>Maps</strong>: map views load map tiles from OpenStreetMap, which sees your IP address and the map area shown.</li>
+  <li><strong>Ask Gemini, WhatsApp, Telegram, email and share</strong>: MyKeep hands the text you choose to that app. MyKeep never talks to Gemini itself. What happens next is covered by that app's own privacy policy.</li>
+  <li><strong>GitHub</strong>: the version chip and update links open the app's releases on GitHub.</li>
+</ul>
+
+<h2>Keeping your data safe</h2>
+<p>All connections to Google use HTTPS. Locked (vault) and password-protected notes are encrypted with your PIN or password, and are left out of Docs, Tasks, Gemini and other sharing by default. Access tokens are kept on your device or in your browser.</p>
+
+<h2>Your choices and deleting your data</h2>
+<ul>
+  <li>Delete any note in the app. Deleted notes are removed from your other synced devices too.</li>
+  <li>On the web, Settings → "Clear local data" removes everything from that browser. On Android, uninstalling the app or clearing its storage does the same.</li>
+  <li>To remove the synced copy, delete MyKeep's hidden app data in Google Drive (Drive → Settings → Manage apps → MyKeep → Delete hidden app data). Docs, Sheets and backups MyKeep made are ordinary files in your Drive that you can delete.</li>
+  <li>To withdraw MyKeep's access to your Google account, remove it at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+</ul>
+
+<h2>Children</h2>
+<p>MyKeep is not directed at children under 13 and does not knowingly collect data from them.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be posted on this page with a new effective date. The history of this page is public in the <a href="https://github.com/ddastoor/mykeep/commits/main/web/public/privacy.html">source repository</a>.</p>
+
+<h2>Contact</h2>
+<p>Questions or requests: open an issue at <a href="https://github.com/ddastoor/mykeep/issues">github.com/ddastoor/mykeep/issues</a>, or use the support email shown on the Google sign-in screen.</p>
+</main>
+</body>
+</html>
