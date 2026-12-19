@@ -70,6 +70,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import com.example.domain.TakeoutSource
 import java.io.InputStream
 import java.util.UUID
 
@@ -912,15 +913,19 @@ class MyKeepViewModel(
             _takeoutState.value = TakeoutUiState.Importing
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val mime = appContext.contentResolver.getType(uri).orEmpty()
-                    val name = uri.lastPathSegment.orEmpty()
-                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                        if (mime.contains("json") || name.endsWith(".json", ignoreCase = true)) {
-                            takeoutEngine.importSingleJson(stream.bufferedReader().readText(), name)
-                        } else {
-                            takeoutEngine.importZipStream(stream)
+                    // Copy to a local file first: Drive streams can fail mid-way ("Cello error").
+                    val copy = TakeoutSource.copyToCache(appContext.contentResolver, uri, appContext.cacheDir)
+                    try {
+                        copy.file.inputStream().buffered().use { stream ->
+                            if (copy.isJson) {
+                                takeoutEngine.importSingleJson(stream.bufferedReader().readText(), copy.displayName)
+                            } else {
+                                takeoutEngine.importZipStream(stream)
+                            }
                         }
-                    } ?: throw IllegalStateException("Could not open selected Takeout file.")
+                    } finally {
+                        copy.file.delete()
+                    }
                 }
             }
             result.onSuccess { summary ->
