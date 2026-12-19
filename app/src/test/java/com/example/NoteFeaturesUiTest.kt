@@ -251,6 +251,8 @@ class NoteFeaturesUiTest {
         composeRule.onNodeWithTag("auto_archive_option_6").performClick()
         // The drawer badge reflects the saved setting.
         waitForText("Auto 6mo")
+        // The DataStore write can land just after the UI updates on a busy CI runner.
+        composeRule.waitUntil(5_000L) { runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths } == 6 }
         assertEquals(6, runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths })
     }
 }
