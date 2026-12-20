@@ -170,7 +170,7 @@ sealed interface ChatEntry {
     val id: Long
     data class User(override val id: Long, val text: String, val images: Int) : ChatEntry
     /** [answeredBy] names the fallback model that answered because [busyModel] was busy. */
-    data class Ai(override val id: Long, val text: String, val effects: TurnEffects, val undone: Boolean = false, val answeredBy: String? = null, val busyModel: String? = null) : ChatEntry
+    data class Ai(override val id: Long, val text: String, val effects: TurnEffects, val undone: Boolean = false, val answeredBy: String? = null, val busyModel: String? = null, val usedBackupKey: Boolean = false) : ChatEntry
     data class Error(override val id: Long, val text: String) : ChatEntry
 }
 
@@ -301,7 +301,7 @@ class AiAssistantController(
                         else -> "…"
                     }
                 }
-                _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects, answeredBy = r.answeredBy, busyModel = cfg.model.takeIf { r.answeredBy != null }), busy = null) }
+                _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects, answeredBy = r.answeredBy, busyModel = cfg.model.takeIf { r.answeredBy != null }, usedBackupKey = r.usedBackupKey), busy = null) }
                 r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }

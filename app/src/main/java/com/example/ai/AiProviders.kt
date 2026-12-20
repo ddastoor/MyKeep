@@ -55,7 +55,8 @@ enum class AiProvider(
 }
 
 /** [effort] is the thinking effort picked in AI settings (see [AiEffort]); null means the model's default there. */
-data class AiConfig(val provider: AiProvider, val model: String, val apiKey: String, val effort: String? = null)
+/** [backupKey] is a second key for the same service (say a free one), used when [apiKey] runs out of credits or quota. */
+data class AiConfig(val provider: AiProvider, val model: String, val apiKey: String, val effort: String? = null, val backupKey: String? = null)
 data class ToolCall(val id: String, val name: String, val args: JSONObject)
 data class ToolResult(val id: String, val name: String, val result: JSONObject)
 data class AiImage(val mimeType: String, val base64: String)
@@ -71,9 +72,20 @@ sealed interface AiMessage {
 data class ToolSpec(val name: String, val description: String, val parameters: JSONObject)
 
 /** [model] is the model that answered: the chosen one, or a fallback when that one was busy. */
-data class ModelReply(val text: String, val toolCalls: List<ToolCall>, val raw: Any?, val model: String? = null)
+/** [usedBackupKey] is true when the backup key answered because the main key had run out of credits or quota. */
+data class ModelReply(val text: String, val toolCalls: List<ToolCall>, val raw: Any?, val model: String? = null, val usedBackupKey: Boolean = false)
 
-class AiException(message: String, val status: Int = 0) : Exception(message)
+class AiException(message: String, val status: Int = 0, val outOfCredits: Boolean = false) : Exception(message)
+
+/**
+ * True when an error means the key itself has run out (billing off, credits or prepaid balance
+ * used up, quota exhausted), rather than the service being briefly busy.
+ */
+fun isOutOfCredits(status: Int, body: String): Boolean {
+    if (status == 402) return true
+    val words = Regex("billing|credit|prepa(id|yment)|payment|insufficient_quota|quota|resource_exhausted|exhausted", RegexOption.IGNORE_CASE)
+    return (status == 429 || status == 403 || status == 400) && words.containsMatchIn(body)
+}
 
 /** The HTTP call, swappable in tests. Returns status, body and the Retry-After seconds (if any). */
 fun interface AiHttp {
@@ -401,14 +413,16 @@ object AiProviders {
                 return runCatching { JSONObject(res.body) }.getOrElse { throw AiException("The AI service sent back something unreadable.") }
             }
             val retryable = res.status == 429 || res.status == 500 || res.status == 503 || res.status == 529
-            if (retryable && attempt < maxRetries) {
+            // With a backup key, a key that has run out goes straight to the backup instead of waiting.
+            val switchKey = cfg.backupKey != null && isOutOfCredits(res.status, res.body)
+            if (retryable && !switchKey && attempt < maxRetries) {
                 val after = res.retryAfterSeconds
                 val backoff = (retryBaseMs * (1L shl attempt) * (0.8 + Math.random() * 0.4)).toLong()
                 delay(if (after != null && after > 0) (minOf(after, 20.0) * 1000).toLong() else backoff)
                 attempt++
                 continue
             }
-            throw AiException(explainError(cfg.provider, res.status, res.body), res.status)
+            throw AiException(explainError(cfg.provider, res.status, res.body), res.status, isOutOfCredits(res.status, res.body))
         }
     }
 
@@ -474,7 +488,7 @@ object AiProviders {
      * chosen model stays busy after its retries, tries the fallback models in turn (one retry each)
      * and says in the reply which model answered. A model that was busy is skipped for two minutes.
      */
-    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
+    private suspend fun callChain(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): ModelReply {
         val chosen = cfg.model.ifBlank { cfg.provider.defaultModel }
         val all = listOf(chosen) + fallbackModels(cfg.provider, chosen)
         val order = all.filter { !isBusy(cfg.provider, it) }.ifEmpty { all }
@@ -486,7 +500,7 @@ object AiProviders {
             try {
                 return callOne(c, model, system, messages, tools, json, if (model == order.first()) 3 else 1).copy(model = model)
             } catch (e: AiException) {
-                if (e.status !in BUSY_STATUSES) throw e
+                if (e.status !in BUSY_STATUSES || (e.outOfCredits && cfg.backupKey != null)) throw e
                 busyUntil["${cfg.provider.id}:$model"] = System.currentTimeMillis() + BUSY_FOR_MS
                 if (firstError == null) firstError = e
                 tried += model
@@ -495,6 +509,29 @@ object AiProviders {
         val others = tried.filter { it != chosen }
         val also = if (others.isEmpty()) "" else " Also tried ${others.joinToString(", ")}, which ${if (others.size > 1) "were" else "was"} busy too."
         throw AiException((firstError!!.message ?: "") + also, firstError!!.status)
+    }
+
+    /** When the main key last ran out: for a while after, requests go straight to the backup key. */
+    @Volatile private var mainKeyOutUntil = 0L
+    private const val MAIN_KEY_OUT_FOR_MS = 10 * 60_000L
+    fun resetBackupKeyForTests() { mainKeyOutUntil = 0L }
+
+    /**
+     * One model turn: sends the conversation and returns the reply's text and tool calls. Busy
+     * models are retried and then swapped for fallback models (see callChain). If the key has run out
+     * of credits or quota and a backup key is saved, the backup key answers instead
+     * ([ModelReply.usedBackupKey]), and keeps answering for ten minutes before the main key is tried again.
+     */
+    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
+        val backup = cfg.backupKey?.takeIf { it.isNotEmpty() && it != cfg.apiKey }?.let { cfg.copy(apiKey = it, backupKey = null) }
+        if (backup != null && mainKeyOutUntil > System.currentTimeMillis()) return callChain(backup, system, messages, tools, json).copy(usedBackupKey = true)
+        return try {
+            callChain(cfg, system, messages, tools, json)
+        } catch (e: AiException) {
+            if (backup == null || !e.outOfCredits) throw e
+            mainKeyOutUntil = System.currentTimeMillis() + MAIN_KEY_OUT_FOR_MS
+            callChain(backup, system, messages, tools, json).copy(usedBackupKey = true)
+        }
     }
 
     sealed interface KeyTest {

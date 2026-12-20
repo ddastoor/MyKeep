@@ -8,6 +8,8 @@ import * as kdf from '../kdf'
 
 const STORE_KEY = 'mykeep-ai-key-v1'
 const PREFS_KEY = 'mykeep-ai-prefs-v1'
+/** An optional second key for the same service, sealed with the same password. */
+const BACKUP_KEY = 'mykeep-ai-backup-key-v1'
 /** PBKDF2 iterations of keys saved before Argon2id. */
 const LEGACY_ITERATIONS = 310_000
 
@@ -74,20 +76,24 @@ export function needsReseal(sealed: SealedKey): boolean {
 }
 
 // ---------------- Session ----------------
-interface Snapshot { sealed: SealedKey | null; unlocked: boolean; prefs: AiPrefs }
+interface Snapshot { sealed: SealedKey | null; unlocked: boolean; prefs: AiPrefs; hasBackup: boolean }
 let apiKey: string | null = null
+let backupKey: string | null = null
 let lockTimer: ReturnType<typeof setTimeout> | null = null
-let snapshot: Snapshot = { sealed: readSealed(), unlocked: false, prefs: readPrefs() }
+let snapshot: Snapshot = { sealed: readSealed(), unlocked: false, prefs: readPrefs(), hasBackup: readBackup() != null }
 const listeners = new Set<() => void>()
 
 function readSealed(): SealedKey | null {
   try { const raw = localStorage.getItem(STORE_KEY); return raw ? JSON.parse(raw) as SealedKey : null } catch { return null }
 }
+function readBackup(): SealedKey | null {
+  try { const raw = localStorage.getItem(BACKUP_KEY); return raw ? JSON.parse(raw) as SealedKey : null } catch { return null }
+}
 function readPrefs(): AiPrefs {
   try { const raw = localStorage.getItem(PREFS_KEY); return raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : DEFAULT_PREFS } catch { return DEFAULT_PREFS }
 }
 function emit() {
-  snapshot = { sealed: readSealed(), unlocked: apiKey != null, prefs: readPrefs() }
+  snapshot = { sealed: readSealed(), unlocked: apiKey != null, prefs: readPrefs(), hasBackup: readBackup() != null }
   listeners.forEach((l) => l())
 }
 export function subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } }
@@ -108,6 +114,9 @@ function armTimer() {
 export async function saveKey(provider: ProviderId, model: string, key: string, password: string) {
   const sealed = await seal(key.trim(), password, provider, model || providerInfo(provider).defaultModel)
   localStorage.setItem(STORE_KEY, JSON.stringify(sealed))
+  // A backup key belongs to the old key's service and password; the new key starts without one.
+  localStorage.removeItem(BACKUP_KEY)
+  backupKey = null
   apiKey = key.trim()
   armTimer()
   emit()
@@ -128,13 +137,36 @@ export async function unlock(password: string): Promise<boolean> {
     } catch { /* the old copy still opens */ }
   }
   apiKey = key
+  const backup = readBackup()
+  backupKey = backup ? await unseal(backup, password) : null
   armTimer()
   emit()
   return true
 }
 
+/**
+ * Saves a backup key for the same service (say a free key from a second project), sealed with the
+ * AI password. Returns false when the password is wrong.
+ */
+export async function saveBackupKey(key: string, password: string): Promise<boolean> {
+  const sealed = readSealed()
+  if (!sealed || (await unseal(sealed, password)) == null) return false
+  const backup = await seal(key.trim(), password, sealed.provider, sealed.model)
+  localStorage.setItem(BACKUP_KEY, JSON.stringify(backup))
+  if (apiKey != null) backupKey = key.trim()
+  emit()
+  return true
+}
+
+export function removeBackupKey() {
+  localStorage.removeItem(BACKUP_KEY)
+  backupKey = null
+  emit()
+}
+
 export function lock() {
   apiKey = null
+  backupKey = null
   if (lockTimer) clearTimeout(lockTimer)
   lockTimer = null
   emit()
@@ -143,6 +175,7 @@ export function lock() {
 /** Removes the key from this browser for good. */
 export function deleteKey() {
   localStorage.removeItem(STORE_KEY)
+  localStorage.removeItem(BACKUP_KEY)
   lock()
 }
 
@@ -184,7 +217,7 @@ export function config(): AiConfig | null {
   if (!sealed || apiKey == null) return null
   armTimer()
   const effort = readPrefs().efforts[effortKey(sealed.provider, sealed.model)]
-  return { provider: sealed.provider, model: sealed.model, apiKey, ...(effort ? { effort } : {}) }
+  return { provider: sealed.provider, model: sealed.model, apiKey, ...(effort ? { effort } : {}), ...(backupKey ? { backupKey } : {}) }
 }
 
 /** For tests: forget the in-memory state. */

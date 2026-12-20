@@ -42,7 +42,7 @@ object AiAgent {
     }
 
     /** [answeredBy] is set when a fallback model answered because the chosen one was busy. */
-    class TurnResult(val messages: List<AiMessage>, val reply: String, val effects: TurnEffects, val answeredBy: String? = null)
+    class TurnResult(val messages: List<AiMessage>, val reply: String, val effects: TurnEffects, val answeredBy: String? = null, val usedBackupKey: Boolean = false)
 
     /** Runs one user message through the model and the tools. */
     suspend fun runTurn(
@@ -60,13 +60,15 @@ object AiAgent {
         val added = mutableListOf<AiMessage>(AiMessage.User(text, images))
         val fx = TurnEffects()
         var answeredBy: String? = null
+        var usedBackupKey = false
         // Images are only sent with the message they came with; later turns just keep the words.
         val past = history.map { if (it is AiMessage.User && it.images.isNotEmpty()) it.copy(images = emptyList()) else it }
         repeat(MAX_ROUNDS) {
             val reply = AiProviders.callModel(cfg, system, past + added, AiTools.TOOLS)
             if (reply.model != null && reply.model != cfg.model) answeredBy = reply.model
+            if (reply.usedBackupKey) usedBackupKey = true
             added += AiMessage.Model(reply.text, reply.toolCalls, reply.raw, cfg.provider, reply.model)
-            if (reply.toolCalls.isEmpty()) return TurnResult(added, reply.text.trim(), fx, answeredBy)
+            if (reply.toolCalls.isEmpty()) return TurnResult(added, reply.text.trim(), fx, answeredBy, usedBackupKey)
             val results = reply.toolCalls.map { call ->
                 onStep(stepLabel(call.name))
                 ToolResult(call.id, call.name, AiTools.run(call, port, fx, confirm))
@@ -75,7 +77,7 @@ object AiAgent {
         }
         val fallback = if (fx.actions.isNotEmpty()) "Done." else "I couldn't finish that. Try asking in a simpler way."
         added += AiMessage.Model(fallback, emptyList())
-        return TurnResult(added, fallback, fx, answeredBy)
+        return TurnResult(added, fallback, fx, answeredBy, usedBackupKey)
     }
 
     fun stepLabel(tool: String): String = when (tool) {

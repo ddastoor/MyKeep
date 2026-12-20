@@ -68,16 +68,30 @@ export interface AiConfig {
   provider: ProviderId; model: string; apiKey: string
   /** Thinking effort picked in AI settings (see effort.ts); unset means the model's default there. */
   effort?: string
+  /** A second key for the same service (say a free one), used when this key runs out of credits or quota. */
+  backupKey?: string
 }
 
 export interface ModelReply {
   text: string; toolCalls: ToolCall[]; raw: unknown
   /** The model that answered: the chosen one, or a fallback when that one was busy. */
   model?: string
+  /** True when the backup key answered because the main key had run out of credits or quota. */
+  usedBackupKey?: boolean
 }
 
 export class AiError extends Error {
-  constructor(message: string, readonly status = 0, readonly retryAfterMs = 0) { super(message) }
+  constructor(message: string, readonly status = 0, readonly retryAfterMs = 0, readonly outOfCredits = false) { super(message) }
+}
+
+/**
+ * True when an error means the key itself has run out (billing off, credits or prepaid balance
+ * used up, quota exhausted), rather than the service being briefly busy.
+ */
+export function isOutOfCredits(status: number, body: string): boolean {
+  if (status === 402) return true
+  const words = /billing|credit|prepa(id|yment)|payment|insufficient_quota|quota|resource_exhausted|exhausted/i
+  return (status === 429 || status === 403 || status === 400) && words.test(body)
 }
 
 /** fetch, swappable in tests. */
@@ -316,14 +330,16 @@ async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortS
         throw new AiError("Couldn't reach the AI service. Check your connection.")
       }
       const retryable = res.status === 429 || res.status === 503 || res.status === 529 || res.status === 500
-      if (retryable && attempt < maxRetries) {
+      // With a backup key, a key that has run out goes straight to the backup instead of waiting.
+      const switchKey = !!cfg.backupKey && isOutOfCredits(res.status, text)
+      if (retryable && !switchKey && attempt < maxRetries) {
         const after = Number(res.headers.get('retry-after'))
         clearTimeout(timer)
         const backoff = RETRY_BASE_MS * 2 ** attempt * (0.8 + Math.random() * 0.4)
         await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : backoff, signal)
         continue
       }
-      throw new AiError(explainError(cfg.provider, res.status, text), res.status)
+      throw new AiError(explainError(cfg.provider, res.status, text), res.status, 0, isOutOfCredits(res.status, text))
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
@@ -393,7 +409,7 @@ async function callOne(cfg: AiConfig, model: string, system: string, messages: A
  * chosen model stays busy after its retries, tries the fallback models in turn (one retry each) and
  * says in the reply which model answered. A model that was busy is skipped for two minutes.
  */
-export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
+async function callChain(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[], opts: { json?: boolean; signal?: AbortSignal }): Promise<ModelReply> {
   const chosen = cfg.model || providerInfo(cfg.provider).defaultModel
   const json = !!opts.json
   const all = [chosen, ...fallbackModels(cfg.provider, chosen)]
@@ -408,7 +424,7 @@ export async function callModel(cfg: AiConfig, system: string, messages: AiMessa
       const reply = await callOne(c, model, system, messages, tools, json, opts.signal, model === order[0] ? 3 : 1)
       return { ...reply, model }
     } catch (e) {
-      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status))) throw e
+      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status)) || (e.outOfCredits && cfg.backupKey)) throw e
       busyUntil.set(`${cfg.provider}:${model}`, Date.now() + BUSY_FOR_MS)
       firstError ??= e
       tried.push(model)
@@ -416,6 +432,29 @@ export async function callModel(cfg: AiConfig, system: string, messages: AiMessa
   }
   const others = tried.filter((m) => m !== chosen)
   throw new AiError(`${firstError!.message}${others.length ? ` Also tried ${others.join(', ')}, which ${others.length > 1 ? 'were' : 'was'} busy too.` : ''}`, firstError!.status)
+}
+
+/** When the main key last ran out: for a while after, requests go straight to the backup key. */
+let mainKeyOutUntil = 0
+const MAIN_KEY_OUT_FOR_MS = 10 * 60_000
+export function resetBackupKeyForTests() { mainKeyOutUntil = 0 }
+
+/**
+ * One model turn: sends the conversation and returns the reply's text and tool calls. Busy models
+ * are retried and then swapped for fallback models (see callChain). If the key has run out of
+ * credits or quota and a backup key is saved, the backup key answers instead (usedBackupKey), and
+ * keeps answering for ten minutes before the main key is tried again.
+ */
+export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
+  const backup = cfg.backupKey && cfg.backupKey !== cfg.apiKey ? { ...cfg, apiKey: cfg.backupKey, backupKey: undefined } : null
+  if (backup && mainKeyOutUntil > Date.now()) return { ...(await callChain(backup, system, messages, tools, opts)), usedBackupKey: true }
+  try {
+    return await callChain(cfg, system, messages, tools, opts)
+  } catch (e) {
+    if (!(backup && e instanceof AiError && e.outOfCredits)) throw e
+    mainKeyOutUntil = Date.now() + MAIN_KEY_OUT_FOR_MS
+    return { ...(await callChain(backup, system, messages, tools, opts)), usedBackupKey: true }
+  }
 }
 
 /** Checks a key without spending any quota: lists the provider's models. */
