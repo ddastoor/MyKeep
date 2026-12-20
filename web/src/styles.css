@@ -677,3 +677,5 @@ kbd {
 @keyframes sync-spin { to { transform: rotate(-360deg); } }
 @media (prefers-reduced-motion: reduce) { .sync-state.spin svg { animation: none; } }
 .sync-overview { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-weight: 500; font-size: 14px; }
+.ai-pick-list { max-height: 320px; overflow-y: auto; margin-top: 8px; padding: 0 4px; border: 1px solid var(--outline-subtle); border-radius: 12px; }
+.ai-suggestions { list-style: none; margin: 0; padding: 0; }

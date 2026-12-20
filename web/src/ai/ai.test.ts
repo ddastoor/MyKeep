@@ -4,6 +4,7 @@ import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { runTurn, systemPrompt } from './agent'
+import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
@@ -30,6 +31,10 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
       return parent
     },
     snapshot: async (note: Note, label: string) => { p.snapshots.push(`${note.id}:${label}`) },
+    merge: async (primaryId: string, otherIds: string[]) => {
+      const others = p.notesList.filter((n) => otherIds.includes(n.id))
+      p.notesList = p.notesList.map((n) => n.id === primaryId ? { ...n, body: [n.body, ...others.map((o) => o.body)].join('\n\n') } : otherIds.includes(n.id) ? { ...n, isTrashed: true } : n)
+    },
   }
   return p
 }
@@ -350,5 +355,63 @@ describe('AI key vault', () => {
     expect(vault.needsReseal(now)).toBe(false)
     expect(await vault.unseal(now, password)).toBe('AIzaOLD')
     vault.deleteKey()
+  })
+})
+
+describe('AI tools across notes', () => {
+  const DAY = 86_400_000
+  const now = new Date(2027, 2, 14, 10, 0).getTime() // a Sunday
+  it('gathers only readable notes, the right ones for each tool', () => {
+    const notes = [
+      newNote({ id: 'r', title: 'Dal recipe', body: 'Ingredients: 2 cups lentils, 1 tsp salt', updatedAt: now - DAY }),
+      newNote({ id: 'x', title: 'Bill', body: 'Paid ₹1,200 electricity', updatedAt: now - 2 * DAY }),
+      newNote({ id: 'l', title: 'Bank', body: 'Paid ₹9,999', isLocked: true, updatedAt: now }),
+      newNote({ id: 'u', title: '', body: 'call the plumber about the tap', updatedAt: now - 40 * DAY }),
+      newNote({ id: 'm', title: 'Last year', body: 'Holi with family', createdAt: new Date(2026, 2, 14, 9).getTime(), updatedAt: new Date(2026, 2, 14, 9).getTime() }),
+    ]
+    expect(gather('digest', notes, now).map((n) => n.id)).toEqual(['r', 'x'])
+    expect(gather('expenses', notes, now).map((n) => n.id)).toEqual(['x'])
+    expect(gather('titles', notes, now).map((n) => n.id)).toEqual(['u'])
+    expect(gather('memory', notes, now).map((n) => n.id)).toEqual(['m'])
+    expect(gather('grocery', notes, now, ['r', 'l']).map((n) => n.id)).toEqual(['r'])
+    expect(candidates('grocery', notes)[0].id).toBe('r')
+    expect(JSON.stringify(gather('tidy', notes, now))).not.toContain('9,999')
+    expect(buildContext('digest', gather('digest', notes, now), () => '', now)).toContain('[r] Dal recipe')
+  })
+  it('reads suggestions, keeping only known ids, and search filters', () => {
+    const r = parseWorkflowResult(JSON.stringify({ message: null, suggestions: [
+      { action: 'merge', ids: ['a', 'b'], reason: 'Same list' },
+      { action: 'archive', ids: ['zz'], reason: 'Unknown id' },
+      { action: 'title', ids: ['a'], value: 'Groceries', reason: 'List of food' },
+      { action: 'delete', ids: ['a'], reason: 'Never allowed' },
+    ], filters: { words: ['car'], from: '2026-03-01', to: '2026-03-31', type: 'banana' } }), new Set(['a', 'b']))!
+    expect(r.suggestions!.map((s) => s.action)).toEqual(['merge', 'title'])
+    expect(r.filters).toMatchObject({ words: ['car'], from: '2026-03-01', type: null, where: 'notes' })
+    const notes = [
+      newNote({ id: 'c1', title: 'Car service', createdAt: new Date(2026, 2, 10).getTime(), updatedAt: new Date(2026, 2, 10).getTime() }),
+      newNote({ id: 'c2', title: 'Car insurance', createdAt: new Date(2026, 5, 1).getTime(), updatedAt: new Date(2026, 5, 1).getTime() }),
+      newNote({ id: 'c3', title: 'Car secrets', isLocked: true, createdAt: new Date(2026, 2, 10).getTime(), updatedAt: new Date(2026, 2, 10).getTime() }),
+    ]
+    expect(applyFilters(r.filters!, notes, () => '').map((n) => n.id)).toEqual(['c1'])
+  })
+  it('approved suggestions run through the tools and undo together', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Milk', body: 'milk' }), newNote({ id: 'b', title: 'Milk 2', body: 'eggs' }), newNote({ id: 'c', title: '', body: 'x' })])
+    const fx = emptyEffects()
+    expect(await applySuggestion({ action: 'merge', ids: ['a', 'b'], value: null, from: null, color: null, reason: '' }, port, fx)).toBeNull()
+    expect(await applySuggestion({ action: 'title', ids: ['c'], value: 'Plumber', from: null, color: null, reason: '' }, port, fx)).toBeNull()
+    expect(port.notesList.find((n) => n.id === 'b')!.isTrashed).toBe(true)
+    expect(port.notesList.find((n) => n.id === 'c')!.title).toBe('Plumber')
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'b')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.id === 'a')!.body).toBe('milk')
+    expect(port.notesList.find((n) => n.id === 'c')!.title).toBe('')
+  })
+  it('the weekly digest is due once a week, from Sunday', () => {
+    expect(lastSunday(now)).toBe(new Date(2027, 2, 14).getTime())
+    expect(digestDue(true, 0, now)).toBe(true)
+    expect(digestDue(true, now - 3600_000, now)).toBe(false)
+    expect(digestDue(true, now - 2 * DAY, now)).toBe(true)
+    expect(digestDue(false, 0, now)).toBe(false)
+    expect(lastSunday(new Date(2027, 2, 17, 8).getTime())).toBe(new Date(2027, 2, 14).getTime())
   })
 })

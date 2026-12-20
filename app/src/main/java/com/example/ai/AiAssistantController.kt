@@ -66,6 +66,8 @@ class RepositoryAiPort(
 
     override suspend fun snapshot(noteId: String, label: String) = repository.recordSnapshot(noteId, label)
 
+    override suspend fun merge(primaryId: String, otherIds: List<String>) { repository.mergeNotes(primaryId, otherIds) }
+
     override suspend fun restore(before: NoteWithDetails) {
         val current = repository.getNoteOnce(before.note.id) ?: return
         repository.saveNoteEdits(before.note, before.sortedChecklist, recordVersion = true, versionLabel = "Undid AI change")
@@ -99,6 +101,10 @@ class AiAssistantController(
     private val keys: AiKeyStore,
     private val port: AiNotesPort,
     private val scope: CoroutineScope,
+    /** Puts a note in the Private Vault; false when there's no vault set up. */
+    private val lockNote: suspend (String) -> Boolean = { false },
+    /** Shows a message, with an Open button when a note id is given. */
+    private val onMessage: (String, String?) -> Unit = { _, _ -> },
     private val openNote: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -109,7 +115,45 @@ class AiAssistantController(
 
     init {
         scope.launch { keys.state.collect { if (!it.unlocked && (_state.value.entries.isNotEmpty() || history.isNotEmpty())) clear() } }
+        scope.launch { keys.state.collect { if (it.unlocked) maybeWeeklyDigest() } }
     }
+
+    // ---------------- AI tools ----------------
+    /** The port the AI tools read notes from and approve suggestions through. */
+    val notesPort: AiNotesPort get() = port
+
+    /** Saves an AI tool's answer as a note; returns its id and whether it went into the vault. */
+    suspend fun saveWorkflowNote(w: AiWorkflow, r: WorkflowResult, locked: Boolean): Pair<String, Boolean> {
+        val id = port.create(r.title ?: w.label, r.text.orEmpty(), r.items.orEmpty(), emptyList(), "DEFAULT", false, null)
+        return id to (locked && lockNote(id))
+    }
+
+    private var digestRunning = false
+    /** Makes this week's digest note when it's due, the key is unlocked and the user turned it on. */
+    fun maybeWeeklyDigest(now: Long = System.currentTimeMillis()) {
+        val s = keys.state.value
+        if (digestRunning || !AiWorkflows.digestDue(s.weeklyDigest, s.lastDigestAt, now)) return
+        val cfg = keys.config() ?: return
+        digestRunning = true
+        scope.launch {
+            try {
+                val r = AiWorkflows.run(cfg, AiWorkflow.DIGEST, port.notes(), port.tags(), now = now)
+                keys.markDigestMade(now)
+                val (id, _) = saveWorkflowNote(AiWorkflow.DIGEST, r, false)
+                onMessage("Your weekly digest is ready", id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NothingToDo) {
+                // Nothing written this week still counts as done.
+                keys.markDigestMade(now)
+            } catch (_: Exception) {
+                // A failed call tries again the next time the key is unlocked.
+            } finally {
+                digestRunning = false
+            }
+        }
+    }
+
 
     fun clear() {
         job?.cancel()

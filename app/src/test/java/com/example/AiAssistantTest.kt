@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiAgent
@@ -26,6 +27,9 @@ import com.example.ai.AiTools
 import com.example.ai.HttpReply
 import com.example.ai.OkHttpAi
 import com.example.ai.RepositoryAiPort
+import com.example.ai.AiWorkflow
+import com.example.ai.AiWorkflows
+import com.example.ai.SearchFilters
 import com.example.ai.ToolCall
 import com.example.ai.ToolResult
 import com.example.ai.TurnEffects
@@ -356,6 +360,73 @@ class AiAssistantTest {
         assertEquals(13, AiPreset.entries.count { it.group == AiPreset.Group.EVERYDAY })
     }
 
+    // ---------------- AI tools across notes ----------------
+
+    @Test
+    fun `the AI tools match the web's, word for word`() {
+        val file = listOf(java.io.File("../web/src/ai/workflows.ts"), java.io.File("web/src/ai/workflows.ts")).first { it.exists() }
+        val block = file.readText().substringAfter("export const WORKFLOWS: Workflow[] = [").substringBefore("\n]\n")
+        val web = Regex("""\{ id: '(\w+)', group: '([^']+)', icon: '\w+', output: '(\w+)', label: '((?:[^'\\]|\\.)*)', hint: '((?:[^'\\]|\\.)*)'(.*?),\n    instruction: '((?:[^'\\]|\\.)*)' \}""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(block).map { it.groupValues }.toList()
+        fun unescape(x: String) = x.replace("\\'", "'")
+        assertEquals(AiWorkflow.entries.map { it.id }, web.map { it[1] })
+        web.forEach { g ->
+            val w = AiWorkflow.entries.first { it.id == g[1] }
+            assertEquals(g[1], w.group.label, g[2])
+            assertEquals(g[1], w.output.name.lowercase(), g[3])
+            assertEquals(g[1], w.label, unescape(g[4]))
+            assertEquals(g[1], w.hint, unescape(g[5]))
+            assertEquals(g[1], w.instruction, unescape(g[7]))
+            assertEquals(g[1], w.pick, g[6].contains("pick: true"))
+        }
+    }
+
+    @Test
+    fun `AI tools gather only readable notes, read suggestions and filters, and approved changes undo`() = runBlocking {
+        val day = 86_400_000L
+        val now = java.util.Calendar.getInstance().apply { clear(); set(2027, 2, 14, 10, 0) }.timeInMillis
+        val r = repo.createNote(title = "Dal recipe", body = "Ingredients: 2 cups lentils, 1 tsp salt")
+        val bill = repo.createNote(title = "Bill", body = "Paid ₹1,200 electricity")
+        repo.createNote(title = "Bank", body = "Paid ₹9,999", isLocked = true)
+        val untitled = repo.createNote(title = "", body = "call the plumber about the tap")
+        val notes = port.notes().map { d -> d.copy(note = d.note.copy(updatedAt = now - day, createdAt = now - day)) }
+        assertEquals(setOf(r, bill, untitled), AiWorkflows.gather(AiWorkflow.DIGEST, notes, now).map { it.note.id }.toSet())
+        assertEquals(listOf(bill), AiWorkflows.gather(AiWorkflow.EXPENSES, notes, now).map { it.note.id })
+        assertEquals(listOf(untitled), AiWorkflows.gather(AiWorkflow.TITLES, notes, now).map { it.note.id })
+        assertEquals(listOf(r), AiWorkflows.gather(AiWorkflow.GROCERY, notes, now, listOf(r)).map { it.note.id })
+        assertEquals(r, AiWorkflows.candidates(AiWorkflow.GROCERY, notes).first().note.id)
+        assertFalse(AiWorkflows.buildContext(AiWorkflow.TIDY, AiWorkflows.gather(AiWorkflow.TIDY, notes, now), emptyList(), now).contains("9,999"))
+
+        val parsed = AiWorkflows.parse(
+            """{"suggestions":[{"action":"merge","ids":["$r","$bill"],"reason":"x"},{"action":"archive","ids":["zz"]},{"action":"title","ids":["$untitled"],"value":"Plumber"},{"action":"delete","ids":["$r"]}],"filters":{"words":["oil"],"from":"2026-03-01","type":"banana"}}""",
+            setOf(r, bill, untitled),
+        )!!
+        assertEquals(listOf("merge", "title"), parsed.suggestions!!.map { it.action })
+        assertEquals(SearchFilters(listOf("oil"), "2026-03-01", null, null, null, "notes"), parsed.filters)
+
+        val fx = TurnEffects()
+        assertNull(AiWorkflows.apply(parsed.suggestions!![1], port, fx))
+        assertEquals("Plumber", repo.getNoteOnce(untitled)!!.note.title)
+        AiTools.undo(fx, port)
+        assertEquals("", repo.getNoteOnce(untitled)!!.note.title)
+
+        assertEquals(java.util.Calendar.getInstance().apply { clear(); set(2027, 2, 14) }.timeInMillis, AiWorkflows.lastSunday(now + 3 * day))
+        assertTrue(AiWorkflows.digestDue(true, 0, now))
+        assertFalse(AiWorkflows.digestDue(true, now - 3_600_000, now))
+        assertTrue(AiWorkflows.digestDue(true, now - 2 * day, now))
+        assertFalse(AiWorkflows.digestDue(false, 0, now))
+    }
+
+    @Test
+    fun `smart search asks the model for filters and finds notes by words and dates`() = runBlocking {
+        repo.createNote(title = "Car service", body = "Oil change due")
+        repo.createNote(title = "Groceries", body = "Milk")
+        fakeHttp(geminiText("""{"filters":{"words":["oil"],"from":null,"to":null,"tag":null,"type":null,"where":"notes"}}"""))
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "AIzaKEY")
+        val res = AiWorkflows.run(cfg, AiWorkflow.SEARCH, port.notes(), port.tags(), input = "notes about the car")
+        assertEquals(listOf("Car service"), res.noteIds!!.map { id -> repo.getNoteOnce(id)!!.note.title })
+    }
+
     // ---------------- Key storage ----------------
 
     @Test
@@ -403,5 +474,33 @@ class AiAssistantTest {
         composeRule.onNodeWithTag("ai_unlock").assertExists()
         assertTrue(controller.state.value.entries.isEmpty())
         assertNotNull(keys.state.value.provider)
+    }
+
+    @Test
+    fun `AI tools show the digest first and saved as a note, titles are approved`() {
+        val keys = keyStore()
+        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
+        val controller = AiAssistantController(keys, port, scope) {}
+        val untitled = runBlocking { repo.createNote(title = "", body = "ring the plumber about the tap") }
+        fakeHttp(
+            geminiText("""{"title":"Weekly digest","text":"## This week\n- Plumber","items":null}"""),
+            geminiText("""{"suggestions":[{"action":"title","ids":["$untitled"],"value":"Call the plumber","reason":"About the plumber"}]}"""),
+        )
+        var opened: String? = null
+        composeRule.setContent {
+            AiAssistantScreen(keys, controller, runBlocking { repo.getAllNotesOnce() }, onBack = {}, onOpenNote = { opened = it }, onMessage = {})
+        }
+        composeRule.onNodeWithTag("ai_tools").performClick()
+        composeRule.onNodeWithTag("ai_tool_digest").performClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("ai_tool_result").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("ai_tool_save").performClick()
+        composeRule.waitUntil(5_000) { opened != null }
+        assertEquals("Weekly digest", runBlocking { repo.getNoteOnce(opened!!)!!.note.title })
+
+        composeRule.onNodeWithTag("ai_tools").performClick()
+        composeRule.onNodeWithTag("ai_tool_titles").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("ai_tool_approve").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("ai_tool_approve").performClick()
+        composeRule.waitUntil(5_000) { runBlocking { repo.getNoteOnce(untitled)!!.note.title } == "Call the plumber" }
     }
 }

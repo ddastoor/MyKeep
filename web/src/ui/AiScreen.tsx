@@ -16,6 +16,7 @@ import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 import { ConfirmDialog, Dialog, openNote } from './common'
 import { CameraDialog, canUseCamera, prepareImage } from './media'
+import { AiToolsDialog } from './AiToolsDialog'
 
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
@@ -78,16 +79,19 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
 export function AiScreen() {
   const ai = vault.useAiState()
   const [settings, setSettings] = useState(false)
+  const [tools, setTools] = useState(false)
   if (!ai.sealed) return <AiSetup />
   return (
     <div data-testid="ai-screen" className="ai-screen">
       <div className="row" style={{ alignItems: 'center', gap: 8 }}>
         <h1 className="page-title" style={{ flex: 1 }}>AI assistant</h1>
+        {ai.unlocked && <button type="button" className="btn tonal" title="AI tools: digest, plan my day, tidy-up, expenses, smart search…" data-testid="ai-tools" onClick={() => setTools(true)}><Icon name="dashboard" size={18} />AI tools</button>}
         {ai.unlocked && <button type="button" className="icon-btn" aria-label="Lock the AI key" title="Lock" data-testid="ai-lock" onClick={() => vault.lock()}><Icon name="lock" /></button>}
         <button type="button" className="icon-btn" aria-label="AI settings" title="AI settings" data-testid="ai-settings" onClick={() => setSettings(true)}><Icon name="settings" /></button>
       </div>
       {ai.unlocked ? <AiChat /> : <AiUnlock />}
       {settings && <AiSettingsDialog onClose={() => setSettings(false)} />}
+      {tools && <AiToolsDialog onClose={() => setTools(false)} />}
     </div>
   )
 }

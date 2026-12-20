@@ -224,3 +224,45 @@ test('sensitive data alert offers to lock a note with a password, and can be dis
   await page.getByTestId('sensitive-dismiss').click()
   await expect(page.getByTestId('sensitive-alert')).toHaveCount(0)
 })
+
+test('AI tools: a digest is saved as a note, auto-titles are approved and undone, smart search finds by date', async ({ page }) => {
+  await fresh(page)
+  // Answers each tool from what it was sent, so suggestions can use the real note ids.
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = JSON.stringify(req.postDataJSON())
+    let answer: unknown
+    if (body.includes('weekly digest')) answer = { title: 'Weekly digest · this week', text: '## This week\n- Plumber and the car', items: null }
+    else if (body.includes('have no title')) {
+      const id = /\[([\w-]+)\] \(untitled\)/.exec(body)![1]
+      answer = { suggestions: [{ action: 'title', ids: [id], value: 'Call the plumber', reason: 'About the plumber' }] }
+    } else answer = { filters: { words: ['oil'], from: '2020-01-01', to: '2099-12-31', tag: null, type: null, where: 'notes' } }
+    await route.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] } })
+  })
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, '', 'ring the plumber about the dripping tap')
+  await newTextNote(page, 'Car service', 'Oil change due')
+  await page.goto('./#/ai')
+  await page.getByTestId('ai-tools').click()
+  await page.getByTestId('ai-tool-digest').click()
+  await expect(page.getByTestId('ai-tool-result')).toContainText('Plumber and the car')
+  await page.getByTestId('ai-tool-save').click()
+  await expect(page.getByTestId('ai-tools-dialog')).toHaveCount(0)
+
+  await page.getByTestId('ai-tools').click()
+  await page.getByTestId('ai-tool-titles').click()
+  await expect(page.getByTestId('ai-tool-suggestions')).toContainText('Call the plumber')
+  await page.getByTestId('ai-tool-approve').click()
+  await expect(page.getByTestId('ai-tool-suggestions')).toContainText('Done')
+  await page.getByTestId('ai-tool-undo').click()
+  await expect(page.getByTestId('ai-tool-body')).toContainText('Undone')
+  await page.getByRole('button', { name: 'Back' }).click()
+
+  await page.getByTestId('ai-tool-search').click()
+  await page.getByTestId('ai-tool-input').fill('notes about the car')
+  await page.getByTestId('ai-tool-run').click()
+  await expect(page.getByTestId('ai-tool-hit')).toHaveCount(1)
+  await expect(page.getByTestId('ai-tool-hit')).toContainText('Car service')
+})

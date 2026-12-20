@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.TipsAndUpdates
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -173,6 +174,7 @@ fun AiAssistantScreen(
 ) {
     val state by keys.state.collectAsState()
     var settings by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
     LaunchedEffect(state.unlocked) {
         while (state.unlocked) { delay(30_000); keys.lockIfIdle() }
     }
@@ -180,6 +182,7 @@ fun AiAssistantScreen(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(if (state.configured) "AI assistant" else "Add an AI key", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (state.unlocked) IconButton(onClick = { tools = true }, modifier = Modifier.testTag("ai_tools")) { Icon(Icons.Default.Dashboard, contentDescription = "AI tools") }
             if (state.unlocked) IconButton(onClick = { keys.lock() }, modifier = Modifier.testTag("ai_lock")) { Icon(Icons.Default.Lock, contentDescription = "Lock the AI key") }
             if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
         }
@@ -189,6 +192,7 @@ fun AiAssistantScreen(
             else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal)
         }
     }
+    if (tools) AiToolsSheet(keys, controller, notes, onOpenNote, onMessage, onDismiss = { tools = false })
     if (settings) AiSettingsDialog(keys, onClose = { settings = false }, onDeleted = { controller.clear(); onMessage("AI key deleted") })
 }
 

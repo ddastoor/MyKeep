@@ -86,6 +86,10 @@ data class AiKeyState(
     val savedPrompts: List<String> = emptyList(),
     /** Thinking effort picked for each model, keyed "provider:model". */
     val efforts: Map<String, String> = emptyMap(),
+    /** Make the weekly digest note by itself every Sunday (when the key is unlocked). */
+    val weeklyDigest: Boolean = false,
+    /** When the last automatic weekly digest was made. */
+    val lastDigestAt: Long = 0L,
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -118,6 +122,8 @@ class AiKeyStore(
         efforts = prefs.getString(K_EFFORTS, null)?.let { s ->
             runCatching { JSONObject(s).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrNull()
         }.orEmpty(),
+        weeklyDigest = prefs.getBoolean(K_WEEKLY_DIGEST, false),
+        lastDigestAt = prefs.getLong(K_LAST_DIGEST, 0L),
     )
     private fun emit() { _state.value = read() }
 
@@ -194,6 +200,16 @@ class AiKeyStore(
         emit()
     }
 
+    fun setWeeklyDigest(on: Boolean) {
+        prefs.edit().putBoolean(K_WEEKLY_DIGEST, on).apply()
+        emit()
+    }
+
+    fun markDigestMade(at: Long) {
+        prefs.edit().putLong(K_LAST_DIGEST, at).apply()
+        emit()
+    }
+
     fun removePrompt(prompt: String) = writePrompts(_state.value.savedPrompts.filter { it != prompt })
 
     private fun writePrompts(list: List<String>) {
@@ -222,6 +238,8 @@ class AiKeyStore(
         private const val K_IDLE = "idle_minutes"
         private const val K_PROMPTS = "saved_prompts"
         private const val K_EFFORTS = "efforts"
+        private const val K_WEEKLY_DIGEST = "weekly_digest"
+        private const val K_LAST_DIGEST = "last_digest_at"
 
         fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 

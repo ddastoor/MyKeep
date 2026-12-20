@@ -35,6 +35,8 @@ interface AiNotesPort {
     suspend fun snapshot(noteId: String, label: String)
     /** Puts a note back exactly as [before] (content, flags, reminder and tags). */
     suspend fun restore(before: NoteWithDetails)
+    /** Merges [otherIds] into [primaryId] (text, list, tags, attachments); the others go to Trash. */
+    suspend fun merge(primaryId: String, otherIds: List<String>)
 }
 
 class TurnEffects {
@@ -277,6 +279,9 @@ object AiTools {
     private fun err(message: String) = JSONObject().put("error", message)
     private fun quote(d: NoteWithDetails) = "“${title(d)}”"
     private fun TurnEffects.source(id: String) { if (id !in sources) sources += id }
+
+    /** Keeps a note's state so Undo can put it back (and a "Before AI" version of its content). */
+    suspend fun rememberBefore(fx: TurnEffects, d: NoteWithDetails, port: AiNotesPort) = remember(fx, d, port, content = true)
 
     private suspend fun remember(fx: TurnEffects, d: NoteWithDetails, port: AiNotesPort, content: Boolean = false) {
         if (fx.before.any { it.note.id == d.note.id } || d.note.id in fx.created) return

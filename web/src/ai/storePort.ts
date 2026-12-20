@@ -10,4 +10,5 @@ export const storePort: NotesPort = {
   save: async (note, label) => { await store.saveNote(note, { recordVersion: true, label }) },
   ensureTag: (path) => store.ensureTagPath(path),
   snapshot: (note, label) => store.snapshotVersion(note, label),
+  merge: (primaryId, otherIds) => store.mergeInto(primaryId, otherIds),
 }

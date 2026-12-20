@@ -19,6 +19,8 @@ export interface NotesPort {
   ensureTag(path: string): Promise<Tag | null>
   /** Keeps the note's current state in its history before the AI changes it. */
   snapshot(note: Note, label: string): Promise<void>
+  /** Merges [otherIds] into [primaryId] (text, list, tags, attachments); the others go to Trash. */
+  merge(primaryId: string, otherIds: string[]): Promise<void>
 }
 
 export interface TurnEffects {
@@ -265,6 +267,8 @@ function findTagIds(port: NotesPort, names: string[]): string[] {
   return port.tags().filter((t) => lower.includes(t.name.toLowerCase()) || lower.includes(port.tagPath(t.id).toLowerCase().replace(/ › /g, '/'))).map((t) => t.id)
 }
 
+/** Keeps a note's state so Undo can put it back (and a "Before AI" version of its content). */
+export const rememberBefore = (fx: TurnEffects, n: Note, port: NotesPort) => remember(fx, n, port, true)
 async function remember(fx: TurnEffects, n: Note, port: NotesPort, content = false) {
   if (fx.before.some((b) => b.id === n.id) || fx.created.includes(n.id)) return
   fx.before.push(structuredClone(n))
