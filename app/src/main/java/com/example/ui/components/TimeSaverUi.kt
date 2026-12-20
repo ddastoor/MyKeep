@@ -87,10 +87,14 @@ fun QuickSwitcherDialog(
     }
     var sel by remember(text) { mutableStateOf(0) }
     val total = hits.size + commands.size
+    // Commands go first when one matches well or no note title has the text; otherwise after the notes.
+    val cmdFirst = only || com.example.ui.AppCommands.commandsFirst(text, commands, hits.map { it.details.note.title })
+    val noteBase = if (cmdFirst) commands.size else 0
+    val cmdBase = if (cmdFirst) 0 else hits.size
     fun choose(i: Int) {
         when {
-            i < hits.size -> onOpen(hits[i].details)
-            i < total -> onRunCommand(commands[i - hits.size].id)
+            i >= noteBase && i < noteBase + hits.size -> onOpen(hits[i - noteBase].details)
+            i >= cmdBase && i < cmdBase + commands.size -> onRunCommand(commands[i - cmdBase].id)
             !only && text.isNotBlank() -> onCreate(text.trim())
         }
     }
@@ -98,7 +102,7 @@ fun QuickSwitcherDialog(
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (only) "Find a command" else "Jump to a note") },
+        title = { Text(if (only) "Find a command" else "Jump to a note or command") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -123,8 +127,25 @@ fun QuickSwitcherDialog(
                         .testTag("switcher_input"),
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp).testTag("switcher_results")) {
-                    items(hits.size, key = { hits[it].details.note.id }) { index ->
-                        val hit = hits[index]
+                    val commandItems: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+                        if (commands.isNotEmpty()) {
+                            item(key = "commands_header") {
+                                Text("Commands", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+                            }
+                            items(commands.size, key = { "cmd:" + commands[it].id }) { j ->
+                                CommandRow(commands[j], highlighted = cmdBase + j == sel, onClick = { onRunCommand(commands[j].id) })
+                            }
+                        }
+                    }
+                    if (cmdFirst) commandItems()
+                    if (hits.isNotEmpty() && text.isNotBlank()) {
+                        item(key = "notes_header") {
+                            Text("Notes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+                        }
+                    }
+                    items(hits.size, key = { hits[it].details.note.id }) { j ->
+                        val index = noteBase + j
+                        val hit = hits[j]
                         val n = hit.details.note
                         val title = n.title.trim().ifBlank {
                             n.body.lineSequence().firstOrNull()?.take(60)?.trim().orEmpty()
@@ -163,14 +184,7 @@ fun QuickSwitcherDialog(
                             }
                         }
                     }
-                    if (commands.isNotEmpty()) {
-                        item(key = "commands_header") {
-                            Text("Commands", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
-                        }
-                        items(commands.size, key = { "cmd:" + commands[it].id }) { j ->
-                            CommandRow(commands[j], highlighted = hits.size + j == sel, onClick = { onRunCommand(commands[j].id) })
-                        }
-                    }
+                    if (!cmdFirst) commandItems()
                     if (!only && text.isNotBlank()) {
                         item(key = "create") {
                             Row(

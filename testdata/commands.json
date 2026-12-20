@@ -85,6 +85,11 @@
     { "query": "drawing", "first": "new_sketch" },
     { "query": "settings", "first": "go_settings" },
     { "query": "vault", "first": "go_vault" },
+    { "query": "imort keep", "first": "go_import" },
+    { "query": "import keep", "first": "go_import" },
+    { "query": "staistics", "first": "go_stats" },
+    { "query": "kanbn", "first": "go_board" },
+    { "query": "setings", "first": "go_settings" },
     { "query": "zzqqxx", "first": null }
   ]
 }

@@ -69,7 +69,54 @@ export function score(c: AppCommand, query: string): number {
   if (qw.length && qw.every((w) => all.some((x) => x.startsWith(w)))) return 400
   const hay = [t, ...ks, normalize(c.group)].join(' ')
   if (qw.length && qw.every((w) => hay.includes(w))) return 200
+  // Typos, like IntelliJ: every word close to a word of the command ("imort keep", "staistics").
+  if (qw.length && qw.every((w) => all.some((x) => x.startsWith(w)) || closeTo(w, all))) return 150
+  // Letters in order, close together ("imprt", "ntsly"), in the title or a keyword.
+  const squeezed = qw.join('')
+  if (squeezed.length >= 3 && [t, ...ks].some((x) => compactSubsequence(squeezed, x))) return 120
   return 0
+}
+
+/** Edit distance with swaps (optimal string alignment). */
+export function editDistance(a: string, b: string): number {
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
+  for (let j = 1; j <= b.length; j++) d[0][j] = j
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
+    }
+  }
+  return d[a.length][b.length]
+}
+
+/** True when [w] (4+ letters) is one typo (two for 7+) from a word, or from the start of one. */
+function closeTo(w: string, words: string[]): boolean {
+  if (w.length < 4) return false
+  const max = w.length >= 7 ? 2 : 1
+  return words.some((x) => editDistance(w, x) <= max || (x.length > w.length && editDistance(w, x.slice(0, w.length)) <= max))
+}
+
+/** [q]'s letters appear in [text] in order, within twice its length. */
+function compactSubsequence(q: string, text: string): boolean {
+  for (let start = text.indexOf(q[0]); start >= 0; start = text.indexOf(q[0], start + 1)) {
+    let i = 0
+    let j = start
+    while (j < text.length && i < q.length && j - start < q.length * 2) { if (text[j] === q[i]) i++; j++ }
+    if (i === q.length) return true
+  }
+  return false
+}
+
+/**
+ * Whether commands go above notes in Ctrl+K: when the best command matches well, or no note's
+ * title contains what was typed (then the notes found are weak, body or letter matches).
+ */
+export function commandsFirst(query: string, commands: AppCommand[], noteTitles: string[]): boolean {
+  if (!commands.length) return false
+  const q = normalize(stripCommandPrefix(query))
+  return score(commands[0], q) >= 400 || !noteTitles.some((t) => normalize(t).includes(q))
 }
 
 /** True when the query asks for commands only ("> theme"). */

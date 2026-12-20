@@ -6,7 +6,7 @@ import { isPrivate, type Note } from '../model'
 import { rankForSwitcher, readAloudChunks } from '../domain/timeSavers'
 import { Dialog, copyText, openNote } from './common'
 import { Icon } from './Icon'
-import { commandsOnly, searchCommands } from '../commands'
+import { commandsFirst, commandsOnly, searchCommands } from '../commands'
 import { CommandRowBody } from './SearchEverywhere'
 
 // ---------------- Quick switcher (Ctrl+K) ----------------
@@ -16,8 +16,11 @@ export function QuickSwitcher({ onClose, onCreate, onRun, initial = '', ai = fal
   const [sel, setSel] = useState(0)
   const only = commandsOnly(q)
   const hits = useMemo(() => (only ? [] : rankForSwitcher(notes, q)), [notes, q, only])
-  // Commands come after the notes (first when the query starts with ">"), like Search Everywhere.
   const commands = useMemo(() => (q.trim() ? searchCommands(q, { ai, limit: only ? 50 : 5 }) : []), [q, ai, only])
+  // Commands go first when one matches well or no note title has the text; otherwise after the notes.
+  const cmdFirst = only || commandsFirst(q, commands, hits.map((h) => h.note.title))
+  const noteBase = cmdFirst ? commands.length : 0
+  const cmdBase = cmdFirst ? 0 : hits.length
   const listRef = useRef<HTMLDivElement>(null)
   const canCreate = !only && q.trim().length > 0
   const total = hits.length + commands.length + (canCreate ? 1 : 0)
@@ -25,13 +28,13 @@ export function QuickSwitcher({ onClose, onCreate, onRun, initial = '', ai = fal
   useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-index="${sel}"]`)?.scrollIntoView({ block: 'nearest' }) }, [sel])
   const choose = (i: number) => {
     onClose()
-    if (i < hits.length) openNote(hits[i].note.id)
-    else if (i < hits.length + commands.length) onRun(commands[i - hits.length].id)
+    if (i >= noteBase && i < noteBase + hits.length) openNote(hits[i - noteBase].note.id)
+    else if (i >= cmdBase && i < cmdBase + commands.length) onRun(commands[i - cmdBase].id)
     else if (canCreate) onCreate(q.trim())
   }
   const createIndex = hits.length + commands.length
   return (
-    <Dialog title={only ? 'Find a command' : 'Jump to a note'} onClose={onClose} testId="quick-switcher">
+    <Dialog title={only ? 'Find a command' : 'Jump to a note or command'} onClose={onClose} testId="quick-switcher">
       <input className="input" autoFocus placeholder="Type a few letters of a note, or > for commands…" value={q} aria-label="Find a note or command" data-testid="switcher-input"
         role="combobox" aria-expanded="true" aria-controls="switcher-list" aria-activedescendant={total ? `switcher-${sel}` : undefined}
         onChange={(e) => setQ(e.target.value)}
@@ -41,17 +44,29 @@ export function QuickSwitcher({ onClose, onCreate, onRun, initial = '', ai = fal
           else if (e.key === 'Enter') { e.preventDefault(); if (total) choose(sel) }
         }} />
       <div className="switcher-list" id="switcher-list" role="listbox" ref={listRef} aria-label="Notes and commands">
-        {hits.map((h, i) => <SwitcherRow key={h.note.id} n={h.note} index={i} active={i === sel} onPick={() => choose(i)} onHover={() => setSel(i)} />)}
-        {commands.length > 0 && <div className="se-section" role="presentation">Commands</div>}
-        {commands.map((c, j) => {
-          const i = hits.length + j
-          return (
-            <button key={c.id} type="button" role="option" id={`switcher-${i}`} data-index={i} aria-selected={sel === i} data-testid="switcher-command"
-              className={`switcher-row${sel === i ? ' on' : ''}`} onClick={() => choose(i)} onMouseMove={() => setSel(i)}>
-              <CommandRowBody c={c} />
-            </button>
+        {(() => {
+          const noteRows = hits.length > 0 && (
+            <div key="notes" role="presentation">
+              {q.trim() && <div className="se-section" role="presentation">Notes</div>}
+              {hits.map((h, j) => <SwitcherRow key={h.note.id} n={h.note} index={noteBase + j} active={noteBase + j === sel} onPick={() => choose(noteBase + j)} onHover={() => setSel(noteBase + j)} />)}
+            </div>
           )
-        })}
+          const commandRows = commands.length > 0 && (
+            <div key="commands" role="presentation">
+              <div className="se-section" role="presentation">Commands</div>
+              {commands.map((c, j) => {
+                const i = cmdBase + j
+                return (
+                  <button key={c.id} type="button" role="option" id={`switcher-${i}`} data-index={i} aria-selected={sel === i} data-testid="switcher-command"
+                    className={`switcher-row command-row${sel === i ? ' on' : ''}`} onClick={() => choose(i)} onMouseMove={() => setSel(i)}>
+                    <CommandRowBody c={c} />
+                  </button>
+                )
+              })}
+            </div>
+          )
+          return cmdFirst ? [commandRows, noteRows] : [noteRows, commandRows]
+        })()}
         {canCreate && (
           <button type="button" role="option" id={`switcher-${createIndex}`} data-index={createIndex} aria-selected={sel === createIndex}
             className={`switcher-row${sel === createIndex ? ' on' : ''}`} onClick={() => choose(createIndex)} onMouseMove={() => setSel(createIndex)}>
