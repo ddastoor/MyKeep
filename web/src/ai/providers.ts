@@ -86,7 +86,16 @@ function geminiSchema(s: JsonSchema): Record<string, unknown> {
   return out
 }
 
-export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+/**
+ * Gemini 3 models (and the -latest aliases that point at them) think at "high" unless told
+ * otherwise, which on a free key can take minutes per tool round. Notes work needs little
+ * reasoning, so ask for "low", the same as the effort we ask of Claude.
+ */
+export function geminiLowThinking(model: string): boolean {
+  return /^gemini-(3|flash-latest|flash-lite-latest|pro-latest)/.test(model)
+}
+
+export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, lowThinking = false) {
   const contents: unknown[] = []
   for (const m of messages) {
     if (m.role === 'user') {
@@ -101,7 +110,10 @@ export function geminiRequest(system: string, messages: AiMessage[], tools: Tool
   }
   const body: Record<string, unknown> = { systemInstruction: { parts: [{ text: system }] }, contents }
   if (tools.length) body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }]
-  if (json) body.generationConfig = { responseMimeType: 'application/json' }
+  const gen: Record<string, unknown> = {}
+  if (json) gen.responseMimeType = 'application/json'
+  if (lowThinking) gen.thinkingConfig = { thinkingLevel: 'low' }
+  if (Object.keys(gen).length) body.generationConfig = gen
   return body
 }
 
@@ -227,28 +239,82 @@ export function explainError(provider: ProviderId, status: number, body: string)
   return `${name} error ${status}${detail ? `: ${detail}` : ''}`
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** How long one request may take before we give up on it (and retry once). */
+export let REQUEST_TIMEOUT_MS = 60_000
+export function setRequestTimeoutForTests(ms: number) { REQUEST_TIMEOUT_MS = ms }
+
+/** Waits, but stops early (with an AbortError) when the user presses Stop. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return }
+    const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
+    const onAbort = () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export function timeoutMessage(provider: ProviderId, model: string): string {
+  const name = providerInfo(provider).name
+  const faster = provider === 'gemini' ? ' such as gemini-flash-lite-latest' : ''
+  return `${name} didn't answer within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} seconds (model ${model}). It may be busy: try again, or pick a faster model${faster} in AI settings.`
+}
 
 async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal): Promise<any> {
   const { url, headers } = endpoint(cfg, model)
-  // Retries on rate limits and server hiccups, waiting as long as the provider asks.
+  // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
+  let timeouts = 0
   for (let attempt = 0; ; attempt++) {
-    let res: Response
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    // Each request gets its own deadline, so a provider that never answers can't leave the
+    // assistant on "Thinking…" forever. Stop still aborts it straight away.
+    const ctl = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; ctl.abort() }, REQUEST_TIMEOUT_MS)
+    const onAbort = () => ctl.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      res = await httpFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal })
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e
-      throw new AiError("Couldn't reach the AI service. Check your connection.")
+      let res: Response
+      let text: string
+      try {
+        res = await httpFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctl.signal })
+        if (res.ok) return await res.json()
+        text = await res.text()
+      } catch (e) {
+        if (timedOut) {
+          if (timeouts++ < 1) continue
+          throw new AiError(timeoutMessage(cfg.provider, model), 408)
+        }
+        if ((e as Error).name === 'AbortError') throw e
+        throw new AiError("Couldn't reach the AI service. Check your connection.")
+      }
+      const retryable = res.status === 429 || res.status === 503 || res.status === 529 || res.status === 500
+      if (retryable && attempt < 2) {
+        const after = Number(res.headers.get('retry-after'))
+        clearTimeout(timer)
+        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : 1500 * (attempt + 1), signal)
+        continue
+      }
+      throw new AiError(explainError(cfg.provider, res.status, text), res.status)
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
     }
-    if (res.ok) return res.json()
-    const text = await res.text()
-    const retryable = res.status === 429 || res.status === 503 || res.status === 529 || res.status === 500
-    if (retryable && attempt < 2) {
-      const after = Number(res.headers.get('retry-after'))
-      await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : 1500 * (attempt + 1))
-      continue
+  }
+}
+
+/** Gemini models that turn out not to accept a thinking level; asked again without one. */
+const noThinkingLevel = new Set<string>()
+
+async function callGemini(cfg: AiConfig, model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, signal?: AbortSignal): Promise<ModelReply> {
+  const low = geminiLowThinking(model) && !noThinkingLevel.has(model)
+  try {
+    return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, low), signal))
+  } catch (e) {
+    if (low && e instanceof AiError && e.status === 400 && /thinking/i.test(e.message)) {
+      noThinkingLevel.add(model)
+      return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, false), signal))
     }
-    throw new AiError(explainError(cfg.provider, res.status, text), res.status)
+    throw e
   }
 }
 
@@ -257,7 +323,7 @@ export async function callModel(cfg: AiConfig, system: string, messages: AiMessa
   const model = cfg.model || providerInfo(cfg.provider).defaultModel
   const json = !!opts.json
   switch (cfg.provider) {
-    case 'gemini': return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json), opts.signal))
+    case 'gemini': return callGemini(cfg, model, system, messages, tools, json, opts.signal)
     case 'openai': return openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json), opts.signal))
     case 'anthropic': return anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json), opts.signal))
   }
