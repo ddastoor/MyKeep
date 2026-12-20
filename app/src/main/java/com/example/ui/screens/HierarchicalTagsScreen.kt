@@ -113,24 +113,19 @@ fun HierarchicalTagsScreen(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
+          // Same header as the other screens (back, serif title, action); the hint sits on its own line
+          // under the title instead of being squeezed beside the button.
+          Column(Modifier.fillMaxWidth().statusBarsPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("tags_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Tags", style = MaterialTheme.typography.headlineSmall)
-                    if (!crampedHeader) Text(
-                        "Nest tags infinitely — parent tags roll up all sub-tags.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text("Tags", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 if (crampedHeader) {
                     FilledIconButton(
                         onClick = {
@@ -159,6 +154,13 @@ fun HierarchicalTagsScreen(
                     }
                 }
             }
+            if (!crampedHeader) Text(
+                "Nest tags like folders: a note tagged Work › Projects also shows under Work.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 64.dp, end = 16.dp, bottom = 8.dp),
+            )
+          }
         }
     ) { innerPadding ->
         if (visibleNodes.isEmpty()) {

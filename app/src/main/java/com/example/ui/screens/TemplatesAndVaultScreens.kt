@@ -302,7 +302,7 @@ fun VaultSecurityScreen(
                 IconButton(onClick = onBack, modifier = Modifier.testTag("vault_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Private Vault Security", style = MaterialTheme.typography.headlineSmall)
+                Text("Private vault", style = MaterialTheme.typography.headlineSmall)
             }
         }
     ) { innerPadding ->

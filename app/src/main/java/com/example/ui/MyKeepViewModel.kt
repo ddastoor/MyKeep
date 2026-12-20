@@ -770,7 +770,7 @@ class MyKeepViewModel(
         viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
             if (locked && !prefs.hasVaultPin) {
-                emitMessage("Set up the Private Vault first (menu › Private Vault Security)")
+                emitMessage("Set up the Private Vault first (menu › Private vault)")
                 return@launch
             }
             val notes = repository.getAllNotesOnce().filter { it.note.id in ids && !it.note.isSensitive && it.note.isLocked != locked }

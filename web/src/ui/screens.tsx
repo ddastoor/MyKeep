@@ -32,7 +32,7 @@ export function TagsScreen() {
   return (
     <div>
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <h1 className="page-title">Hierarchical tags</h1>
+        <h1 className="page-title">Tags</h1>
         <button type="button" className="btn primary" data-testid="new-tag" onClick={() => setEditing('new')}><Icon name="add" size={18} /><span>New tag</span></button>
       </div>
       <p className="page-sub">Nest tags like folders: a note tagged <em>Work › Projects</em> also shows under <em>Work</em>. Type <code className="inline">Work/Projects/Q4</code> to create a whole path.</p>
@@ -103,7 +103,7 @@ export function TemplatesScreen({ dark }: { dark: boolean }) {
   return (
     <div>
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <h1 className="page-title">Smart templates</h1>
+        <h1 className="page-title">Templates</h1>
         <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
           <Icon name="add" size={18} /><span>New template</span>
         </button>

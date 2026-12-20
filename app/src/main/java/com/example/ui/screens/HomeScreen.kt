@@ -1574,6 +1574,17 @@ private fun MetaPill(
     }
 }
 
+private data class EmptyCopy(val icon: androidx.compose.ui.graphics.vector.ImageVector, val title: String, val body: String)
+
+/** What an empty list says. Kept word for word with the web app (NotesView.tsx, emptyCopy). */
+private fun emptyStateCopy(section: NavSection, hasFilters: Boolean): EmptyCopy = when {
+    hasFilters -> EmptyCopy(Icons.Default.Search, "No matching notes", "Try other words, or clear the filters.")
+    section == NavSection.ARCHIVE -> EmptyCopy(Icons.Default.Archive, "Nothing archived", "Archive notes you want to keep but not see every day. They stay searchable.")
+    section == NavSection.TRASH -> EmptyCopy(Icons.Default.Delete, "Trash is empty", "Notes you delete wait here for a while, so a slip is never final.")
+    section == NavSection.REMINDERS -> EmptyCopy(Icons.Default.Alarm, "No reminders yet", "Add a time or a place to any note and MyKeep will remind you.")
+    else -> EmptyCopy(Icons.Default.Add, "Your notebook is quiet", "Take a note, a checklist, a sketch or a voice note.")
+}
+
 @Composable
 private fun EmptyNotesState(
     section: NavSection,
@@ -1589,36 +1600,44 @@ private fun EmptyNotesState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_empty_notes_1797627019239),
-            contentDescription = "Editorial notebook illustration",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(width = 220.dp, height = 165.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
-        )
+        // The notebook illustration greets an empty notebook; every other empty list gets a quiet
+        // icon in a soft circle, so each screen says what it is at a glance. Same copy on the web.
+        val copy = emptyStateCopy(section, hasFilters)
+        if (section == NavSection.NOTES && !hasFilters) {
+            Image(
+                painter = painterResource(id = R.drawable.img_empty_notes_1797627019239),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 220.dp, height = 165.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
+            )
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(88.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Icon(copy.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(36.dp))
+            }
+        }
         Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = when {
-                hasFilters -> "No matching notes"
-                section == NavSection.ARCHIVE -> "Archive is clear"
-                section == NavSection.TRASH -> "Trash is empty"
-                section == NavSection.REMINDERS -> "No active reminders"
-                else -> "Your notebook is quiet"
-            },
+            text = copy.title,
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = when {
-                hasFilters -> "Try clearing your search, color, or hierarchical tag filters."
-                section == NavSection.REMINDERS -> "Attach a time or GPS location arrival reminder to any note."
-                else -> "Capture a note in Edit mode, read safely in Read-Only mode, or bring your Google Keep archive from Takeout."
-            },
+            text = copy.body,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp),
         )
         if (section == NavSection.NOTES && !hasFilters) {
             Spacer(modifier = Modifier.height(20.dp))
@@ -1630,13 +1649,13 @@ private fun EmptyNotesState(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("New Note")
+                    Text("New note")
                 }
                 OutlinedButton(
                     onClick = onOpenTakeoutImport,
                     modifier = Modifier.testTag("empty_import_takeout_button"),
                 ) {
-                    Text("Import Takeout")
+                    Text("Import from Keep")
                 }
             }
         }

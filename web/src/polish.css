@@ -85,3 +85,9 @@ a.btn { text-decoration: none; }
   .ai-input .ai-presets-btn { padding: 0 10px; }
   .ai-input .btn.primary { padding: 8px 16px; }
 }
+
+/* Empty lists: a quiet icon in a soft circle (the notebook illustration is kept for an empty notebook). */
+.empty-icon {
+  display: grid; place-items: center; width: 88px; height: 88px; border-radius: 50%; margin-bottom: 16px;
+  background: var(--secondary-container); color: var(--on-secondary-container);
+}

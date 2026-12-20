@@ -168,7 +168,7 @@ fun DriveAndCrossAppSyncScreen(
                 IconButton(onClick = onBack, modifier = Modifier.testTag("sync_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Drive & Cross-App Sync", style = MaterialTheme.typography.headlineSmall)
+                Text("Google Drive sync", style = MaterialTheme.typography.headlineSmall)
             }
         }
     ) { innerPadding ->
@@ -206,7 +206,7 @@ fun DriveAndCrossAppSyncScreen(
                             modifier = Modifier.size(28.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Google Drive AppData Storage", style = MaterialTheme.typography.titleMedium)
+                            Text("Private Google Drive folder", style = MaterialTheme.typography.titleMedium)
                             val subtitle = when (syncStatus) {
                                 is DriveSyncStatus.Syncing -> "Syncing with your Google Drive appDataFolder…"
                                 is DriveSyncStatus.Synced -> {
