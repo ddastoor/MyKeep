@@ -363,7 +363,7 @@ export function ImportScreen() {
             try { const n = await importJsonBundle(f); store.toast(`Restored ${n} notes`) } catch { store.toast("That file isn't a MyKeep backup") }
           }} />
           <h3 style={{ marginTop: 18 }}>Markdown</h3>
-          <p className="muted">Every note as a Markdown file (Obsidian-friendly), with images and audio in an attachments folder.</p>
+          <p className="muted">Every note as a Markdown file (Obsidian-friendly), with images, recordings and videos in an attachments folder. Plain files any app can open, so your notes outlive MyKeep.</p>
           <button type="button" className="btn" onClick={async () => { const skipped = await exportMarkdownZip(); if (skipped) store.toast(`${skipped} locked note${skipped === 1 ? ' was' : 's were'} left out. Unlock them to include them.`) }}>
             <Icon name="download" size={18} /><span>Download Markdown .zip</span>
           </button>
