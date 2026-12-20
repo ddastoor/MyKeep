@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiAgent
+import com.example.ai.AiApproval
 import com.example.ai.AiAssistantController
 import com.example.ai.AiAssistantScreen
 import com.example.ai.AiConfig
@@ -34,6 +35,8 @@ import com.example.ai.ToolCall
 import com.example.ai.ToolResult
 import com.example.ai.TurnEffects
 import com.example.data.local.MyKeepDatabase
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
 import com.example.data.local.NoteType
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
@@ -159,6 +162,112 @@ class AiAssistantTest {
         assertTrue(after.versions.any { it.changeLabel == "Before AI" })
         AiTools.undo(fx, port)
         assertEquals(listOf("Milk", "Eggs"), repo.getNoteOnce(id)!!.sortedChecklist.map { it.text })
+    }
+
+    @Test
+    fun `merges notes into a new one keeping ticks, images and tags, trashes the originals, and undoes`() = runBlocking {
+        val tag = repo.ensureTagPath("Food")!!
+        val a = repo.createNote(title = "Groceries", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Milk", true), ChecklistSnapshotItem("Eggs", false)), tagIds = listOf(tag.id))
+        Thread.sleep(2)
+        val b = repo.createNote(title = "More", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("eggs", false), ChecklistSnapshotItem("Bread", false)))
+        repo.addAttachment(AttachmentEntity(id = "img1", noteId = a, type = AttachmentType.IMAGE, localPath = "/x/receipt.jpg"))
+        val fx = TurnEffects()
+        val asked = mutableListOf<AiApproval>()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "Shopping")), port, fx) { asked += it; true }
+        assertTrue(asked.single().title.contains("Merge 2 notes"))
+        val id = r.getJSONObject("merged").getString("id")
+        val m = repo.getNoteOnce(id)!!
+        assertEquals("Shopping", m.note.title)
+        assertEquals(listOf("Milk" to true, "Eggs" to false, "Bread" to false), m.sortedChecklist.map { it.text to it.isChecked })
+        assertEquals("/x/receipt.jpg", m.attachments.single().localPath)
+        assertEquals(listOf(tag.id), m.tags.map { it.id })
+        assertTrue(repo.getNoteOnce(a)!!.note.isTrashed && repo.getNoteOnce(b)!!.note.isTrashed)
+        assertEquals(1, repo.getNoteOnce(a)!!.attachments.size)
+        AiTools.undo(fx, port)
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(repo.getNoteOnce(id)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `nothing changes when the user declines, and locked notes are never merged`() = runBlocking {
+        val a = repo.createNote(title = "A")
+        val b = repo.createNote(title = "B")
+        val p = repo.createNote(title = "Secret", isLocked = true)
+        val fx = TurnEffects()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), port, fx) { false }
+        assertTrue(r.getBoolean("declined"))
+        assertEquals(3, repo.getAllNotesOnce().size)
+        val locked = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, p)))), port, fx) { true }
+        assertTrue(locked.getString("error").contains("locked"))
+        assertFalse(locked.toString().contains("Secret"))
+    }
+
+    @Test
+    fun `splits a note keeping ticks and every image`() = runBlocking {
+        val x = repo.createNote(title = "Weekend", noteType = NoteType.CHECKLIST, colorKey = "BLUE", checklistItems = listOf(ChecklistSnapshotItem("Buy milk", true), ChecklistSnapshotItem("Call mum", false)))
+        repo.addAttachment(AttachmentEntity(id = "i1", noteId = x, type = AttachmentType.IMAGE, localPath = "/x/a.jpg", createdAt = 1))
+        repo.addAttachment(AttachmentEntity(id = "i2", noteId = x, type = AttachmentType.IMAGE, localPath = "/x/b.jpg", createdAt = 2))
+        val fx = TurnEffects()
+        val parts = JSONArray().put(JSONObject().put("title", "Shopping").put("items", JSONArray(listOf("Buy milk"))))
+            .put(JSONObject().put("title", "Calls").put("items", JSONArray(listOf("Call mum"))).put("attachments", JSONArray(listOf(1))))
+        val r = AiTools.run(call("split_note", JSONObject().put("id", x).put("parts", parts)), port, fx) { true }
+        val made = (0 until r.getJSONArray("created").length()).map { repo.getNoteOnce(r.getJSONArray("created").getJSONObject(it).getString("id"))!! }
+        assertEquals("Buy milk" to true, made[0].sortedChecklist.single().let { it.text to it.isChecked })
+        val att = repo.getNoteOnce(x)!!.attachments.sortedBy { it.createdAt }
+        assertEquals(listOf(att[0].localPath), made[0].attachments.map { it.localPath })
+        assertEquals(listOf(att[1].localPath), made[1].attachments.map { it.localPath })
+        assertEquals("BLUE", made[1].note.colorKey)
+        assertTrue(repo.getNoteOnce(x)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `moves items, text and images between notes, and undo puts them back`() = runBlocking {
+        val f = repo.createNote(title = "Inbox", body = "Intro\n\nMove this part\n\nEnd", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Paint fence", true), ChecklistSnapshotItem("Pay rent", false)))
+        val t = repo.createNote(title = "House", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Fix tap", false)))
+        repo.addAttachment(AttachmentEntity(id = "p1", noteId = f, type = AttachmentType.IMAGE, localPath = "/x/p.jpg"))
+        val fx = TurnEffects()
+        AiTools.run(call("move_items", JSONObject().put("from", f).put("to", t).put("items", JSONArray(listOf("fence"))).put("text", "Move this part").put("attachments", JSONArray(listOf(0)))), port, fx) { true }
+        val from = repo.getNoteOnce(f)!!
+        val to = repo.getNoteOnce(t)!!
+        assertEquals(listOf("Pay rent"), from.sortedChecklist.map { it.text })
+        assertEquals("Intro\n\nEnd", from.note.body)
+        assertTrue(from.attachments.isEmpty())
+        assertEquals(listOf("Fix tap" to false, "Paint fence" to true), to.sortedChecklist.map { it.text to it.isChecked })
+        assertEquals("Move this part", to.note.body)
+        assertEquals(listOf("p1"), to.attachments.map { it.id })
+        AiTools.undo(fx, port)
+        assertEquals(listOf("p1"), repo.getNoteOnce(f)!!.attachments.map { it.id })
+        assertTrue(repo.getNoteOnce(t)!!.attachments.isEmpty())
+        assertEquals(2, repo.getNoteOnce(f)!!.sortedChecklist.size)
+        assertEquals(1, repo.getNoteOnce(t)!!.sortedChecklist.size)
+    }
+
+    @Test
+    fun `a plan marks steps, wish-lists the ones it can't do, and covers the later changes`() = runBlocking {
+        val a = repo.createNote(title = "A")
+        val b = repo.createNote(title = "B")
+        val fx = TurnEffects()
+        val asked = mutableListOf<AiApproval>()
+        val steps = JSONArray()
+            .put(JSONObject().put("step", "Merge A and B").put("doable", true))
+            .put(JSONObject().put("step", "Email it to Sam").put("doable", false).put("why_not", "the app can't send email").put("workaround", "Draft the email as a note"))
+            .put(JSONObject().put("step", "Print it").put("doable", false))
+        val r = AiTools.run(call("plan_steps", JSONObject().put("steps", steps)), port, fx) { asked += it; true }
+        assertTrue(asked.single().plan)
+        assertEquals("I can do 2 of 3 steps", asked.single().title)
+        assertTrue(asked.single().lines[1].startsWith("✗ Email it to Sam"))
+        assertEquals(listOf("Merge A and B", "Draft the email as a note"), r.getJSONArray("do_now").let { j -> (0 until j.length()).map { j.getString(it) } })
+        assertEquals(listOf("Email it to Sam", "Print it"), fx.wishes)
+        AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), port, fx) { asked += it; true }
+        assertEquals(1, asked.size)
+        val none = AiTools.run(call("plan_steps", JSONObject().put("steps", JSONArray().put(JSONObject().put("step", "Order pizza").put("doable", false)))), port, TurnEffects()) { asked += it; true }
+        assertFalse(none.getBoolean("approved"))
+        assertEquals(1, asked.size)
+        val keys = keyStore()
+        keys.addWishes(fx.wishes, "merge and email")
+        assertEquals(listOf("Email it to Sam", "Print it"), keys.state.value.wishes.map { it.step })
+        keys.removeWish("Print it")
+        assertEquals(listOf("Email it to Sam"), keys.state.value.wishes.map { it.step })
     }
 
     @Test

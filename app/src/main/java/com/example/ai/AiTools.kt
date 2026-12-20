@@ -1,10 +1,13 @@
 package com.example.ai
 
+import com.example.data.local.AttachmentEntity
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
+import com.example.data.repository.ChecklistSnapshotItem
 import com.example.domain.INote
+import com.example.domain.MergeSuggestions
 import com.example.domain.Insights
 import com.example.ui.theme.NoteColorTint
 import org.json.JSONArray
@@ -33,11 +36,23 @@ interface AiNotesPort {
     suspend fun setFlags(noteId: String, pinned: Boolean? = null, archived: Boolean? = null, trashed: Boolean? = null)
     /** Keeps the note's current state in its history before the AI changes it. */
     suspend fun snapshot(noteId: String, label: String)
-    /** Puts a note back exactly as [before] (content, flags, reminder and tags). */
+    /** Puts a note back exactly as [before] (content, flags, reminder, tags and attachments). */
     suspend fun restore(before: NoteWithDetails)
     /** Merges [otherIds] into [primaryId] (text, list, tags, attachments); the others go to Trash. */
     suspend fun merge(primaryId: String, otherIds: List<String>)
+    /** Creates a note with ticks and indents kept; its history starts with [label]. */
+    suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String): String
+    /** Copies attachments onto a new note; the originals keep theirs. */
+    suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String)
+    /** Moves attachments (and their files) to another note. */
+    suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String)
 }
+
+/** A change the user approves before it happens (merge, split, move), or a plan. */
+data class AiApproval(val title: String, val lines: List<String>, val plan: Boolean = false)
+
+/** Asks the user; true goes ahead. Without one, changes go ahead (tests). */
+typealias AiConfirm = suspend (AiApproval) -> Boolean
 
 class TurnEffects {
     /** Notes to show under the reply, in order. */
@@ -49,6 +64,10 @@ class TurnEffects {
     val created = mutableListOf<String>()
     /** A note the assistant asked the app to open. */
     var open: String? = null
+    /** Steps the app can't do yet, for the AI wish list. */
+    val wishes = mutableListOf<String>()
+    /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
+    var planApproved = false
     val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty()
 }
 
@@ -63,6 +82,7 @@ object AiTools {
         .put("properties", JSONObject().apply { props.forEach { (k, v) -> put(k, v) } })
         .apply { if (required.isNotEmpty()) put("required", JSONArray(required)) }
     private val ids get() = strs("Note ids from search_notes or get_note results")
+    private fun positionsSpec(description: String) = JSONObject().put("type", "array").put("items", JSONObject().put("type", "integer")).put("description", description)
 
     val TOOLS: List<ToolSpec> = listOf(
         ToolSpec(
@@ -111,6 +131,63 @@ object AiTools {
         ToolSpec(
             "organize_notes", "Pin, unpin, archive, unarchive, move to trash, or restore from trash.",
             obj("ids" to ids, "action" to enumOf(listOf("pin", "unpin", "archive", "unarchive", "trash", "restore")), required = listOf("ids", "action")),
+        ),
+        ToolSpec(
+            "plan_steps",
+            "Before a request with several steps or bulk changes, or one you can only partly do with your tools, show the user your plan: each step marked doable or not. The user picks Run the doable steps or Cancel. Steps you can't do go on the app's AI wish list. Give a workaround where there is a close alternative you can do (it then counts as a doable step).",
+            obj(
+                "steps" to JSONObject().put("type", "array").put(
+                    "items",
+                    obj(
+                        "step" to str("What the step does, in a few plain words"),
+                        "doable" to JSONObject().put("type", "boolean").put("description", "true if your tools can do it"),
+                        "why_not" to str("For a step you can't do: one plain line on what the app can't do"),
+                        "workaround" to str("For a step you can't do: a close alternative you can do instead"),
+                        required = listOf("step", "doable"),
+                    ),
+                ),
+                required = listOf("steps"),
+            ),
+        ),
+        ToolSpec(
+            "merge_notes",
+            "Merge notes into one new note, oldest first, keeping all text, checklist items (ticks kept, repeats once), images and other attachments, and tags. The originals go to the trash (their history stays) unless keep_originals. The user approves it first.",
+            obj(
+                "ids" to strs("Two or more note ids to merge"),
+                "title" to str("Title of the merged note; defaults to the first note's title"),
+                "keep_originals" to JSONObject().put("type", "boolean").put("description", "Keep the original notes instead of moving them to the trash"),
+                required = listOf("ids"),
+            ),
+        ),
+        ToolSpec(
+            "split_note",
+            "Split one note into several new notes. Read it with get_note first. Each part gets its own title and text and/or checklist items (an item that matches one in the note keeps its tick), and attachments by their position in get_note's attachments list (attachments not given to any part go to the first part). New notes keep the tags and color. The original goes to the trash (its history stays) unless keep_original. The user approves it first.",
+            obj(
+                "id" to str(),
+                "parts" to JSONObject().put("type", "array").put("description", "Two or more new notes").put(
+                    "items",
+                    obj(
+                        "title" to str(),
+                        "body" to str("Text of this part"),
+                        "items" to strs("Checklist items of this part; makes it a checklist"),
+                        "attachments" to positionsSpec("0-based positions in the note's attachments list"),
+                    ),
+                ),
+                "keep_original" to JSONObject().put("type", "boolean").put("description", "Keep the original note instead of moving it to the trash"),
+                required = listOf("id", "parts"),
+            ),
+        ),
+        ToolSpec(
+            "move_items",
+            "Move checklist items, a passage of text and/or attachments from one note to another, keeping ticks and files. The user approves it first.",
+            obj(
+                "from" to str("Id of the note to take them from"),
+                "to" to str("Id of the note to put them in"),
+                "items" to strs("Move the checklist items whose text contains these words"),
+                "text" to str("A passage copied exactly from the source note's text; it is cut there and added at the end of the other note"),
+                "attachments" to positionsSpec("0-based positions in the source note's attachments list"),
+                required = listOf("from", "to"),
+            ),
         ),
         ToolSpec("show_notes", "Show notes to the user as tappable cards under your reply. Use it whenever the user asks to find, list or see notes.", obj("ids" to ids, required = listOf("ids"))),
         ToolSpec("open_note", "Open a note on screen for the user, when they ask to open or go to it.", obj("id" to str(), required = listOf("id"))),
@@ -295,11 +372,192 @@ object AiTools {
     private fun whenText(ms: Long): String =
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(ms))
 
+    private val DECLINED get() = JSONObject().put("declined", true).put("message", "The user said no, so nothing changed. Don't try again or another way unless they ask.")
+    private suspend fun ask(confirm: AiConfirm?, fx: TurnEffects, approval: AiApproval): Boolean =
+        if (confirm == null || fx.planApproved) true else confirm(approval)
+    private fun plural(n: Int, word: String) = "$n $word" + if (n == 1) "" else "s"
+    private fun short(t: String, max: Int = 80): String { val s = t.replace(Regex("\\s+"), " ").trim(); return if (s.length > max) s.take(max - 1) + "…" else s }
+    private fun normal(t: String) = t.lowercase().replace(Regex("\\s+"), " ").trim()
+
+    /** Checklist items for [texts]; one that matches an item of [source] keeps its tick and indent. */
+    private fun itemsFrom(texts: List<String>, source: List<ChecklistItemEntity>): List<ChecklistSnapshotItem> {
+        val unused = source.toMutableList()
+        return texts.map { text ->
+            val at = unused.indexOfFirst { normal(it.text) == normal(text) }
+            val match = if (at >= 0) unused.removeAt(at) else null
+            ChecklistSnapshotItem(text, match?.isChecked ?: false, match?.indentLevel ?: 0)
+        }
+    }
+
+    /** Valid, distinct 0-based attachment positions. */
+    private fun positions(v: Any?, count: Int, taken: MutableSet<Int> = mutableSetOf()): MutableList<Int> {
+        val out = mutableListOf<Int>()
+        val arr = v as? JSONArray ?: return out
+        for (k in 0 until arr.length()) {
+            val i = (arr.opt(k) as? Number)?.toDouble() ?: arr.opt(k)?.toString()?.toDoubleOrNull() ?: continue
+            if (i % 1.0 != 0.0) continue
+            val n = i.toInt()
+            if (n in 0 until count && taken.add(n)) out += n
+        }
+        return out
+    }
+
+    private fun objects(v: Any?): List<JSONObject> = (v as? JSONArray)?.let { arr -> (0 until arr.length()).mapNotNull { arr.opt(it) as? JSONObject } } ?: emptyList()
+
+    private suspend fun trashOriginal(fx: TurnEffects, d: NoteWithDetails, port: AiNotesPort) {
+        remember(fx, d, port, content = true)
+        port.setFlags(d.note.id, trashed = true, pinned = false)
+    }
+
+    private suspend fun fresh(port: AiNotesPort, id: String): NoteWithDetails? = port.notes().firstOrNull { it.note.id == id }
+
+    private suspend fun planSteps(a: JSONObject, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        data class Step(val step: String, val doable: Boolean, val why: String, val workaround: String)
+        val steps = objects(a.opt("steps")).map { p ->
+            Step(p.text("step")?.trim().orEmpty(), p.optBoolean("doable", false), p.text("why_not")?.trim().orEmpty(), p.text("workaround")?.trim().orEmpty())
+        }.filter { it.step.isNotEmpty() }
+        if (steps.isEmpty()) return err("Give the steps.")
+        val cant = steps.filter { !it.doable }
+        cant.forEach { if (it.step !in fx.wishes) fx.wishes += it.step }
+        val runnable = steps.filter { it.doable || it.workaround.isNotEmpty() }
+        val lines = steps.map { p ->
+            if (p.doable) "✓ ${p.step}"
+            else "✗ ${p.step}" + (if (p.why.isNotEmpty()) " (${p.why})" else "") + (if (p.workaround.isNotEmpty()) ". Instead: ${p.workaround}" else "")
+        }
+        if (runnable.isEmpty()) {
+            return JSONObject().put("approved", false)
+                .put("message", "None of these steps can be done. Tell the user in one plain line what the app can't do yet; it is on their AI wish list.")
+                .put("wish_list", JSONArray(cant.map { it.step }))
+        }
+        val title = if (cant.isNotEmpty()) "I can do ${runnable.size} of ${steps.size} steps" else "Plan: ${plural(steps.size, "step")}"
+        val ok = confirm?.invoke(AiApproval(title, lines, plan = true)) ?: true
+        if (!ok) return DECLINED
+        fx.planApproved = true
+        return JSONObject().put("approved", true)
+            .put("do_now", JSONArray(runnable.map { if (it.doable) it.step else it.workaround }))
+            .apply {
+                if (cant.isNotEmpty()) {
+                    put("skip", JSONArray(cant.filter { it.workaround.isEmpty() }.map { it.step }))
+                    put("message", "Do only do_now. In your reply say in one plain line which steps were skipped and that they are on the AI wish list.")
+                }
+            }
+    }
+
+    private suspend fun mergeNotes(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val ids = a.strings("ids").distinct()
+        if (ids.size < 2) return err("Give two or more note ids.")
+        val notes = mutableListOf<NoteWithDetails>()
+        for (id in ids) {
+            val d = readable(port, id) as? NoteWithDetails ?: return err("$id: ${readable(port, id)}")
+            if (d.note.isTrashed) return err("${quote(d)} is in the trash. Restore it first.")
+            notes += d
+        }
+        notes.sortBy { it.note.createdAt }
+        val t = a.text("title")?.trim().orEmpty().ifEmpty { notes.firstOrNull { it.note.title.isNotBlank() }?.note?.title?.trim().orEmpty() }
+        val keep = a.optBoolean("keep_originals", false)
+        val ok = ask(confirm, fx, AiApproval("Merge ${notes.size} notes into “${t.ifEmpty { "Untitled" }}”?", notes.map { quote(it) } + (if (keep) "The originals are kept." else "The originals go to the trash.")))
+        if (!ok) return DECLINED
+        val c = MergeSuggestions.combine(notes, t)
+        val id = port.createWith(t, c.body, c.noteType, c.checklist.map { (text, checked, indent) -> ChecklistSnapshotItem(text, checked, indent) }, c.tagIds.toList(), notes.first().note.colorKey, "Merged ${notes.size} notes by AI")
+        port.copyAttachments(notes.flatMap { it.attachments }.sortedBy { it.createdAt }, id)
+        fx.created += id
+        fx.source(id)
+        if (!keep) notes.forEach { trashOriginal(fx, it, port) }
+        val merged = fresh(port, id)
+        fx.actions += "Merged ${notes.size} notes into “${merged?.let { title(it) } ?: t}”" + if (keep) "" else "; the originals are in the trash"
+        return JSONObject().put("merged", merged?.let { detail(it, port.tags()) } ?: JSONObject().put("id", id)).put("originals", if (keep) "kept" else "moved to trash")
+    }
+
+    private suspend fun splitNote(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+        if (d.note.isTrashed) return err("That note is in the trash. Restore it first.")
+        val keep = a.optBoolean("keep_original", false)
+        val raw = objects(a.opt("parts"))
+        if (raw.size < (if (keep) 1 else 2)) return err("Give two or more parts.")
+        data class Part(val title: String, val body: String, val items: List<String>, val atts: MutableList<Int>)
+        val taken = mutableSetOf<Int>()
+        val atts = d.attachments
+        val parts = raw.map { p -> Part(p.text("title")?.trim().orEmpty(), p.text("body").orEmpty(), p.strings("items"), positions(p.opt("attachments"), atts.size, taken)) }
+        if (parts.any { it.title.isEmpty() && it.body.isBlank() && it.items.isEmpty() && it.atts.isEmpty() }) return err("Every part needs a title, body, items or attachments.")
+        atts.indices.filter { it !in taken }.forEach { parts[0].atts += it }
+        val lines = parts.map { p ->
+            "“${p.title.ifEmpty { short(p.body.ifBlank { p.items.firstOrNull() ?: "Untitled" }, 60) }}”" +
+                (if (p.items.isNotEmpty()) " · ${plural(p.items.size, "item")}" else "") +
+                (if (p.atts.isNotEmpty()) " · ${plural(p.atts.size, "attachment")}" else "")
+        } + (if (keep) "The original is kept." else "The original goes to the trash.")
+        if (!ask(confirm, fx, AiApproval("Split ${quote(d)} into ${plural(parts.size, "note")}?", lines))) return DECLINED
+        val source = d.sortedChecklist
+        val made = mutableListOf<String>()
+        for (p in parts) {
+            val id = port.createWith(p.title, p.body, if (p.items.isNotEmpty()) NoteType.CHECKLIST else NoteType.TEXT, itemsFrom(p.items, source), d.tags.map { it.id }, d.note.colorKey, "Split from “${title(d)}” by AI")
+            port.copyAttachments(p.atts.sorted().map { atts[it] }, id)
+            fx.created += id
+            fx.source(id)
+            made += id
+        }
+        if (!keep) trashOriginal(fx, d, port)
+        val after = made.mapNotNull { fresh(port, it) }
+        fx.actions += "Split ${quote(d)} into ${after.joinToString(", ") { quote(it) }}" + if (keep) "" else "; the original is in the trash"
+        val tags = port.tags()
+        return JSONObject().put("created", JSONArray(after.map { summary(it, tags) })).put("original", if (keep) "kept" else "moved to trash")
+    }
+
+    private suspend fun moveItems(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val from = readable(port, a.text("from")) as? NoteWithDetails ?: return err("from: ${readable(port, a.text("from"))}")
+        val to = readable(port, a.text("to")) as? NoteWithDetails ?: return err("to: ${readable(port, a.text("to"))}")
+        if (from.note.id == to.note.id) return err("from and to are the same note.")
+        if (from.note.isTrashed || to.note.isTrashed) return err("One of those notes is in the trash. Restore it first.")
+        val words = a.strings("items").map { it.lowercase() }
+        val fromItems = from.sortedChecklist
+        val moving = fromItems.filter { c -> words.any { c.text.lowercase().contains(it) } }
+        if (words.isNotEmpty() && moving.isEmpty()) return err("No checklist item in that note contains those words.")
+        val text = a.text("text")?.trim().orEmpty()
+        if (text.isNotEmpty() && !from.note.body.contains(text)) return err("That text isn't in the note word for word. Copy it exactly from get_note.")
+        val atts = positions(a.opt("attachments"), from.attachments.size)
+        if (moving.isEmpty() && text.isEmpty() && atts.isEmpty()) return err("Give items, text or attachments to move.")
+        val what = listOfNotNull(
+            plural(moving.size, "item").takeIf { moving.isNotEmpty() },
+            "the text “${short(text, 60)}”".takeIf { text.isNotEmpty() },
+            plural(atts.size, "attachment").takeIf { atts.isNotEmpty() },
+        ).joinToString(", ")
+        val lines = moving.take(8).map { "${if (it.isChecked) "☑" else "☐"} ${it.text}" } + (if (moving.size > 8) listOf("…and ${moving.size - 8} more") else emptyList())
+        if (!ask(confirm, fx, AiApproval("Move $what from ${quote(from)} to ${quote(to)}?", lines))) return DECLINED
+        remember(fx, from, port, content = true)
+        remember(fx, to, port, content = true)
+        val movedIds = moving.map { it.id }.toSet()
+        val fromBody = if (text.isNotEmpty()) from.note.body.replaceFirst(text, "").replace(Regex("\n{3,}"), "\n\n").trim() else from.note.body
+        val left = fromItems.filter { it.id !in movedIds }.mapIndexed { i, c -> c.copy(sortOrder = i) }
+        port.saveContent(from, from.note.title, fromBody, from.note.noteType, left, from.note.colorKey, "Moved out by AI")
+        val toItems = to.sortedChecklist.toMutableList()
+        var body = to.note.body
+        fun addText(t: String) { body = if (body.isNotBlank()) body.trimEnd() + "\n\n" + t else t }
+        if (moving.isNotEmpty() && to.note.noteType == NoteType.CHECKLIST) {
+            moving.forEach { c -> toItems += ChecklistItemEntity(noteId = to.note.id, text = c.text, isChecked = c.isChecked, indentLevel = c.indentLevel, sortOrder = toItems.size) }
+        } else if (moving.isNotEmpty()) {
+            addText(moving.joinToString("\n") { c -> "  ".repeat(c.indentLevel) + "- [" + (if (c.isChecked) "x" else " ") + "] " + c.text })
+        }
+        if (text.isNotEmpty()) addText(text)
+        port.saveContent(to, to.note.title, body, to.note.noteType, toItems.mapIndexed { i, c -> c.copy(sortOrder = i) }, to.note.colorKey, "Moved in by AI")
+        port.moveAttachments(atts.map { from.attachments[it] }, to.note.id)
+        fx.source(to.note.id)
+        fx.source(from.note.id)
+        fx.actions += "Moved $what from ${quote(from)} to ${quote(to)}"
+        val tags = port.tags()
+        return JSONObject()
+            .put("moved", JSONObject().put("items", moving.size).put("text", text.isNotEmpty()).put("attachments", atts.size))
+            .put("from", fresh(port, from.note.id)?.let { detail(it, tags) } ?: JSONObject.NULL)
+            .put("to", fresh(port, to.note.id)?.let { detail(it, tags) } ?: JSONObject.NULL)
+    }
+
     /** Runs one tool call; the result goes back to the model. Errors come back as { error }. */
-    suspend fun run(call: ToolCall, port: AiNotesPort, fx: TurnEffects): JSONObject {
+    suspend fun run(call: ToolCall, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm? = null): JSONObject {
         val a = call.args
         return try {
             when (call.name) {
+                "plan_steps" -> planSteps(a, fx, confirm)
+                "merge_notes" -> mergeNotes(a, port, fx, confirm)
+                "split_note" -> splitNote(a, port, fx, confirm)
+                "move_items" -> moveItems(a, port, fx, confirm)
                 "search_notes" -> searchNotes(port, a)
                 "get_note" -> when (val d = readable(port, a.text("id"))) {
                     is NoteWithDetails -> detail(d, port.tags())
