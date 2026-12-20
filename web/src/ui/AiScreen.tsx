@@ -27,7 +27,7 @@ import { AiToolsDialog } from './AiToolsDialog'
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
   | { id: number; kind: 'user'; text: string; images: number }
-  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean }
+  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean; answeredBy?: string; busyModel?: string }
   | { id: number; kind: 'error'; text: string }
 /** A change or plan waiting for the user's Apply or Cancel. */
 interface Pending { approval: Approval; resolve: (ok: boolean) => void }
@@ -89,7 +89,7 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
     const history = [...chat.history, ...r.messages].slice(-30)
     while (history.length && history[0].role !== 'user') history.shift()
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
-    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects }], busy: null })
+    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}) }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
     else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
@@ -620,6 +620,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />
+      {entry.answeredBy && <p className="muted small" style={{ margin: '4px 0' }} data-testid="ai-answered-by">Answered by {entry.answeredBy} because {entry.busyModel ?? 'your model'} was busy.</p>}
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
       {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}
       {fx.sources.length > 0 && <div className="ai-sources">{fx.sources.slice(0, 12).map((id) => <SourceCard key={id} id={id} />)}</div>}

@@ -50,7 +50,7 @@ export interface AiImage { mimeType: string; base64: string }
 
 export type AiMessage =
   | { role: 'user'; text: string; images?: AiImage[] }
-  | { role: 'model'; text: string; toolCalls: ToolCall[]; raw?: unknown; provider?: ProviderId }
+  | { role: 'model'; text: string; toolCalls: ToolCall[]; raw?: unknown; provider?: ProviderId; /** The model that wrote it, when known. */ model?: string }
   | { role: 'tool'; results: ToolResult[] }
 
 /** JSON Schema subset used for tool parameters: object, string, integer, boolean, array of strings. */
@@ -70,7 +70,11 @@ export interface AiConfig {
   effort?: string
 }
 
-export interface ModelReply { text: string; toolCalls: ToolCall[]; raw: unknown }
+export interface ModelReply {
+  text: string; toolCalls: ToolCall[]; raw: unknown
+  /** The model that answered: the chosen one, or a fallback when that one was busy. */
+  model?: string
+}
 
 export class AiError extends Error {
   constructor(message: string, readonly status = 0, readonly retryAfterMs = 0) { super(message) }
@@ -96,14 +100,28 @@ function geminiSchema(s: JsonSchema): Record<string, unknown> {
 /** Gemini thinking: a thinkingLevel (Gemini 3 and later) or a thinkingBudget in tokens (Gemini 2.5). */
 export interface GeminiThinking { kind: 'level' | 'budget'; value: string }
 
-export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, thinking?: GeminiThinking) {
+/**
+ * Gemini thought signatures belong to the model that wrote them. When a turn moves to a fallback
+ * model, another model's signatures are dropped; Gemini 3 and later still want one on each function
+ * call, so those get the placeholder Google documents for history from elsewhere.
+ */
+const FOREIGN_SIGNATURE = 'skip_thought_signature_validator'
+function foreignParts(parts: unknown[], target: string): unknown[] {
+  const wantsSignature = staticEffort('gemini', target)?.kind === 'level'
+  return parts.map((p) => {
+    const { thoughtSignature: _, ...rest } = p as Record<string, unknown>
+    return wantsSignature && rest.functionCall ? { ...rest, thoughtSignature: FOREIGN_SIGNATURE } : rest
+  })
+}
+
+export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, thinking?: GeminiThinking, targetModel?: string) {
   const contents: unknown[] = []
   for (const m of messages) {
     if (m.role === 'user') {
       contents.push({ role: 'user', parts: [...(m.images ?? []).map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.base64 } })), { text: m.text }] })
     } else if (m.role === 'model') {
       const raw = m.provider === 'gemini' ? m.raw as { parts?: unknown[] } | undefined : undefined
-      if (raw?.parts?.length) contents.push({ role: 'model', parts: raw.parts })
+      if (raw?.parts?.length) contents.push({ role: 'model', parts: targetModel && m.model && m.model !== targetModel ? foreignParts(raw.parts, targetModel) : raw.parts })
       else contents.push({ role: 'model', parts: [...(m.text ? [{ text: m.text }] : []), ...m.toolCalls.map((c) => ({ functionCall: { name: c.name, args: c.args } }))] })
     } else {
       contents.push({ role: 'user', parts: m.results.map((r) => ({ functionResponse: { name: r.name, response: { result: r.result } } })) })
@@ -260,7 +278,13 @@ export function timeoutMessage(provider: ProviderId, model: string): string {
   return `${name} didn't answer within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} seconds (model ${model}). It may be busy: try again, or pick a faster model${faster} in AI settings.`
 }
 
-async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal): Promise<any> {
+/** Errors that mean "busy right now", worth a retry and then another model. */
+export const BUSY_STATUSES = [408, 429, 500, 503, 529]
+/** Waits between retries of a busy model: about 2, 4 and 8 seconds, a little randomised. */
+export let RETRY_BASE_MS = 2000
+export function setRetryBaseForTests(ms: number) { RETRY_BASE_MS = ms }
+
+async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal, maxRetries = 3): Promise<any> {
   const { url, headers } = endpoint(cfg, model)
   // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
   let timeouts = 0
@@ -292,10 +316,11 @@ async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortS
         throw new AiError("Couldn't reach the AI service. Check your connection.")
       }
       const retryable = res.status === 429 || res.status === 503 || res.status === 529 || res.status === 500
-      if (retryable && attempt < 2) {
+      if (retryable && attempt < maxRetries) {
         const after = Number(res.headers.get('retry-after'))
         clearTimeout(timer)
-        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : 1500 * (attempt + 1), signal)
+        const backoff = RETRY_BASE_MS * 2 ** attempt * (0.8 + Math.random() * 0.4)
+        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 20) * 1000 : backoff, signal)
         continue
       }
       throw new AiError(explainError(cfg.provider, res.status, text), res.status)
@@ -329,18 +354,68 @@ async function withEffort<T>(cfg: AiConfig, model: string, send: (effort?: strin
   }
 }
 
-/** One model turn: sends the conversation and returns the reply's text and tool calls. */
-export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
-  const model = cfg.model || providerInfo(cfg.provider).defaultModel
-  const json = !!opts.json
+/**
+ * Models to try, in order, when the chosen one stays busy (overloaded, rate-limited or not
+ * answering). Each provider's list goes from the steadiest to the lightest; Claude only falls back to
+ * cheaper models, never a pricier one.
+ */
+const FALLBACKS: Record<ProviderId, string[]> = {
+  gemini: ['gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite'],
+  openai: ['gpt-5.4-mini'],
+  anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+}
+export function fallbackModels(provider: ProviderId, model: string): string[] {
+  const list = FALLBACKS[provider]
+  const at = list.indexOf(model)
+  const rest = provider === 'anthropic' ? (at >= 0 ? list.slice(at + 1) : list.slice(1)) : list
+  return rest.filter((m) => m !== model)
+}
+
+/** Models that were busy a moment ago, and until when to go straight to the next one. */
+const busyUntil = new Map<string, number>()
+const BUSY_FOR_MS = 2 * 60_000
+export function resetBusyForTests() { busyUntil.clear() }
+const isBusy = (provider: ProviderId, model: string) => (busyUntil.get(`${provider}:${model}`) ?? 0) > Date.now()
+
+async function callOne(cfg: AiConfig, model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, signal: AbortSignal | undefined, retries: number): Promise<ModelReply> {
   switch (cfg.provider) {
     case 'gemini': {
       const kind = staticEffort('gemini', model)?.kind ?? (cfg.effort && /^-?\d+$/.test(cfg.effort) ? 'budget' : 'level')
-      return withEffort(cfg, model, async (e) => geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, e ? { kind, value: e } : undefined), opts.signal)))
+      return withEffort(cfg, model, async (e) => geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, e ? { kind, value: e } : undefined, model), signal, retries)))
     }
-    case 'openai': return withEffort(cfg, model, async (e) => openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json, e), opts.signal)))
-    case 'anthropic': return withEffort(cfg, model, async (e) => anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), opts.signal)))
+    case 'openai': return withEffort(cfg, model, async (e) => openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json, e), signal, retries)))
+    case 'anthropic': return withEffort(cfg, model, async (e) => anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), signal, retries)))
   }
+}
+
+/**
+ * One model turn: sends the conversation and returns the reply's text and tool calls. When the
+ * chosen model stays busy after its retries, tries the fallback models in turn (one retry each) and
+ * says in the reply which model answered. A model that was busy is skipped for two minutes.
+ */
+export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
+  const chosen = cfg.model || providerInfo(cfg.provider).defaultModel
+  const json = !!opts.json
+  const all = [chosen, ...fallbackModels(cfg.provider, chosen)]
+  const ready = all.filter((m) => !isBusy(cfg.provider, m))
+  const order = ready.length ? ready : all
+  let firstError: AiError | null = null
+  const tried: string[] = []
+  for (const model of order) {
+    // The effort picked in settings is for the chosen model; a fallback uses its own default.
+    const c = model === chosen ? cfg : { ...cfg, model, effort: undefined }
+    try {
+      const reply = await callOne(c, model, system, messages, tools, json, opts.signal, model === order[0] ? 3 : 1)
+      return { ...reply, model }
+    } catch (e) {
+      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status))) throw e
+      busyUntil.set(`${cfg.provider}:${model}`, Date.now() + BUSY_FOR_MS)
+      firstError ??= e
+      tried.push(model)
+    }
+  }
+  const others = tried.filter((m) => m !== chosen)
+  throw new AiError(`${firstError!.message}${others.length ? ` Also tried ${others.join(', ')}, which ${others.length > 1 ? 'were' : 'was'} busy too.` : ''}`, firstError!.status)
 }
 
 /** Checks a key without spending any quota: lists the provider's models. */

@@ -36,6 +36,8 @@ export interface TurnResult {
   messages: AiMessage[]
   reply: string
   effects: TurnEffects
+  /** Set when a fallback model answered because the chosen one was busy. */
+  answeredBy?: string
 }
 
 /** Runs one user message through the model and the tools. */
@@ -46,12 +48,14 @@ export async function runTurn(
   const system = systemPrompt(opts.now ?? Date.now(), opts.context)
   const added: AiMessage[] = [{ role: 'user', text, ...(opts.images?.length ? { images: opts.images } : {}) }]
   const fx = emptyEffects()
+  let answeredBy: string | undefined
   for (let round = 0; round < MAX_ROUNDS; round++) {
     // Images are only sent with the message they came with; later turns just keep the words.
     const convo = [...history.map(stripImages), ...added]
     const reply = await callModel(cfg, system, convo, TOOLS, { signal: opts.signal })
-    added.push({ role: 'model', text: reply.text, toolCalls: reply.toolCalls, raw: reply.raw, provider: cfg.provider })
-    if (!reply.toolCalls.length) return { messages: added, reply: reply.text.trim(), effects: fx }
+    if (reply.model && reply.model !== cfg.model) answeredBy = reply.model
+    added.push({ role: 'model', text: reply.text, toolCalls: reply.toolCalls, raw: reply.raw, provider: cfg.provider, ...(reply.model ? { model: reply.model } : {}) })
+    if (!reply.toolCalls.length) return { messages: added, reply: reply.text.trim(), effects: fx, ...(answeredBy ? { answeredBy } : {}) }
     const results = []
     for (const call of reply.toolCalls) {
       opts.onStep?.(stepLabel(call.name))
@@ -61,7 +65,7 @@ export async function runTurn(
   }
   const fallback = fx.actions.length ? 'Done.' : 'I couldn\'t finish that. Try asking in a simpler way.'
   added.push({ role: 'model', text: fallback, toolCalls: [] })
-  return { messages: added, reply: fallback, effects: fx }
+  return { messages: added, reply: fallback, effects: fx, ...(answeredBy ? { answeredBy } : {}) }
 }
 
 function stripImages(m: AiMessage): AiMessage {
