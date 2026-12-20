@@ -89,7 +89,7 @@ export const STARTER_PROMPTS = [
   'Summarise my meeting notes from this month',
 ]
 
-/** The prompt library: presets grouped by what they help with. Picking one sends it. Same list on Android (AiAgent.PROMPT_LIBRARY). */
+/** The prompt library: presets grouped by what they help with. Picking one sends it; one that ends in "…" goes into the box to finish first. Same list on Android (AiAgent.PROMPT_LIBRARY). */
 export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[] = [
   { group: "Plan my day", icon: "event", prompts: [
     "What do I have to do this week?",
@@ -147,4 +147,84 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Rewrite my latest note to be shorter and clearer",
     "Turn my latest meeting note into a follow-up email draft",
   ] },
+  { group: "Home & money", icon: "cart", prompts: [
+    "Plan a week of meals from my recipe notes, with a shopping list, as a new note",
+    "Check my expense notes: totals by category and where I'm overspending",
+    "Compare the prices I've noted for the same items and show where it's cheapest",
+    "Find bills in my notes that are due soon and add reminders",
+    "Find warranty, passport and insurance dates in my notes and remind me before they expire",
+    "Which home and car services are due? Check my maintenance notes and add reminders",
+    "Make a packing list for my next trip from what I packed on past trips",
+  ] },
+  { group: "People & family", icon: "group", prompts: [
+    "What do I know about …",
+    "Suggest gift ideas from what my notes say about …",
+    "Whose birthdays are coming up, and what gift ideas do my notes suggest?",
+    "Find promises like \"I'll get back to you\" in my notes and remind me to follow up",
+    "Turn my latest school circular into dates, reminders and a checklist",
+    "Summarise the books and movies I've logged and suggest what to read or watch next",
+  ] },
+  { group: "Reflect & review", icon: "journal", prompts: [
+    "Reflect gently on my journal notes from the past week: mood, themes and one small suggestion",
+    "Ask me a journaling question for today and start a journal note for it",
+    "Suggest notes to archive because they're done or out of date, and ask before archiving",
+    "Write my year in review from this year's notes: highlights, goals and what I learned, as a new note",
+    "Explain my latest note in simpler words",
+    "Break my latest idea note into milestones and a checklist",
+    "Turn the pros and cons in my latest note into a scored decision table",
+  ] },
 ]
+
+/** A library prompt that ends in "…" needs a name or topic: it goes into the box instead of being sent. */
+export function needsCompletion(prompt: string): boolean { return prompt.endsWith('…') }
+
+/** Prompted journaling (AI idea 39): one question a day, shown on the assistant's start screen. Same list on Android (AiAgent.JOURNAL_QUESTIONS). */
+export const JOURNAL_QUESTIONS = [
+  "What made you smile today?",
+  "What is one thing you are grateful for right now, and why?",
+  "What drained your energy today, and what gave you energy?",
+  "What is something you learned this week?",
+  "Who did you enjoy spending time with recently?",
+  "What is a small win you had today?",
+  "What is on your mind that you haven't said out loud?",
+  "What would make tomorrow a good day?",
+  "What are you looking forward to this month?",
+  "What is something you would like to let go of?",
+  "When did you feel most like yourself this week?",
+  "What is a worry you can set down for today?",
+  "What did you do today that your future self will thank you for?",
+  "What is a habit you would like to build, and what is the first tiny step?",
+  "What is something kind someone did for you recently?",
+  "What is something kind you could do for someone tomorrow?",
+  "What surprised you today?",
+  "What is a decision you are putting off, and what is holding you back?",
+  "How did you look after your body today?",
+  "What is a place that makes you feel calm?",
+  "What would you tell yourself from a year ago?",
+  "What are three words that describe today?",
+  "What is a goal you are proud of making progress on?",
+  "What challenged you today, and how did you handle it?",
+  "What is a memory you would like to keep from this week?",
+  "What is something you are curious about lately?",
+  "Who would you like to reconnect with?",
+  "What does a perfect ordinary day look like for you?",
+  "What is one thing you can simplify this week?",
+  "What are you proud of that nobody else noticed?",
+  "What did you read, watch or hear lately that stayed with you?",
+  "How are you really feeling right now?",
+  "What boundary would make your life easier?",
+  "What is something you want more of in your life?",
+  "What is something you want less of in your life?",
+  "If today had a title, what would it be?",
+  "What is a fear that turned out smaller than you expected?",
+  "What would you do this weekend if nothing was required of you?",
+  "What is a skill you would love to learn, and why?",
+  "What did you notice today that you usually miss?",
+]
+
+/** Today's question: the same all day, a different one tomorrow. */
+export function journalQuestion(now = Date.now()): string {
+  const d = new Date(now)
+  const day = Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000)
+  return JOURNAL_QUESTIONS[day % JOURNAL_QUESTIONS.length]
+}

@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
 import * as vault from '../ai/keyVault'
-import { LANGUAGE_CHOICES, PRESET_GROUPS, PRESETS, TEMPLATE_CHOICES, TONE_CHOICES, googleCalendarUrl, mailtoUrl, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
+import { LANGUAGE_CHOICES, PRESET_GROUPS, PRESETS, SCALE_CHOICES, TEMPLATE_CHOICES, TONE_CHOICES, googleCalendarUrl, mailtoUrl, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
 import { whatsAppSendUrl } from '../domain/capture'
 import { localIso, parseLocalTime } from '../ai/tools'
 import { newChecklistItem, sortedChecklist, type Note } from '../model'
@@ -15,8 +15,11 @@ import { Markdown } from './Markdown'
 import { Dialog } from './common'
 import { AiUnlock, askAiAbout, blobToAiImage } from './AiScreen'
 
-const INPUT_CHOICES = { language: LANGUAGE_CHOICES, tone: TONE_CHOICES, template: TEMPLATE_CHOICES } as const
-const INPUT_PLACEHOLDER = { language: 'Language, e.g. Hindi', tone: 'Tone, e.g. Professional', template: 'Template, e.g. Meeting notes' } as const
+const INPUT_CHOICES = { language: LANGUAGE_CHOICES, tone: TONE_CHOICES, template: TEMPLATE_CHOICES, scale: SCALE_CHOICES } as const
+const INPUT_PLACEHOLDER = { language: 'Language, e.g. Hindi', tone: 'Tone, e.g. Professional', template: 'Template, e.g. Meeting notes', scale: 'e.g. for 6 people, or in grams' } as const
+
+/** Everyday helpers that read a whole note's dates; they make no sense on a selected part. */
+const DATE_HELPERS: PresetId[] = ['bills', 'expiry', 'medicine', 'circular', 'maintenance']
 
 export interface AiApply {
   /** Changes to the note, applied and saved as one version. */
@@ -41,7 +44,7 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
   const controller = useRef<AbortController | null>(null)
   const images = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const tagNames = useMemo(() => [...new Set(store.getState().tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort(), [])
-  const presets = PRESETS.filter((p) => (p.usesImages ? images.length > 0 && !selection : true) && !(selection && (p.id === 'title_tags' || p.id === 'dates' || p.id === 'trip' || p.id === 'minutes')))
+  const presets = PRESETS.filter((p) => (p.usesImages ? images.length > 0 && !selection : true) && !(selection && (p.id === 'title_tags' || p.id === 'dates' || p.id === 'trip' || p.id === 'minutes' || DATE_HELPERS.includes(p.id))))
   const chosen = preset ? presetById(preset) : null
 
   const run = (id: PresetId) => runWith(id, input)
@@ -56,10 +59,10 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
     setBusy(true)
     controller.current = new AbortController()
     try {
-      const imgs = p.usesImages ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
+      const imgs = p.usesImages || (p.photosToo && !selection) ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
       const r = await runPreset(cfg, p, input, noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text), tagNames, imgs.filter((x) => x != null))
       setResult(r)
-      setUseTitle(['title_tags', 'images', 'photo_note', 'handwriting', 'template'].includes(id) || (id === 'translate' && !selection))
+      setUseTitle(['title_tags', 'images', 'photo_note', 'handwriting', 'template', 'recipe'].includes(id) || (id === 'translate' && !selection))
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
     } finally {
@@ -117,6 +120,15 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
     if (ms == null) return
     await onApply({ patch: { reminderTimeMillis: ms }, label: 'Reminder set by AI' })
     store.toast(`Reminder set for ${new Date(ms).toLocaleString()}`)
+  }
+
+  /** Bills, medicines, services: each date becomes its own note with a reminder, so several can ring. */
+  const futureReminders = (result?.reminders ?? []).map((r) => ({ what: r.what, ms: parseLocalTime(r.at) })).filter((r): r is { what: string; ms: number } => r.ms != null && r.ms > Date.now())
+  const reminderNotes = async () => {
+    for (const r of futureReminders) {
+      await store.createNote({ title: r.what || 'Reminder', body: note.title.trim() ? `From “${note.title.trim()}”` : '', reminderTimeMillis: r.ms, tagIds: note.tagIds }, 'Created by AI')
+    }
+    store.toast(futureReminders.length === 1 ? 'Added 1 reminder note' : `Added ${futureReminders.length} reminder notes`)
   }
 
   const hasEdit = !!result && !!(result.text || result.items || result.title || result.tags)
@@ -196,6 +208,9 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
                 </div>
               )
             })}
+            {futureReminders.length > 1 && <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn tonal" onClick={() => void reminderNotes()} data-testid="ai-reminder-notes"><Icon name="alarm" size={18} />Add each as a reminder note</button>
+            </div>}
           </div>}
           {!hasEdit && <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={() => { setResult(null); setPreset(null) }}>Back</button></div>}
         </div>

@@ -168,6 +168,8 @@ fun AiAssistantScreen(
     onOpenNote: (String) -> Unit,
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Prompted journaling: start a journal note with today's question. */
+    onWriteJournal: (String) -> Unit = {},
 ) {
     val state by keys.state.collectAsState()
     var settings by remember { mutableStateOf(false) }
@@ -184,7 +186,7 @@ fun AiAssistantScreen(
         when {
             !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
             !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
-            else -> AiChat(controller, keys, notes, onOpenNote, onMessage)
+            else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal)
         }
     }
     if (settings) AiSettingsDialog(keys, onClose = { settings = false }, onDeleted = { controller.clear(); onMessage("AI key deleted") })
@@ -439,6 +441,7 @@ private fun AiChat(
     notes: List<NoteWithDetails>,
     onOpenNote: (String) -> Unit,
     onMessage: (String) -> Unit,
+    onWriteJournal: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -488,6 +491,18 @@ private fun AiChat(
                             Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiAgent.STARTER_PROMPTS.forEach { p -> AssistChip(onClick = { submit(p) }, label = { Text(p) }) }
+                            }
+                        }
+                    }
+                    // Prompted journaling: today's question, written up as a journal note in one tap. Same card on the web.
+                    val question = remember { AiAgent.journalQuestion() }
+                    Card(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("ai_journal")) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Today's journal question", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(question, style = MaterialTheme.typography.bodyLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { onWriteJournal(question) }, modifier = Modifier.testTag("ai_journal_write")) { Text("Write it") }
+                                TextButton(onClick = { submit("Reflect gently on my journal notes from the past week: mood, themes and one small suggestion") }) { Text("Reflect on my week") }
                             }
                         }
                     }
@@ -560,8 +575,12 @@ private fun AiChat(
                             prompts.forEach { p ->
                                 DropdownMenuItem(text = { Text(p) }, enabled = chat.busy == null, onClick = {
                                     presetsOpen = false
-                                    text = p
-                                    submit(p)
+                                    if (AiAgent.needsCompletion(p)) {
+                                        text = p.dropLast(1)
+                                    } else {
+                                        text = p
+                                        submit(p)
+                                    }
                                 })
                             }
                         }

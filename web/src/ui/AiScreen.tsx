@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
-import { PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { journalQuestion, needsCompletion, PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type TurnEffects } from '../ai/tools'
 import { storePort } from '../ai/storePort'
@@ -314,6 +314,7 @@ function AiChat() {
           </div>
         </div>
       )}
+      {!c.entries.length && <JournalCard onReflect={() => submit('Reflect gently on my journal notes from the past week: mood, themes and one small suggestion')} />}
       <div className="ai-messages" aria-live="polite">
         {c.entries.map((e) => <ChatBubble key={e.id} entry={e} />)}
         {c.busy && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
@@ -349,7 +350,7 @@ function AiChat() {
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
-        onPick={(p) => { setPresetsAt(null); setText(p); submit(p) }} />}
+        onPick={(p) => { setPresetsAt(null); if (needsCompletion(p)) { setText(p.slice(0, -1)); requestAnimationFrame(() => { const el = input.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }) } else { setText(p); submit(p) } }} />}
       {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
   )
@@ -505,5 +506,26 @@ function SourceCard({ id }: { id: string }) {
       <b>{n.title.trim() || 'Untitled'}</b>
       <span className="muted">{n.isTrashed ? 'In trash · ' : n.isArchived ? 'Archived · ' : ''}{preview}</span>
     </button>
+  )
+}
+
+/** Prompted journaling: today's question, written up as a journal note in one tap. Same card on Android. */
+function JournalCard({ onReflect }: { onReflect: () => void }) {
+  const q = journalQuestion()
+  const write = async () => {
+    const tag = await store.ensureTagPath('Journal')
+    const day = new Date().toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+    const n = await store.createNote({ title: `Journal · ${day}`, body: `**${q}**\n\n`, tagIds: tag ? [tag.id] : [] }, 'Journal question')
+    location.hash = `#/notes?note=${encodeURIComponent(n.id)}`
+  }
+  return (
+    <div className="panel" style={{ marginTop: 8 }} data-testid="ai-journal">
+      <h3 className="section-label" style={{ marginTop: 0 }}><Icon name="journal" size={16} /> Today's journal question</h3>
+      <p style={{ margin: '4px 0 8px', fontSize: 17 }}>{q}</p>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn tonal" onClick={() => void write()} data-testid="ai-journal-write"><Icon name="edit" size={18} />Write it</button>
+        <button type="button" className="btn text" onClick={onReflect}>Reflect on my week</button>
+      </div>
+    </div>
   )
 }

@@ -302,6 +302,9 @@ describe('AI note presets', () => {
     expect(url.searchParams.get('dates')).toBe('20270102T093000/20270102T103000')
     expect(url.searchParams.get('text')).toBe('Dentist')
     expect(mailtoUrl('Hi there', 'A & B')).toBe('mailto:?subject=Hi%20there&body=A%20%26%20B')
+    expect(PRESETS.filter((p) => p.group === 'Everyday helpers').map((p) => p.id)).toEqual(
+      ['replies', 'bills', 'expiry', 'medicine', 'recipe', 'explain', 'code', 'decision', 'breakdown', 'followups', 'cleanup', 'circular', 'maintenance'])
+    expect(buildPresetPrompt(presetById('recipe'), 'for 6 people', [])).toContain('Rewrite it for 6 people')
   })
 })
 

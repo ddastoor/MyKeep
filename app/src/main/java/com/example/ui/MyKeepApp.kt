@@ -787,6 +787,7 @@ fun MyKeepApp(
                                 onBack = { navController.popBackStack() },
                                 onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                                 onMessage = { viewModel.emitMessage(it) },
+                                onWriteJournal = { q -> viewModel.createJournalNote(q) { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = true)) } },
                             )
                         }
                         composable(Routes.GEMINI) {

@@ -82,6 +82,8 @@ fun AiNoteSheet(
     onApply: (AiNoteEdit) -> Unit,
     onSetReminder: (Long) -> Unit,
     onNewNote: (title: String, body: String, items: List<String>) -> Unit,
+    /** Each found date as its own note with a reminder (bills, medicines, services), so several can ring. */
+    onReminderNotes: (List<Pair<String, Long>>) -> Unit,
     onAskAssistant: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -97,7 +99,7 @@ fun AiNoteSheet(
     val images = details.attachments.filter { it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING }
     val presets = AiPreset.entries.filter {
         (!it.usesImages || (images.isNotEmpty() && selected == null)) &&
-            !(selected != null && (it == AiPreset.TITLE_TAGS || it == AiPreset.DATES || it == AiPreset.TRIP || it == AiPreset.MINUTES))
+            !(selected != null && (it == AiPreset.TITLE_TAGS || it == AiPreset.DATES || it == AiPreset.TRIP || it == AiPreset.MINUTES || it in AiPreset.DATE_HELPERS))
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val note = details.copy(note = details.note.copy(body = body))
@@ -110,9 +112,9 @@ fun AiNoteSheet(
         val cfg = keys.config() ?: return
         job = scope.launch {
             try {
-                val imgs = if (p.usesImages) withContext(Dispatchers.IO) { images.take(6).mapNotNull { AiImages.fromFile(it.localPath) } } else emptyList()
+                val imgs = if (p.usesImages || (p.photosToo && selected == null)) withContext(Dispatchers.IO) { images.take(6).mapNotNull { AiImages.fromFile(it.localPath) } } else emptyList()
                 result = AiPresets.run(cfg, p, given, AiPresets.noteForPrompt(note, noteTags, selected), allTags, imgs)
-                useTitle = p in setOf(AiPreset.TITLE_TAGS, AiPreset.IMAGES, AiPreset.PHOTO_NOTE, AiPreset.HANDWRITING, AiPreset.TEMPLATE) || (p == AiPreset.TRANSLATE && selected == null)
+                useTitle = p in setOf(AiPreset.TITLE_TAGS, AiPreset.IMAGES, AiPreset.PHOTO_NOTE, AiPreset.HANDWRITING, AiPreset.TEMPLATE, AiPreset.RECIPE) || (p == AiPreset.TRANSLATE && selected == null)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -194,6 +196,7 @@ fun AiNoteSheet(
                                             AiPreset.Input.LANGUAGE -> "Language, e.g. Hindi"
                                             AiPreset.Input.TONE -> "Tone, e.g. Professional"
                                             AiPreset.Input.TEMPLATE -> "Template, e.g. Meeting notes"
+                                            AiPreset.Input.SCALE -> "e.g. for 6 people, or in grams"
                                             else -> if (chosen == AiPreset.ASK_PHOTO) "e.g. When does the warranty end?" else "What should the AI do?"
                                         },
                                     )
@@ -273,6 +276,12 @@ fun AiNoteSheet(
                                             Icon(Icons.Default.Event, contentDescription = "Add to calendar")
                                         }
                                     }
+                                }
+                            }
+                            val future = list.mapNotNull { (what, at) -> AiTools.parseLocalTime(at)?.takeIf { it > System.currentTimeMillis() }?.let { what.ifBlank { "Reminder" } to it } }
+                            if (future.size > 1) {
+                                FilledTonalButton(onClick = { onReminderNotes(future) }, modifier = Modifier.testTag("ai_reminder_notes")) {
+                                    Icon(Icons.Default.Alarm, null, Modifier.size(18.dp)); Spacer(Modifier.size(4.dp)); Text("Add each as a reminder note")
                                 }
                             }
                         }

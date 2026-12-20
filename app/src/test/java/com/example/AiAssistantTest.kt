@@ -348,9 +348,12 @@ class AiAssistantTest {
             assertEquals(g[1], p.hint, unescape(g[4]))
             assertEquals(g[1], p.instruction, unescape(g[6]))
             assertEquals(g[1], p.usesImages, g[5].contains("usesImages: true"))
+            assertEquals(g[1], p.photosToo, g[5].contains("photosToo: true"))
             assertEquals(g[1], p.input.name.lowercase().takeIf { p.input != AiPreset.Input.NONE }, Regex("needsInput: '(\\w+)'").find(g[5])?.groupValues?.get(1))
         }
         assertTrue(AiPresets.buildPrompt(AiPreset.TONE, "Friendly", emptyList()).contains("a Friendly tone"))
+        assertTrue(AiPresets.buildPrompt(AiPreset.RECIPE, "for 6 people", emptyList()).contains("Rewrite it for 6 people"))
+        assertEquals(13, AiPreset.entries.count { it.group == AiPreset.Group.EVERYDAY })
     }
 
     // ---------------- Key storage ----------------

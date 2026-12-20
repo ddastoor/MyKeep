@@ -1696,6 +1696,35 @@ class MyKeepViewModel(
         }
     }
 
+    /** Prompted journaling: a "Journal · 20 Dec 2026" note, tagged Journal, starting with today's question. */
+    fun createJournalNote(question: String, onCreated: (String) -> Unit) {
+        viewModelScope.launch {
+            val tagIds = listOfNotNull(repository.ensureTagPath("Journal")?.id)
+            val day = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date())
+            val id = repository.createNote(title = "Journal · $day", body = "**$question**\n\n", noteType = NoteType.TEXT, tagIds = tagIds)
+            onCreated(id)
+        }
+    }
+
+    /** ✨ helpers (bills, medicines, services): one note per found date, each with its own reminder. */
+    fun createReminderNotesFromAi(reminders: List<Pair<String, Long>>, sourceTitle: String, tagIds: List<String>) {
+        viewModelScope.launch {
+            reminders.forEach { (what, at) ->
+                val id = repository.createNote(
+                    title = what,
+                    body = sourceTitle.trim().takeIf { it.isNotEmpty() }?.let { "From “$it”" }.orEmpty(),
+                    noteType = NoteType.TEXT,
+                    checklistItems = emptyList(),
+                    tagIds = tagIds,
+                )
+                repository.recordSnapshot(id, "Created by AI")
+                repository.setReminderTime(listOf(id), at)
+                scheduleAiReminder(id, at)
+            }
+            emitMessage(if (reminders.size == 1) "Added 1 reminder note" else "Added ${reminders.size} reminder notes")
+        }
+    }
+
     fun setAiReminder(noteId: String, at: Long) {
         viewModelScope.launch {
             repository.setReminderTime(listOf(noteId), at)

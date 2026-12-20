@@ -1,3 +1,4 @@
+import * as sensitive from '../domain/sensitive'
 import { ReadAloudBar, readAloudSupported, useReadAloud } from './timeSavers'
 import { parsePastedChecklist } from '../domain/timeSavers'
 import { shareNoteAs } from '../noteImage'
@@ -123,6 +124,11 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   })
   const [findOpen, setFindOpen] = useState(false)
   const aiReady = useAiState().sealed != null
+  const [sensitiveHidden, setSensitiveHidden] = useState(() => sensitive.alertDismissed(id))
+  const sensitiveKinds = useMemo(
+    () => (aiReady && !sensitiveHidden && !draft.isTrashed && !isPrivate(draft)
+      ? sensitive.detectSensitive([draft.title, draft.body, ...draft.checklist.map((c) => c.text)].join('\n')) : []),
+    [aiReady, sensitiveHidden, draft.isTrashed, draft.isLocked, draft.sensitiveKey, draft.title, draft.body, draft.checklist])
   const [aiOpen, setAiOpen] = useState<null | { selection: { start: number; end: number; text: string } | null }>(null)
   const [tableEdit, setTableEdit] = useState<null | { index: number | null; rows: string[][] }>(null)
   const settings = store.useStore((s) => s.settings)
@@ -642,6 +648,16 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             </div>
           )}
 
+          {sensitiveKinds.length > 0 && (
+            <div className="destruct-banner" role="status" data-testid="sensitive-alert">
+              <Icon name="shield" size={18} />
+              <span>This note seems to hold {sensitive.sensitiveLabel(sensitiveKinds)}. Lock it so only you can open it?</span>
+              <button type="button" className="btn text" data-testid="sensitive-lock" onClick={async () => {
+                if (vaultUnlocked) { await commit({ isLocked: true, isPinned: false }); store.toast('Moved to the vault') } else setPanel('sensitive')
+              }}>Lock</button>
+              <button type="button" className="btn text" data-testid="sensitive-dismiss" onClick={() => { sensitive.dismissAlert(id); setSensitiveHidden(true) }}>Not now</button>
+            </div>
+          )}
           {live?.destructAt != null && !live.isTrashed && (
             <div className="destruct-banner" role="status" data-testid="self-destruct-banner">
               <Icon name="hourglass" size={18} />

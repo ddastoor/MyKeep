@@ -105,6 +105,13 @@ test('prompt library: pick a group and a preset, and it is sent', async ({ page 
   await expect(menu).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
+  // A preset that needs a name goes into the box to finish, unsent.
+  await page.getByTestId('ai-presets').click()
+  await menu.getByRole('tab', { name: 'People & family' }).click()
+  await menu.getByRole('menuitem', { name: 'What do I know about …' }).click()
+  await expect(page.getByTestId('ai-input')).toHaveValue('What do I know about ')
+  await expect(page.getByTestId('ai-input')).toBeFocused()
+  expect(sent.length).toBe(1)
 })
 
 test('assistant acts on a request, shows the note and can undo it', async ({ page }) => {
@@ -171,4 +178,49 @@ test('✨ drafts an email with an Open in email link, and found dates go to Goog
   await page.getByRole('button', { name: 'Discard' }).click()
   await page.getByTestId('ai-preset-dates').click()
   await expect(page.getByTestId('ai-add-calendar')).toHaveAttribute('href', /calendar\.google\.com.*dates=20310304T100000/)
+})
+
+test('✨ everyday helpers: bill due dates become reminder notes', async ({ page }) => {
+  await fresh(page)
+  const y = new Date().getFullYear() + 1
+  await mockGemini(page, [{ candidates: [{ content: { parts: [{ text: JSON.stringify({ title: null, text: '- **Power company**: 1,200, due 10 Jan', items: null, tags: null, reminders: [{ what: 'Pay Power company (1,200)', at: `${y}-01-08T09:00` }, { what: 'Power company due today', at: `${y}-01-10T09:00` }], message: null }) }] } }] }])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Electricity bill', 'Amount due 1,200 by 10 January.')
+  await card(page, 'Electricity bill').click()
+  await page.getByTestId('editor-ai').click()
+  await expect(page.getByRole('heading', { name: 'Everyday helpers' })).toBeVisible()
+  await page.getByTestId('ai-preset-bills').click()
+  await expect(page.getByTestId('ai-note-result')).toContainText('Power company')
+  await expect(page.getByTestId('ai-set-reminder')).toHaveCount(2)
+  await page.getByTestId('ai-reminder-notes').click()
+  await expect(page.getByText('Added 2 reminder notes')).toBeVisible()
+})
+
+test('daily journal question becomes a journal note', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [])
+  await addKey(page)
+  const q = await page.getByTestId('ai-journal').locator('p').innerText()
+  expect(q.endsWith('?')).toBe(true)
+  await page.getByTestId('ai-journal-write').click()
+  await expect(page.getByTestId('note-editor')).toContainText(q)
+})
+
+test('sensitive data alert offers to lock a note with a password, and can be dismissed', async ({ page }) => {
+  await fresh(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Router', 'Wifi password: hunter22')
+  await card(page, 'Router').click()
+  // Without an AI key the alert stays hidden, like every AI feature.
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await expect(page.getByTestId('sensitive-alert')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await mockGemini(page, [])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await card(page, 'Router').click()
+  await expect(page.getByTestId('sensitive-alert')).toContainText('a password or PIN')
+  await page.getByTestId('sensitive-dismiss').click()
+  await expect(page.getByTestId('sensitive-alert')).toHaveCount(0)
 })
