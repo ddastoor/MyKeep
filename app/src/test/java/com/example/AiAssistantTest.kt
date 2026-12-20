@@ -1041,6 +1041,76 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `regression - show me all notes that have doctors phone numbers finds them in one search and shows them`() = runBlocking {
+        val d1 = repo.createNote(title = "Dr. Mehta", body = "Cardiologist, call 98200 12345")
+        val d2 = repo.createNote(title = "Family clinic", body = "Dr Shah: +91 22 2345 6789. Open 9-5.")
+        repo.createNote(title = "Doctors to try", body = "Ask around for a good dentist")
+        repo.createNote(title = "Plumber", body = "555-123-4567")
+        repo.createNote(title = "Dentist appointment", body = "On 2026-12-20 at 10.30")
+        val bodies = mutableListOf<JSONObject>()
+        var round = 0
+        AiProviders.http = AiHttp { method, _, _, body ->
+            if (method == "GET") return@AiHttp HttpReply(200, "{}")
+            val b = JSONObject(body!!); bodies += b
+            round++
+            val reply = when (round) {
+                1 -> geminiCall("search_notes", JSONObject().put("query", "doctor OR dr OR physician OR clinic OR dentist").put("has_phone", true))
+                2 -> {
+                    val contents = b.getJSONArray("contents")
+                    val parts = contents.getJSONObject(contents.length() - 1).getJSONArray("parts")
+                    val found = parts.getJSONObject(0).getJSONObject("functionResponse").getJSONObject("response").getJSONObject("result").getJSONArray("notes")
+                    val ids = JSONArray((0 until found.length()).map { found.getJSONObject(it).getString("id") })
+                    geminiCall("show_notes", JSONObject().put("ids", ids))
+                }
+                else -> geminiText("These 2 notes have doctors' phone numbers.")
+            }
+            HttpReply(200, reply.toString())
+        }
+        val r = AiAgent.runTurn(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k"), emptyList(), "show me all notes that have doctors phone numbers", port)
+        assertNull(r.incomplete)
+        assertEquals(setOf(d1, d2), r.effects.sources.toSet())
+        assertEquals(3, bodies.size)
+        assertTrue(bodies[0].toString().contains("has_phone"))
+        assertEquals(listOf("98200 12345", "(022) 2345-6789", "+1 415.555.0100"), AiTools.phoneNumbers("Call 98200 12345 or (022) 2345-6789, +1 415.555.0100"))
+        assertTrue(AiTools.phoneNumbers("Meet on 2026-12-20 at 10.30, room 12, 20/12/2026").isEmpty())
+    }
+
+    private fun wrapUpModel(answer: String?) {
+        AiProviders.http = AiHttp { method, _, _, body ->
+            if (method == "GET") return@AiHttp HttpReply(200, "{}")
+            val wrap = JSONObject(body!!).optJSONObject("systemInstruction").toString().contains(AiAgent.WRAP_UP)
+            HttpReply(200, (if (wrap && answer != null) geminiText(answer) else geminiCall("search_notes", JSONObject().put("query", "x"))).toString())
+        }
+    }
+
+    @Test
+    fun `when tool steps run out the model answers from what it found, else the reply says why`() = runBlocking {
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+        wrapUpModel("A partial answer.")
+        val r = AiAgent.runTurn(cfg, emptyList(), "go", port)
+        assertEquals("A partial answer.", r.reply)
+        assertNull(r.incomplete)
+        wrapUpModel(null)
+        val out = AiAgent.runTurn(cfg, emptyList(), "go", port)
+        assertEquals(AiAgent.STEPS_RAN_OUT, out.reply)
+        assertEquals(AiAgent.STEPS_RAN_OUT, out.incomplete)
+        fakeHttp(geminiText(""))
+        assertEquals(AiAgent.EMPTY_REPLY, AiAgent.runTurn(cfg, emptyList(), "go", port).incomplete)
+    }
+
+    @Test
+    fun `every built-in preset ends in a real answer even with a model that keeps calling tools`() = runBlocking {
+        wrapUpModel("Here is what I found.")
+        val presets = AiAgent.PROMPT_LIBRARY.flatMap { it.prompts }.filter { !it.endsWith("…") }
+        assertTrue(presets.size > 10)
+        for (p in presets) {
+            val r = AiAgent.runTurn(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k"), emptyList(), p, port)
+            assertNull(p, r.incomplete)
+            assertEquals(p, "Here is what I found.", r.reply)
+        }
+    }
+
+    @Test
     fun `the model list holds every chat model the key can use, across pages, and is cached until the key changes`() = runBlocking {
         val urls = mutableListOf<String>()
         AiProviders.http = AiHttp { _, url, _, _ ->

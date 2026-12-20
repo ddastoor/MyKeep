@@ -11,7 +11,7 @@ import java.util.TimeZone
  */
 object AiAgent {
     /** At most this many model calls per user message, so a confused model can't loop forever. */
-    const val MAX_ROUNDS = 8
+    const val MAX_ROUNDS = 12
 
     data class Context(val noteId: String, val title: String)
 
@@ -38,6 +38,9 @@ object AiAgent {
             add("- Reorganising: tags nest as Parent/Child. Use tag_tools (create, rename, move, merge, delete) and tag_notes (add, remove, clear) for bulk changes; search_notes with untagged true finds notes without tags. To reorganise or suggest a reorganisation, call organize_overview, read what you need, then propose concrete steps with plan_steps (for example \"Merge the tag Recipe into Cooking\", \"Put Work and Home under Life\", \"Tag 12 untagged notes with Travel\", \"Combine the 3 Paris notes\"). The user can untick steps: do only do_now, then say briefly what changed.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
+            add("- To read many notes at once (for example to reflect on, summarise or compare them), call search_notes with full_text: true instead of get_note on each one. Daily journal entries: search_notes with journal: true; \"the past week\" is days: 7.")
+            add("- Search smartly, in as few steps as you can: put related words and synonyms in one search_notes query joined by OR (for \"doctors\" try \"doctor OR dr OR physician OR clinic OR hospital OR dentist\", plus any specialist words), and use filters such as has_phone: true for phone numbers. If words find nothing, list the candidates with filters only and full_text: true and judge them yourself. Then call show_notes with every match and answer.")
+            add("- If nothing matches, say so plainly (for example \"You have no journal entries from the past week\"), and suggest what the user could do.")
             add("- If the user asks something that isn't about their notes, just answer it.")
             if (context != null) {
                 add("")
@@ -53,7 +56,13 @@ object AiAgent {
     }
 
     /** [answeredBy] is set when a fallback model answered because the chosen one was busy. */
-    class TurnResult(val messages: List<AiMessage>, val reply: String, val effects: TurnEffects, val answeredBy: String? = null, val usedBackupKey: Boolean = false)
+    /** [incomplete] says in plain words why the turn ended without a real answer; the app offers Retry. */
+    class TurnResult(val messages: List<AiMessage>, val reply: String, val effects: TurnEffects, val answeredBy: String? = null, val usedBackupKey: Boolean = false, val incomplete: String? = null)
+
+    /** Sent with the last allowed round so the model answers from what it has instead of calling more tools. */
+    const val WRAP_UP = "You have used every tool step for this message. Do not call any more tools. Answer now from what you found so far, and say briefly what you could not check."
+    const val STEPS_RAN_OUT = "I ran out of steps before I could answer. Try again, or ask about fewer notes at a time."
+    const val EMPTY_REPLY = "The AI sent back an empty answer. Try again."
 
     /** Runs one user message through the model and the tools. */
     suspend fun runTurn(
@@ -75,21 +84,31 @@ object AiAgent {
         var usedBackupKey = false
         // Images are only sent with the message they came with; later turns just keep the words.
         val past = history.map { if (it is AiMessage.User && it.images.isNotEmpty()) it.copy(images = emptyList()) else it }
-        repeat(MAX_ROUNDS) {
-            val reply = AiProviders.callModel(cfg, system, past + added, AiTools.TOOLS)
+        for (round in 0 until MAX_ROUNDS) {
+            val last = round == MAX_ROUNDS - 1
+            val reply = AiProviders.callModel(cfg, if (last) "$system\n\n$WRAP_UP" else system, past + added, AiTools.TOOLS)
             if (reply.model != null && reply.model != cfg.model) answeredBy = reply.model
             if (reply.usedBackupKey) usedBackupKey = true
+            val said = reply.text.trim()
+            if (last && reply.toolCalls.isNotEmpty()) {
+                // Out of steps: keep whatever the model said, and don't leave a tool call without its result.
+                val answer = said.ifEmpty { if (fx.actions.isNotEmpty()) "Done." else STEPS_RAN_OUT }
+                added += AiMessage.Model(answer, emptyList())
+                return TurnResult(added, answer, fx, answeredBy, usedBackupKey, if (said.isEmpty() && fx.actions.isEmpty()) STEPS_RAN_OUT else null)
+            }
             added += AiMessage.Model(reply.text, reply.toolCalls, reply.raw, cfg.provider, reply.model)
-            if (reply.toolCalls.isEmpty()) return TurnResult(added, reply.text.trim(), fx, answeredBy, usedBackupKey)
+            if (reply.toolCalls.isEmpty()) {
+                val empty = said.isEmpty() && fx.actions.isEmpty() && fx.sources.isEmpty()
+                return TurnResult(added, if (empty) EMPTY_REPLY else said, fx, answeredBy, usedBackupKey, if (empty) EMPTY_REPLY else null)
+            }
             val results = reply.toolCalls.map { call ->
                 onStep(stepLabel(call.name))
                 ToolResult(call.id, call.name, AiTools.run(call, port, fx, confirm))
             }
             added += AiMessage.Tool(results)
         }
-        val fallback = if (fx.actions.isNotEmpty()) "Done." else "I couldn't finish that. Try asking in a simpler way."
-        added += AiMessage.Model(fallback, emptyList())
-        return TurnResult(added, fallback, fx, answeredBy, usedBackupKey)
+        // Not reached: the last round always returns.
+        return TurnResult(added, STEPS_RAN_OUT, fx, answeredBy, usedBackupKey, STEPS_RAN_OUT)
     }
 
     fun stepLabel(tool: String): String = when (tool) {

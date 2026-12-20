@@ -694,7 +694,7 @@ private fun AiChat(
                 }
             }
             items(chat.entries, key = { it.id }) { e ->
-                ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }, selected = chat.selected, onSelect = controller::setSelected)
+                ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }, selected = chat.selected, onSelect = controller::setSelected, onRetry = { controller.send(it) }, busy = chat.busy != null)
             }
             chat.pending?.let { p -> item(key = "approval") { ApprovalCard(p.approval, onAnswer = controller::answer) } }
             item {
@@ -982,14 +982,22 @@ private fun WishList(wishes: List<AiWish>, onRemove: (String) -> Unit, onClear: 
 private fun ChatBubble(
     e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpenNote: (String) -> Unit, onUndo: (ChatEntry.Ai) -> Unit,
     selected: List<String> = emptyList(), onSelect: (List<String>, Boolean) -> Unit = { _, _ -> },
+    onRetry: (String) -> Unit = {}, busy: Boolean = false,
 ) {
+    @Composable fun RetryButton(text: String) =
+        TextButton(onClick = { onRetry(text) }, enabled = !busy, modifier = Modifier.testTag("ai_retry")) {
+            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.size(4.dp)); Text("Retry")
+        }
     when (e) {
         is ChatEntry.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)) {
                 Text(e.text + if (e.images > 0) " · ${e.images} photo${if (e.images > 1) "s" else ""}" else "", modifier = Modifier.padding(12.dp))
             }
         }
-        is ChatEntry.Error -> Text(e.text, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_error"))
+        is ChatEntry.Error -> Column {
+            Text(e.text, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_error"))
+            e.retry?.let { RetryButton(it) }
+        }
         is ChatEntry.Ai -> Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp),
@@ -1039,6 +1047,7 @@ private fun ChatBubble(
                     val all = ids.all { it in selected }
                     TextButton(onClick = { onSelect(ids, !all) }, modifier = Modifier.testTag("ai_select_all")) { Text(if (all) "Clear selection" else "Select all ${ids.size}") }
                 }
+                e.retry?.let { RetryButton(it) }
                 if (e.effects.permanent.isNotEmpty()) Text("Undo can't bring back: ${e.effects.permanent.joinToString("; ")}.", style = MaterialTheme.typography.bodySmall)
                 if (e.effects.changed) {
                     if (e.undone) Text("Undone", style = MaterialTheme.typography.bodySmall)

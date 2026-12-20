@@ -27,8 +27,10 @@ import { AiToolsDialog } from './AiToolsDialog'
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
   | { id: number; kind: 'user'; text: string; images: number }
-  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean; answeredBy?: string; busyModel?: string; usedBackupKey?: boolean }
-  | { id: number; kind: 'error'; text: string }
+  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean; answeredBy?: string; busyModel?: string; usedBackupKey?: boolean; retry?: Retry }
+  | { id: number; kind: 'error'; text: string; retry?: Retry }
+/** What to send again when the user taps Retry under a reply that didn't finish. */
+interface Retry { text: string; context: { noteId: string; title: string } | null }
 /** A change or plan waiting for the user's Apply or Cancel. */
 interface Pending { approval: Approval; resolve: (ok: boolean) => void }
 interface Chat {
@@ -101,16 +103,18 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
       confirm: askApproval,
     })
     addWishes(r.effects.wishes, text)
-    // Keep the conversation short enough to stay cheap: the last 30 messages.
-    const history = [...chat.history, ...r.messages].slice(-30)
+    // Keep the conversation short enough to stay cheap: the last 30 messages. A turn that didn't
+    // finish is left out, so Retry starts it afresh.
+    const history = (r.incomplete ? chat.history : [...chat.history, ...r.messages]).slice(-30)
     while (history.length && history[0].role !== 'user') history.shift()
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
-    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}), ...(r.usedBackupKey ? { usedBackupKey: true } : {}) }], busy: null })
+    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}), ...(r.usedBackupKey ? { usedBackupKey: true } : {}), ...(r.incomplete ? { retry: { text, context } } : {}) }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
     else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
     const err = e as Error
-    setChat({ entries: [...chat.entries, { id: nextId++, kind: 'error', text: err.name === 'AbortError' ? 'Stopped.' : err.message }], busy: null })
+    const stopped = err.name === 'AbortError'
+    setChat({ entries: [...chat.entries, { id: nextId++, kind: 'error', text: stopped ? 'Stopped.' : err.message, ...(stopped ? {} : { retry: { text, context } }) }], busy: null })
   } finally {
     controller = null
   }
@@ -736,9 +740,20 @@ function useVoiceMode(setText: (t: string) => void, context: { noteId: string; t
   return { available, on, toggle }
 }
 
+function RetryButton({ retry }: { retry: Retry }) {
+  const busy = !!useChat().busy
+  return (
+    <div style={{ marginTop: 6 }}>
+      <button type="button" className="btn text" data-testid="ai-retry" disabled={busy} onClick={() => void send(retry.text, [], retry.context)}>
+        <Icon name="refresh" size={18} />Retry
+      </button>
+    </div>
+  )
+}
+
 function ChatBubble({ entry }: { entry: ChatEntry }) {
   if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
-  if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}</div>
+  if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}{entry.retry && <RetryButton retry={entry.retry} />}</div>
   const fx = entry.effects
   const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) + (fx.templatesCreated?.length ?? 0) + (fx.pinToggles?.length ?? 0) > 0 || !!fx.searchesBefore || !!fx.settingsBefore
   return (
@@ -749,6 +764,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
       {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}
       {fx.sources.length > 0 && <Sources ids={fx.sources.slice(0, 12)} />}
+      {entry.retry && <RetryButton retry={entry.retry} />}
       {changed && (
         <div style={{ marginTop: 6 }}>
           {entry.undone ? <span className="muted">Undone</span> : (

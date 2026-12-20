@@ -5,7 +5,7 @@ import { actionPresets } from './actions'
 import { TOOLS, emptyEffects, localIso, runTool, type Confirm, type NotesPort, type TurnEffects } from './tools'
 
 /** At most this many model calls per user message, so a confused model can't loop forever. */
-export const MAX_ROUNDS = 8
+export const MAX_ROUNDS = 12
 
 export function systemPrompt(now = Date.now(), context?: { noteId: string; title: string }, selected: { noteId: string; title: string }[] = []): string {
   const d = new Date(now)
@@ -25,6 +25,9 @@ export function systemPrompt(now = Date.now(), context?: { noteId: string; title
     '- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn\'t. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what\'s missing in one plain line, never "unsupported function".',
     '- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don\'t ask first in words. If the user says no, stop and say nothing changed.',
     '- To summarise or combine several notes into one new note in your own words, read them with get_note, then call summarize_notes; it asks the user whether to keep the originals, so don\'t ask in words.',
+    '- To read many notes at once (for example to reflect on, summarise or compare them), call search_notes with full_text: true instead of get_note on each one. Daily journal entries: search_notes with journal: true; "the past week" is days: 7.',
+    '- Search smartly, in as few steps as you can: put related words and synonyms in one search_notes query joined by OR (for "doctors" try "doctor OR dr OR physician OR clinic OR hospital OR dentist", plus any specialist words), and use filters such as has_phone: true for phone numbers. If words find nothing, list the candidates with filters only and full_text: true and judge them yourself. Then call show_notes with every match and answer.',
+    '- If nothing matches, say so plainly (for example "You have no journal entries from the past week"), and suggest what the user could do.',
     '- Reorganising: tags nest as Parent/Child. Use tag_tools (create, rename, move, merge, delete) and tag_notes (add, remove, clear) for bulk changes; search_notes with untagged true finds notes without tags. To reorganise or suggest a reorganisation, call organize_overview, read what you need, then propose concrete steps with plan_steps (for example "Merge the tag Recipe into Cooking", "Put Work and Home under Life", "Tag 12 untagged notes with Travel", "Combine the 3 Paris notes"). The user can untick steps: do only do_now, then say briefly what changed.',
     '- Ask before moving more than 3 notes to the trash or replacing a note\'s whole text, unless the user clearly asked for exactly that.',
     '- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.',
@@ -43,7 +46,14 @@ export interface TurnResult {
   answeredBy?: string
   /** True when the backup key answered because the main key had run out of credits or quota. */
   usedBackupKey?: boolean
+  /** Set when the turn ended without a real answer: why, in plain words. The app offers Retry. */
+  incomplete?: string
 }
+
+/** Sent with the last allowed round so the model answers from what it has instead of calling more tools. */
+export const WRAP_UP = 'You have used every tool step for this message. Do not call any more tools. Answer now from what you found so far, and say briefly what you could not check.'
+export const STEPS_RAN_OUT = 'I ran out of steps before I could answer. Try again, or ask about fewer notes at a time.'
+export const EMPTY_REPLY = 'The AI sent back an empty answer. Try again.'
 
 /** Runs one user message through the model and the tools. */
 export async function runTurn(
@@ -57,13 +67,24 @@ export async function runTurn(
   let usedBackupKey = false
   const extra = () => ({ ...(answeredBy ? { answeredBy } : {}), ...(usedBackupKey ? { usedBackupKey } : {}) })
   for (let round = 0; round < MAX_ROUNDS; round++) {
+    const last = round === MAX_ROUNDS - 1
     // Images are only sent with the message they came with; later turns just keep the words.
     const convo = [...history.map(stripImages), ...added]
-    const reply = await callModel(cfg, system, convo, TOOLS, { signal: opts.signal })
+    const reply = await callModel(cfg, last ? `${system}\n\n${WRAP_UP}` : system, convo, TOOLS, { signal: opts.signal })
     if (reply.model && reply.model !== cfg.model) answeredBy = reply.model
     if (reply.usedBackupKey) usedBackupKey = true
+    const text = reply.text.trim()
+    if (last && reply.toolCalls.length) {
+      // Out of steps: keep whatever the model said, and don't leave a tool call without its result.
+      const answer = text || (fx.actions.length ? 'Done.' : STEPS_RAN_OUT)
+      added.push({ role: 'model', text: answer, toolCalls: [] })
+      return { messages: added, reply: answer, effects: fx, ...extra(), ...(text || fx.actions.length ? {} : { incomplete: STEPS_RAN_OUT }) }
+    }
     added.push({ role: 'model', text: reply.text, toolCalls: reply.toolCalls, raw: reply.raw, provider: cfg.provider, ...(reply.model ? { model: reply.model } : {}) })
-    if (!reply.toolCalls.length) return { messages: added, reply: reply.text.trim(), effects: fx, ...extra() }
+    if (!reply.toolCalls.length) {
+      const empty = !text && !fx.actions.length && !fx.sources.length
+      return { messages: added, reply: empty ? EMPTY_REPLY : text, effects: fx, ...extra(), ...(empty ? { incomplete: EMPTY_REPLY } : {}) }
+    }
     const results = []
     for (const call of reply.toolCalls) {
       opts.onStep?.(stepLabel(call.name))
@@ -71,9 +92,8 @@ export async function runTurn(
     }
     added.push({ role: 'tool', results })
   }
-  const fallback = fx.actions.length ? 'Done.' : 'I couldn\'t finish that. Try asking in a simpler way.'
-  added.push({ role: 'model', text: fallback, toolCalls: [] })
-  return { messages: added, reply: fallback, effects: fx, ...extra() }
+  // Not reached: the last round always returns.
+  return { messages: added, reply: STEPS_RAN_OUT, effects: fx, ...extra(), incomplete: STEPS_RAN_OUT }
 }
 
 function stripImages(m: AiMessage): AiMessage {

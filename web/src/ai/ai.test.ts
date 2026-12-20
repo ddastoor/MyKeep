@@ -3,8 +3,8 @@ import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { chatModels, fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
-import { TOOLS, emptyEffects, type Approval, organizeOverview, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
-import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
+import { TOOLS, emptyEffects, type Approval, organizeOverview, parseLocalTime, phoneNumbers, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
+import { EMPTY_REPLY, MAX_ROUNDS, PROMPT_LIBRARY, STEPS_RAN_OUT, WRAP_UP, runTurn, speakable, systemPrompt } from './agent'
 import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
 import type { SavedSearch } from '../domain/timeSavers'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
@@ -368,6 +368,102 @@ describe('AI assistant loop', () => {
     expect(bodies).toHaveLength(3)
     expect(JSON.stringify(bodies[1])).toContain('hunter2')
     expect(r.messages[0]).toMatchObject({ role: 'user', text: 'wifi password?' })
+  })
+  const gemini = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
+  const toolCall = { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'x' } } }] } }] }
+  const say = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] })
+  it('answers from what it found when the tool steps run out', async () => {
+    let calls = 0
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      calls++
+      const wrap = JSON.stringify(JSON.parse(String(init.body)).systemInstruction).includes(WRAP_UP)
+      return new Response(JSON.stringify(wrap ? say('A partial answer.') : toolCall), { status: 200 })
+    }) as typeof fetch)
+    const r = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(calls).toBe(MAX_ROUNDS)
+    expect(r.reply).toBe('A partial answer.')
+    expect(r.incomplete).toBeUndefined()
+  })
+  it('says plainly when steps ran out or the reply was empty, so the app can offer Retry', async () => {
+    setFetchForTests((async () => new Response(JSON.stringify(toolCall), { status: 200 })) as unknown as typeof fetch)
+    const r = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(r.reply).toBe(STEPS_RAN_OUT)
+    expect(r.incomplete).toBe(STEPS_RAN_OUT)
+    expect(r.messages.at(-1)).toMatchObject({ role: 'model', toolCalls: [] })
+    setFetchForTests((async () => new Response(JSON.stringify(say('')), { status: 200 })) as unknown as typeof fetch)
+    const e = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(e.incomplete).toBe(EMPTY_REPLY)
+  })
+  it('every built-in preset ends in a real answer, even with a model that keeps calling tools', async () => {
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const wrap = JSON.stringify(JSON.parse(String(init.body)).systemInstruction).includes(WRAP_UP)
+      return new Response(JSON.stringify(wrap ? say('Here is what I found.') : toolCall), { status: 200 })
+    }) as typeof fetch)
+    const presets = PROMPT_LIBRARY.flatMap((g) => g.prompts).filter((p) => !p.endsWith('…'))
+    expect(presets.length).toBeGreaterThan(10)
+    for (const p of presets) {
+      const r = await runTurn(gemini, [], p, fakePort([newNote({ id: 'j', title: 'Journal', body: 'Calm day' })]))
+      expect(r.incomplete, p).toBeUndefined()
+      expect(r.reply, p).toBe('Here is what I found.')
+    }
+  })
+  it('regression: "show me all notes that have doctors phone numbers" finds them in one search and shows them', async () => {
+    const port = fakePort([
+      newNote({ id: 'd1', title: 'Dr. Mehta', body: 'Cardiologist, call 98200 12345' }),
+      newNote({ id: 'd2', title: 'Family clinic', body: 'Dr Shah: +91 22 2345 6789. Open 9-5.' }),
+      newNote({ id: 'd3', title: 'Doctors to try', body: 'Ask around for a good dentist' }),
+      newNote({ id: 'p1', title: 'Plumber', body: '555-123-4567' }),
+      newNote({ id: 'x1', title: 'Dentist appointment', body: 'On 2026-12-20 at 10.30' }),
+    ])
+    const q = 'show me all notes that have doctors phone numbers'
+    const bodies: any[] = []
+    const replies: any[] = [
+      { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'doctor OR dr OR physician OR clinic OR dentist', has_phone: true } } }] } }] },
+      null,
+      { candidates: [{ content: { parts: [{ text: 'These 2 notes have doctors\' phone numbers.' }] } }] },
+    ]
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      bodies.push(body)
+      let reply = replies.shift()
+      if (reply === null) {
+        // Show exactly the notes the search returned.
+        const found = body.contents.flatMap((c: any) => c.parts).filter((x: any) => x.functionResponse).pop().functionResponse.response.result
+        expect(found.notes.map((n: any) => n.id).sort()).toEqual(['d1', 'd2'])
+        expect(found.notes.find((n: any) => n.id === 'd2').phones).toEqual(['+91 22 2345 6789'])
+        reply = { candidates: [{ content: { parts: [{ functionCall: { name: 'show_notes', args: { ids: found.notes.map((n: any) => n.id) } } }] } }] }
+      }
+      return new Response(JSON.stringify(reply), { status: 200 })
+    }) as typeof fetch)
+    const r = await runTurn({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, [], q, port)
+    expect(r.incomplete).toBeUndefined()
+    expect(r.reply).toContain('doctors')
+    expect([...r.effects.sources].sort()).toEqual(['d1', 'd2'])
+    expect(bodies).toHaveLength(3)
+    expect(bodies[0].systemInstruction.parts[0].text).toContain('has_phone')
+    expect(TOOLS.find((t) => t.name === 'search_notes')!.description + JSON.stringify(TOOLS.find((t) => t.name === 'search_notes')!.parameters)).toContain('OR')
+  })
+  it('spots phone numbers but not dates or times', () => {
+    expect(phoneNumbers('Call 98200 12345 or (022) 2345-6789, +1 415.555.0100')).toEqual(['98200 12345', '(022) 2345-6789', '+1 415.555.0100'])
+    expect(phoneNumbers('Meet on 2026-12-20 at 10.30, room 12, 20/12/2026')).toEqual([])
+  })
+  it('a search with nothing found hints at OR words and filters', () => {
+    const r = searchNotes(fakePort([newNote({ id: 'a', title: 'Groceries', body: 'Milk' })]), { query: 'zebra' })
+    expect(r.count).toBe(0)
+    expect((r as any).hint).toMatch(/OR/)
+  })
+  it('finds recent journal entries with their full text in one search', () => {
+    const now = Date.UTC(2026, 11, 20)
+    const day = 86_400_000
+    const port = fakePort([
+      newNote({ id: 'j1', title: 'Journal · today', body: 'Felt calm. '.repeat(30), sourceFingerprint: 'journal:2026-12-20', createdAt: now - day, updatedAt: now - day }),
+      newNote({ id: 'j2', title: 'Journal · old', body: 'Old', sourceFingerprint: 'journal:2026-11-01', createdAt: now - 40 * day, updatedAt: now - 40 * day }),
+      newNote({ id: 'n1', title: 'Shopping', body: 'Milk', createdAt: now - day, updatedAt: now - day }),
+    ])
+    const r = searchNotes(port, { journal: true, days: 7, full_text: true }, now)
+    expect(r.notes.map((n) => n.id)).toEqual(['j1'])
+    expect((r.notes[0] as any).text).toContain('Felt calm. Felt calm.')
+    expect(searchNotes(port, { journal: true, days: 60 }, now).notes.map((n) => n.id).sort()).toEqual(['j1', 'j2'])
   })
   it('retries on rate limits and then reports them', async () => {
     let calls = 0

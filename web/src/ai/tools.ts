@@ -6,7 +6,7 @@
 // whole turn can be undone with one tap.
 import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
-import { dayKey, fullText, habitDays, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
+import { dayKey, fullText, habitDays, isJournal, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine, suggest } from '../domain/mergeSuggestions'
 import { COVER_GRADIENTS } from '../domain/insights'
 import type { SavedSearch } from '../domain/timeSavers'
@@ -162,12 +162,16 @@ export const TOOLS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Words to look for. Try synonyms or another language if nothing is found.' },
+        query: { type: 'string', description: 'Words to look for. Put related words and synonyms in ONE search, separated by OR, e.g. "doctor OR dr OR physician OR clinic OR dentist". Try another language if nothing is found.' },
         tag: { type: 'string', description: 'Only notes with this tag (or its sub-tags)' },
         untagged: { type: 'boolean', description: 'Only notes without any tag (true) or with at least one (false)' },
         where: { type: 'string', enum: ['notes', 'archive', 'trash', 'all'], description: 'notes = main list (default), archive, trash, or all but trash' },
         has_reminder: { type: 'boolean', description: 'Only notes with (true) or without (false) a time reminder' },
         type: { type: 'string', enum: ['text', 'checklist'] },
+        has_phone: { type: 'boolean', description: 'Only notes that contain a phone number (true). Each result then lists its phone numbers.' },
+        journal: { type: 'boolean', description: 'Only daily journal entries (true) or only other notes (false)' },
+        days: { type: 'integer', description: 'Only notes created or edited in the last this many days' },
+        full_text: { type: 'boolean', description: 'Return each note\'s full text (up to 2000 characters) instead of a snippet, so you need no get_note calls. Use it to read several notes at once, e.g. to reflect on recent journal entries.' },
         limit: { type: 'integer', description: 'Most results to return, default 10, at most 50' },
       },
     },
@@ -515,7 +519,7 @@ function summary(n: Note, port: NotesPort, words: string[] = []) {
 }
 
 /** Searches the readable notes; private notes are only counted. */
-export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
+export function searchNotes(port: NotesPort, args: Record<string, unknown>, now = Date.now()) {
   const where = str(args.where) ?? 'notes'
   const limit = Math.max(1, Math.min(50, Number(args.limit) || 10))
   const all = port.notes()
@@ -536,21 +540,27 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
   if (typeof args.has_reminder === 'boolean') list = list.filter((n) => (n.reminderTimeMillis != null) === args.has_reminder)
   if (args.type === 'checklist') list = list.filter((n) => n.noteType === 'CHECKLIST')
   if (args.type === 'text') list = list.filter((n) => n.noteType !== 'CHECKLIST')
+  if (typeof args.has_phone === 'boolean') list = list.filter((n) => (phoneNumbers(fullText(n)).length > 0) === args.has_phone)
+  if (typeof args.journal === 'boolean') list = list.filter((n) => isJournal(n) === args.journal)
+  const days = Number(args.days)
+  if (days > 0) { const from = now - days * 86_400_000; list = list.filter((n) => Math.max(n.createdAt, n.updatedAt) >= from) }
 
   const query = str(args.query)?.trim() ?? ''
-  const words = tokenize(query)
+  // "doctor OR dr OR clinic" (or "doctor | dr") finds notes with any of them, in one search.
+  const alternatives = query.split(/\s+OR\s+|\s*\|\s*/).map((q) => q.trim()).filter(Boolean)
+  const words = [...new Set(alternatives.flatMap((q) => tokenize(q)))]
   let scored: { n: Note; score: number }[]
   if (!query) {
     scored = list.map((n) => ({ n, score: 0 }))
     scored.sort((a, b) => Number(b.n.isPinned) - Number(a.n.isPinned) || b.n.updatedAt - a.n.updatedAt)
   } else {
-    const phrase = query.toLowerCase()
     scored = list.map((n) => {
       const body = fullText(n).toLowerCase()
       const titleWords = new Set(tokenize(n.title))
       const bodyWords = new Set(tokenize(body))
       const tagWords = new Set(n.tagIds.flatMap((t) => tokenize(port.tagPath(t))))
-      let score = body.includes(phrase) ? 4 : 0
+      let score = 0
+      for (const alt of alternatives) if (alt.length >= 4 && body.includes(alt.toLowerCase())) score += 4
       for (const w of words) {
         if (titleWords.has(w)) score += 3
         if (tagWords.has(w)) score += 2
@@ -561,14 +571,36 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
     }).filter((x) => x.score > 0)
     scored.sort((a, b) => b.score - a.score || b.n.updatedAt - a.n.updatedAt)
   }
+  const withPhones = (n: Note, o: Record<string, unknown>) => {
+    if (args.has_phone !== true) return o
+    return { ...o, phones: phoneNumbers(fullText(n)).slice(0, 10) }
+  }
   return {
     count: scored.length,
-    notes: scored.slice(0, limit).map((x) => summary(x.n, port, words.length ? words : phrase(query))),
+    notes: scored.slice(0, limit).map((x) => withPhones(x.n, args.full_text === true
+      ? { ...summary(x.n, port), snippet: undefined, text: clip(fullText(x.n), 2000) }
+      : summary(x.n, port, words.length ? words : phrase(query)))),
     ...(locked ? { locked_notes_not_searched: locked } : {}),
+    ...(!scored.length && query ? { hint: 'Nothing matched these words. Search once more with related words joined by OR, or with filters only (for example has_phone: true) and full_text: true to look through the notes yourself.' } : {}),
   }
+}
+
+/** Phone numbers in a text: 7 to 15 digits, with spaces, dots, dashes, brackets or a leading +. */
+export function phoneNumbers(text: string): string[] {
+  const out: string[] = []
+  for (const m of text.matchAll(/(?<![\w])\+?\(?\d[\d\s().-]{5,}\d(?![\w])/g)) {
+    const raw = m[0].trim()
+    const digits = raw.replace(/\D/g, '')
+    if (digits.length < 7 || digits.length > 15) continue
+    // Dates and times like 2026-12-20 or 10.30.2025 aren't phone numbers.
+    if (/^\d{4}-\d{2}-\d{2}$|^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(raw)) continue
+    if (!out.includes(raw)) out.push(raw)
+  }
+  return out
 }
 /** A private note the AI can't use now. */
 export const hidden = (port: NotesPort, n: Note) => isPrivate(n) && !port.canUsePrivate?.(n)
+const clip = (t: string, max: number) => (t.length > max ? `${t.slice(0, max)}…(cut)` : t)
 const phrase = (q: string) => (q ? [q.toLowerCase()] : [])
 
 function readable(port: NotesPort, id: unknown): Note | string {

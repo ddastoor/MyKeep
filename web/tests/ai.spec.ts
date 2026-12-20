@@ -602,6 +602,20 @@ test('AI settings: the Model menu lists every chat model the key can use, and ta
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!).model)).toBe('gemini-custom-tuned')
 })
 
+test('a reply that did not finish says why and offers Retry, which sends the request again', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text(''), text('This week felt calm.')])
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Reflect on my week')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('empty answer')
+  await page.getByTestId('ai-retry').click()
+  await expect(page.getByTestId('ai-reply').last()).toContainText('This week felt calm.')
+  expect(JSON.stringify(sent.at(-1).contents)).toContain('Reflect on my week')
+  // The unfinished turn isn't kept in the conversation.
+  expect(sent.at(-1).contents.length).toBe(1)
+})
+
 test('suggest a reorganisation: overview, a plan with a tick per step, only ticked steps run, undo', async ({ page }) => {
   await fresh(page)
   await newTextNote(page, 'Paris ideas', 'Louvre on Monday')
@@ -638,4 +652,31 @@ test('suggest a reorganisation: overview, a plan with a tick per step, only tick
   await settle(page)
   await page.getByTestId('ai-undo').click()
   await expect(page.getByTestId('ai-reply')).toContainText('Undone')
+})
+
+test('regression: "show me all notes that have doctors phone numbers" shows those notes', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Dr. Mehta', 'Cardiologist, call 98200 12345')
+  await newTextNote(page, 'Plumber', '555-123-4567')
+  let round = 0
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = req.postDataJSON()
+    round++
+    if (round === 1) { await route.fulfill({ json: fn('search_notes', { query: 'doctor OR dr OR physician OR clinic', has_phone: true }) }); return }
+    if (round === 2) {
+      const found = body.contents.flatMap((c: any) => c.parts).filter((p: any) => p.functionResponse).pop().functionResponse.response.result
+      await route.fulfill({ json: fn('show_notes', { ids: found.notes.map((n: any) => n.id) }) })
+      return
+    }
+    await route.fulfill({ json: text('Here is the note with your doctor\'s number.') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('show me all notes that have doctors phone numbers')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-reply')).toContainText("doctor's number")
+  await expect(page.getByTestId('ai-source')).toHaveCount(1)
+  await expect(page.getByTestId('ai-source')).toContainText('Dr. Mehta')
+  await expect(page.getByTestId('ai-retry')).toHaveCount(0)
 })

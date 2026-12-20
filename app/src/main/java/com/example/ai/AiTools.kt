@@ -197,12 +197,16 @@ object AiTools {
             "search_notes",
             "Find notes by words in their title, text, list items, tags or attachments, and/or by filters. With no query, lists notes matching the filters, newest first. Returns ids and short snippets.",
             obj(
-                "query" to str("Words to look for. Try synonyms or another language if nothing is found."),
+                "query" to str("Words to look for. Put related words and synonyms in ONE search, separated by OR, e.g. \"doctor OR dr OR physician OR clinic OR dentist\". Try another language if nothing is found."),
                 "tag" to str("Only notes with this tag (or its sub-tags)"),
                 "untagged" to JSONObject().put("type", "boolean").put("description", "Only notes without any tag (true) or with at least one (false)"),
                 "where" to enumOf(listOf("notes", "archive", "trash", "all"), "notes = main list (default), archive, trash, or all but trash"),
                 "has_reminder" to JSONObject().put("type", "boolean").put("description", "Only notes with (true) or without (false) a time reminder"),
                 "type" to enumOf(listOf("text", "checklist")),
+                "has_phone" to JSONObject().put("type", "boolean").put("description", "Only notes that contain a phone number (true). Each result then lists its phone numbers."),
+                "journal" to JSONObject().put("type", "boolean").put("description", "Only daily journal entries (true) or only other notes (false)"),
+                "days" to JSONObject().put("type", "integer").put("description", "Only notes created or edited in the last this many days"),
+                "full_text" to JSONObject().put("type", "boolean").put("description", "Return each note's full text (up to 2000 characters) instead of a snippet, so you need no get_note calls. Use it to read several notes at once, e.g. to reflect on recent journal entries."),
                 "limit" to JSONObject().put("type", "integer").put("description", "Most results to return, default 10, at most 50"),
             ),
         ),
@@ -429,7 +433,7 @@ object AiTools {
     }
 
     /** Searches the readable notes; private notes are only counted. */
-    suspend fun searchNotes(port: AiNotesPort, a: JSONObject): JSONObject {
+    suspend fun searchNotes(port: AiNotesPort, a: JSONObject, now: Long = System.currentTimeMillis()): JSONObject {
         val where = a.text("where") ?: "notes"
         val limit = (a.optInt("limit", 10).takeIf { it > 0 } ?: 10).coerceIn(1, 50)
         val all = port.notes()
@@ -465,18 +469,32 @@ object AiTools {
             "checklist" -> list = list.filter { it.note.noteType == NoteType.CHECKLIST }
             "text" -> list = list.filter { it.note.noteType != NoteType.CHECKLIST }
         }
+        if (a.has("has_phone") && !a.isNull("has_phone")) {
+            val want = a.optBoolean("has_phone")
+            list = list.filter { phoneNumbers(Insights.fullText(INote.from(it))).isNotEmpty() == want }
+        }
+        if (a.has("journal") && !a.isNull("journal")) {
+            val want = a.optBoolean("journal")
+            list = list.filter { Insights.isJournal(it.note.sourceFingerprint) == want }
+        }
+        a.optInt("days", 0).takeIf { it > 0 }?.let { days ->
+            val from = now - days * 86_400_000L
+            list = list.filter { maxOf(it.note.createdAt, it.note.updatedAt) >= from }
+        }
         val query = a.text("query")?.trim().orEmpty()
-        val words = Insights.tokenize(query)
+        // "doctor OR dr OR clinic" (or "doctor | dr") finds notes with any of them, in one search.
+        val alternatives = query.split(Regex("\\s+OR\\s+|\\s*\\|\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
+        val words = alternatives.flatMap { Insights.tokenize(it) }.distinct()
         val scored: List<Pair<NoteWithDetails, Double>> = if (query.isEmpty()) {
             list.map { it to 0.0 }.sortedWith(compareByDescending<Pair<NoteWithDetails, Double>> { it.first.note.isPinned }.thenByDescending { it.first.note.updatedAt })
         } else {
-            val phrase = query.lowercase()
             list.map { d ->
                 val body = Insights.fullText(INote.from(d)).lowercase()
                 val titleWords = Insights.tokenize(d.note.title).toSet()
                 val bodyWords = Insights.tokenize(body).toSet()
                 val tagWords = d.tags.flatMap { Insights.tokenize(tagPath(it.id, tags)) }.toSet()
-                var score = if (body.contains(phrase)) 4.0 else 0.0
+                var score = 0.0
+                for (alt in alternatives) if (alt.length >= 4 && body.contains(alt.lowercase())) score += 4
                 for (w in words) {
                     if (w in titleWords) score += 3
                     if (w in tagWords) score += 2
@@ -489,8 +507,36 @@ object AiTools {
         val snippetWords = words.ifEmpty { if (query.isEmpty()) emptyList() else listOf(query.lowercase()) }
         return JSONObject()
             .put("count", scored.size)
-            .put("notes", JSONArray(scored.take(limit).map { summary(it.first, tags, snippetWords) }))
+            .put("notes", JSONArray(scored.take(limit).map { (d, _) ->
+                (if (a.optBoolean("full_text")) summary(d, tags).apply {
+                    remove("snippet")
+                    val t = Insights.fullText(INote.from(d))
+                    put("text", if (t.length > 2000) t.take(2000) + "…(cut)" else t)
+                } else summary(d, tags, snippetWords)).apply {
+                    if (a.optBoolean("has_phone")) put("phones", JSONArray(phoneNumbers(Insights.fullText(INote.from(d))).take(10)))
+                }
+            }))
             .apply { if (locked > 0) put("locked_notes_not_searched", locked) }
+            .apply {
+                if (scored.isEmpty() && query.isNotEmpty()) put("hint", "Nothing matched these words. Search once more with related words joined by OR, or with filters only (for example has_phone: true) and full_text: true to look through the notes yourself.")
+            }
+    }
+
+    private val PHONE = Regex("(?<![\\w])\\+?\\(?\\d[\\d\\s().-]{5,}\\d(?![\\w])")
+    private val DATE_LIKE = Regex("^\\d{4}-\\d{2}-\\d{2}$|^\\d{1,2}[./-]\\d{1,2}[./-]\\d{2,4}$")
+
+    /** Phone numbers in a text: 7 to 15 digits, with spaces, dots, dashes, brackets or a leading +. Same as phoneNumbers on the web. */
+    fun phoneNumbers(text: String): List<String> {
+        val out = mutableListOf<String>()
+        for (m in PHONE.findAll(text)) {
+            val raw = m.value.trim()
+            val digits = raw.count { it.isDigit() }
+            if (digits !in 7..15) continue
+            // Dates and times like 2026-12-20 or 10.30.2025 aren't phone numbers.
+            if (DATE_LIKE.matches(raw)) continue
+            if (raw !in out) out += raw
+        }
+        return out
     }
 
     private suspend fun readable(port: AiNotesPort, id: String?): Any {
