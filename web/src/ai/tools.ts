@@ -44,6 +44,8 @@ export interface NotesPort {
   dailyNote(): Promise<{ id: string; created: boolean }>
   /** Today's journal entry, made with today's question when there's none yet. */
   journal(): Promise<{ id: string; created: boolean }>
+  /** Pins or unpins a note at the top of one tag's list. */
+  togglePinInTag(noteId: string, tagId: string): Promise<void>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -75,6 +77,8 @@ export interface TurnEffects {
   permanent?: string[]
   /** Templates this turn saved (Undo deletes them). */
   templatesCreated?: string[]
+  /** Pins in tags this turn toggled (Undo toggles them back). */
+  pinToggles?: { noteId: string; tagId: string }[]
   /** Steps the app can't do yet, for the AI wish list. */
   wishes: string[]
   /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
@@ -311,6 +315,11 @@ export const TOOLS: ToolSpec[] = [
     name: 'habit_tools',
     description: 'Habits are tracked day by day. list: habits with streaks and whether today is ticked. add: a new habit (name). tick / untick: mark a habit (id) done or not for a day (YYYY-MM-DD, default today).',
     parameters: { type: 'object', properties: { action: { type: 'string', enum: [...HABIT_ACTIONS] }, id: STR, name: STR, day: { type: 'string', description: 'YYYY-MM-DD, default today' } }, required: ['action'] },
+  },
+  {
+    name: 'pin_in_tag',
+    description: 'Pin a note at the top of one tag\'s list (pinned true), or unpin it there (false). The note must have the tag.',
+    parameters: { type: 'object', properties: { id: STR, tag: { type: 'string', description: 'The tag, as Parent/Child or just its name' }, pinned: { type: 'boolean' } }, required: ['id', 'tag', 'pinned'] },
   },
   {
     name: 'journal_entry',
@@ -773,6 +782,20 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         }
         return { error: 'Unknown action' }
       }
+      case 'pin_in_tag': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const [tagId] = findTagIds(port, [str(a.tag)?.trim() ?? ''])
+        if (!tagId) return { error: 'No tag has that name. Use list_tags.' }
+        if (!n.tagIds.includes(tagId)) return { error: 'That note doesn\'t have that tag. Tag it first.' }
+        const want = a.pinned !== false
+        if ((n.pinnedInTags ?? []).includes(tagId) === want) return { unchanged: true }
+        await port.togglePinInTag(n.id, tagId)
+        ;(fx.pinToggles ??= []).push({ noteId: n.id, tagId })
+        addSource(fx, n.id)
+        fx.actions.push(`${want ? 'Pinned' : 'Unpinned'} ${quote(n)} ${want ? 'at the top of' : 'in'} ${port.tagPath(tagId).replace(/ › /g, '/')}`)
+        return { pinned: want }
+      }
       case 'journal_entry': {
         const r = await port.journal()
         if (r.created) fx.created.push(r.id)
@@ -1088,6 +1111,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
 /** Puts every note this turn touched back the way it was, and trashes the notes it created. */
 export async function undoEffects(fx: TurnEffects, port: NotesPort) {
   for (const id of fx.templatesCreated ?? []) await port.deleteTemplate(id)
+  for (const t of [...(fx.pinToggles ?? [])].reverse()) await port.togglePinInTag(t.noteId, t.tagId)
   for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
   for (const before of fx.before) await port.save(before, 'Undid AI change')
   for (const id of fx.created) {

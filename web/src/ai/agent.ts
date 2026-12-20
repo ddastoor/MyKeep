@@ -95,6 +95,7 @@ export function stepLabel(tool: string): string {
     case 'habit_tools': return 'Checking your habits…'
     case 'journal_entry': return 'Opening your journal…'
     case 'random_note': return 'Picking a note…'
+    case 'pin_in_tag': return 'Pinning…'
     default: return 'Working…'
   }
 }

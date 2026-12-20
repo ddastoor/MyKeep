@@ -60,6 +60,8 @@ interface AiNotesPort {
     /** Today's daily note, made (with yesterday's unticked items) when there's none yet; second is true when it was made. */
     suspend fun dailyNote(): Pair<String, Boolean>
     suspend fun createHabit(name: String): String
+    /** Pins or unpins a note at the top of one tag's list. */
+    suspend fun togglePinInTag(noteId: String, tagId: String)
     /** Today's journal entry, made with today's question when there's none yet; second is true when it was made. */
     suspend fun journal(): Pair<String, Boolean>
     /** Sets or clears (null) how a checklist repeats. */
@@ -103,7 +105,9 @@ class TurnEffects {
     val permanent = mutableListOf<String>()
     /** Templates this turn saved (Undo deletes them). */
     val templatesCreated = mutableListOf<String>()
-    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty()
+    /** Pins in tags this turn toggled (Undo toggles them back). */
+    val pinToggles = mutableListOf<Pair<String, String>>()
+    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty()
 }
 
 object AiTools {
@@ -254,6 +258,7 @@ object AiTools {
         ),
         ToolSpec("daily_note", "Open today's daily note, making it (with yesterday's unticked items) when there is none yet.", obj()),
         ToolSpec("habit_tools", "Habits are tracked day by day. list: habits with streaks and whether today is ticked. add: a new habit (name). tick / untick: mark a habit (id) done or not for a day (YYYY-MM-DD, default today).", obj("action" to enumOf(HABIT_ACTIONS), "id" to str(), "name" to str(), "day" to str("YYYY-MM-DD, default today"), required = listOf("action"))),
+        ToolSpec("pin_in_tag", "Pin a note at the top of one tag's list (pinned true), or unpin it there (false). The note must have the tag.", obj("id" to str(), "tag" to str("The tag, as Parent/Child or just its name"), "pinned" to JSONObject().put("type", "boolean"), required = listOf("id", "tag", "pinned"))),
         ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
         ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
         ToolSpec("open_screen", "Show one of the app's screens, when the user asks to go to it.", obj("screen" to enumOf(SCREENS), required = listOf("screen"))),
@@ -915,6 +920,20 @@ object AiTools {
                     fx.source(id)
                     JSONObject().put("id", id).put("created", created)
                 }
+                "pin_in_tag" -> {
+                    val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+                    val tags = port.tags()
+                    val wanted = a.text("tag")?.trim().orEmpty()
+                    val tag = tags.firstOrNull { tagPath(it.id, tags).equals(wanted, true) } ?: tags.firstOrNull { it.name.equals(wanted, true) } ?: return err("No tag has that name. Use list_tags.")
+                    if (d.tags.none { it.id == tag.id }) return err("That note doesn't have that tag. Tag it first.")
+                    val want = a.optBoolean("pinned", true)
+                    if ((tag.id in com.example.domain.EditingTools.pinnedTagIds(d.note.pinnedInTags)) == want) return JSONObject().put("unchanged", true)
+                    port.togglePinInTag(d.note.id, tag.id)
+                    fx.pinToggles += d.note.id to tag.id
+                    fx.source(d.note.id)
+                    fx.actions += "${if (want) "Pinned" else "Unpinned"} ${quote(d)} ${if (want) "at the top of" else "in"} ${tagPath(tag.id, tags)}"
+                    JSONObject().put("pinned", want)
+                }
                 "random_note" -> {
                     val pool = port.notes().filter { !it.note.isTrashed && !it.note.isArchived && !hidden(port, it) && it.note.sourceFingerprint != Insights.HABIT }
                     if (pool.isEmpty()) return err("There are no notes yet.")
@@ -1086,6 +1105,7 @@ object AiTools {
         val tags = port.tags()
         fx.tagsBefore.forEach { t -> if (tags.any { it.id == t.id }) port.updateTag(t.id, t.name, t.parentId) }
         fx.templatesCreated.forEach { port.deleteTemplate(it) }
+        fx.pinToggles.reversed().forEach { (n, t) -> port.togglePinInTag(n, t) }
         fx.before.forEach { port.restore(it) }
         fx.created.forEach { id ->
             val d = port.notes().firstOrNull { it.note.id == id }

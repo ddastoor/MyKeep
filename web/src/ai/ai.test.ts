@@ -50,6 +50,9 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
     templates: () => p.templateList,
     saveTemplate: async (t: NoteTemplate) => { p.templateList = [...p.templateList, t] },
     deleteTemplate: async (id: string) => { p.templateList = p.templateList.filter((t) => t.id !== id) },
+    togglePinInTag: async (noteId: string, tagId: string) => {
+      p.notesList = p.notesList.map((n) => (n.id === noteId ? { ...n, pinnedInTags: (n.pinnedInTags ?? []).includes(tagId) ? n.pinnedInTags.filter((x) => x !== tagId) : [...(n.pinnedInTags ?? []), tagId] } : n))
+    },
     journal: async () => { const n = newNote({ title: 'Journal' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true } },
     dailyNote: async () => {
       const d = p.notesList.find((n) => n.title === 'Today')
@@ -695,5 +698,16 @@ describe('AI app actions, batch 3', () => {
     expect(fx.open).toBe('n')
     await runTool(call('journal_entry', {}), port, fx)
     expect(fx.created).toHaveLength(2)
+  })
+})
+
+describe('AI app actions, batch 4', () => {
+  it('pins a note in a tag and undo unpins it', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Top', tagIds: ['w'] })], [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }])
+    const fx = emptyEffects()
+    await runTool(call('pin_in_tag', { id: 'a', tag: 'Work', pinned: true }), port, fx)
+    expect(port.notesList[0].pinnedInTags).toEqual(['w'])
+    await undoEffects(fx, port)
+    expect(port.notesList[0].pinnedInTags).toEqual([])
   })
 })

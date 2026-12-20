@@ -101,6 +101,7 @@ object AiAgent {
         "habit_tools" -> "Checking your habits…"
         "journal_entry" -> "Opening your journal…"
         "random_note" -> "Picking a note…"
+        "pin_in_tag" -> "Pinning…"
         else -> "Working…"
     }
 

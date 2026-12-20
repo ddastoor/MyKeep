@@ -76,6 +76,7 @@ object AiActions {
         AiAction("habit_tools", "untick", "Habits & journal", "Untick my workout habit for yesterday"),
         AiAction("journal_entry", null, "Habits & journal", "Open today's journal entry"),
         AiAction("random_note", null, "Find & read", "Show me a random note to rediscover"),
+        AiAction("pin_in_tag", null, "Tags", "Pin my most important Work note at the top of the Work tag"),
     )
 
     /** The presets of every action, in list order, each once. */

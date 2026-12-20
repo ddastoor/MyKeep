@@ -399,6 +399,17 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 4 - pins a note in a tag and undo unpins it`() = runBlocking {
+        val tag = repo.ensureTagPath("Work")!!
+        val a = repo.createNote(title = "Top", tagIds = listOf(tag.id))
+        val fx = TurnEffects()
+        AiTools.run(call("pin_in_tag", JSONObject().put("id", a).put("tag", "Work").put("pinned", true)), port, fx)
+        assertTrue(tag.id in com.example.domain.EditingTools.pinnedTagIds(repo.getNoteOnce(a)!!.note.pinnedInTags))
+        AiTools.undo(fx, port)
+        assertFalse(tag.id in com.example.domain.EditingTools.pinnedTagIds(repo.getNoteOnce(a)!!.note.pinnedInTags))
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

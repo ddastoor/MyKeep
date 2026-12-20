@@ -387,6 +387,11 @@
       "tool": "random_note",
       "group": "Find & read",
       "preset": "Show me a random note to rediscover"
+    },
+    {
+      "tool": "pin_in_tag",
+      "group": "Tags",
+      "preset": "Pin my most important Work note at the top of the Work tag"
     }
   ]
 }

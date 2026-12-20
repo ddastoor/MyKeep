@@ -104,6 +104,7 @@ class RepositoryAiPort(
     override suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity) = repository.saveCustomTemplate(t)
     override suspend fun deleteTemplate(id: String) = repository.deleteTemplate(id)
     override suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?) = repository.setRecurrence(noteId, recurrence)
+    override suspend fun togglePinInTag(noteId: String, tagId: String) { repository.togglePinnedInTag(noteId, tagId) }
     override suspend fun createHabit(name: String): String =
         repository.createNote(title = name.trim(), body = "", sourceFingerprint = com.example.domain.Insights.HABIT, colorKey = "GREEN")
     override suspend fun journal(): Pair<String, Boolean> {
