@@ -1675,7 +1675,45 @@ class MyKeepViewModel(
         markDone = { id -> whenDoneMutex.withLock { whenDoneRunner.markDone(id) }?.let { announceWhenDone(it) } },
         loadSearches = { preferencesRepository.preferencesFlow.first().savedSearches },
         storeSearches = { list -> preferencesRepository.setSavedSearches(list) },
+        loadSettings = { aiSettings() },
+        storeSetting = { name, value -> setAiSetting(name, value) },
+        sync = {
+            when (val status = driveSyncManager.syncWithGoogleDrive()) {
+                is DriveSyncStatus.Synced -> "Synced with Google Drive"
+                is DriveSyncStatus.Error -> "Sync failed: ${status.message}"
+                else -> "Sync needs you to sign in with Google first (Sync screen)"
+            }
+        },
     )
+
+    /** The settings the assistant may change (see [com.example.ai.AiTools.SETTINGS]), as text. */
+    private suspend fun aiSettings(): Map<String, String> {
+        val p = preferencesRepository.preferencesFlow.first()
+        fun onOff(b: Boolean) = if (b) "on" else "off"
+        return linkedMapOf(
+            "theme" to p.themeMode.lowercase(), "layout" to if (p.isGridLayout) "grid" else "list",
+            "move_checked_to_bottom" to onOff(p.moveCheckedToBottom), "hide_previews" to onOff(p.hidePreviews),
+            "spell_check" to onOff(p.spellCheck), "auto_capitalize" to onOff(p.autoCapitalize),
+            "weekly_backup" to onOff(p.backupWeekly), "auto_archive_months" to p.autoArchiveMonths.toString(),
+        )
+    }
+
+    private suspend fun setAiSetting(name: String, value: String) {
+        val on = value == "on"
+        when (name) {
+            "theme" -> preferencesRepository.setThemeMode(value.uppercase())
+            "layout" -> preferencesRepository.setGridLayout(value == "grid")
+            "move_checked_to_bottom" -> preferencesRepository.setMoveCheckedToBottom(on)
+            "hide_previews" -> preferencesRepository.setHidePreviews(on)
+            "spell_check" -> preferencesRepository.setSpellCheck(on)
+            "auto_capitalize" -> preferencesRepository.setAutoCapitalize(on)
+            "weekly_backup" -> {
+                preferencesRepository.setBackupWeekly(on)
+                com.example.google.drive.DriveExtras.scheduleWeeklyBackup(appContext, on)
+            }
+            "auto_archive_months" -> setAutoArchiveMonths(value.toIntOrNull() ?: 0)
+        }
+    }
     val aiAssistant = com.example.ai.AiAssistantController(
         aiKeys, aiPort, viewModelScope,
         lockNote = { id -> preferencesRepository.preferencesFlow.first().hasVaultPin && repository.updateNoteFlags(listOf(id), isLocked = true) },

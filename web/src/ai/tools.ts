@@ -56,6 +56,11 @@ export interface NotesPort {
   restoreWhenDone(before: Note): Promise<void>
   savedSearches(): SavedSearch[]
   setSavedSearches(list: SavedSearch[]): Promise<void>
+  /** App settings the assistant may change, by the names in SETTINGS, with values as text. */
+  settings(): Record<string, string>
+  setSetting(name: string, value: string): Promise<void>
+  /** Syncs with Google Drive now; returns a short result ("Synced", or what's wrong). */
+  syncNow(): Promise<string>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -91,6 +96,8 @@ export interface TurnEffects {
   pinToggles?: { noteId: string; tagId: string }[]
   /** Saved searches as they were before this turn changed them. */
   searchesBefore?: SavedSearch[]
+  /** Settings as they were before this turn changed them. */
+  settingsBefore?: Record<string, string>
   /** Steps the app can't do yet, for the AI wish list. */
   wishes: string[]
   /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
@@ -111,6 +118,18 @@ export const HABIT_ACTIONS = ['list', 'add', 'tick', 'untick'] as const
 export const WHEN_DONE_ACTIONS = ['mark_done', 'keep', 'archive', 'self_destruct'] as const
 export const SEARCH_ACTIONS = ['list', 'save', 'delete'] as const
 export const COVERS = ['none', 'image', ...Object.keys(COVER_GRADIENTS)]
+export const SETTINGS_ACTIONS = ['list', 'change'] as const
+/** Settings the assistant may change, with their allowed values; the same on Android. */
+export const SETTINGS: Record<string, string[]> = {
+  theme: ['system', 'light', 'dark'],
+  layout: ['grid', 'list'],
+  move_checked_to_bottom: ['on', 'off'],
+  hide_previews: ['on', 'off'],
+  spell_check: ['on', 'off'],
+  auto_capitalize: ['on', 'off'],
+  weekly_backup: ['on', 'off'],
+  auto_archive_months: ['0', '3', '6', '12'],
+}
 export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
@@ -355,6 +374,16 @@ export const TOOLS: ToolSpec[] = [
     name: 'saved_searches',
     description: 'Saved searches appear first in the filter bar. list: every saved search. save: a new one (name, plus words in query and/or a tag and/or a color). delete: remove one by name. To run one, use search_notes with its query.',
     parameters: { type: 'object', properties: { action: { type: 'string', enum: [...SEARCH_ACTIONS] }, name: STR, query: STR, tag: STR, color: { type: 'string', enum: colorKeys } }, required: ['action'] },
+  },
+  {
+    name: 'app_settings',
+    description: 'list: the app settings you can change and their values. change: set one (setting, value). theme: system, light or dark. layout: grid or list. move_checked_to_bottom, hide_previews (cards show titles only), spell_check, auto_capitalize, weekly_backup (to Google Drive): on or off. auto_archive_months: 0 (off), 3, 6 or 12. Security settings (vault, PIN, app lock, AI key) are only changed by the user.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...SETTINGS_ACTIONS] }, setting: { type: 'string', enum: Object.keys(SETTINGS) }, value: STR }, required: ['action'] },
+  },
+  {
+    name: 'sync_now',
+    description: 'Sync notes with Google Drive now.',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'journal_entry',
@@ -921,6 +950,26 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         fx.actions.push(`Saved the search “${item.name}”`)
         return { saved: shown(item) }
       }
+      case 'app_settings': {
+        const now = port.settings()
+        if (a.action === 'list') return { settings: now, choices: SETTINGS }
+        if (a.action !== 'change') return { error: 'Unknown action' }
+        const name = String(a.setting ?? '')
+        const value = String(a.value ?? '').trim().toLowerCase()
+        if (!SETTINGS[name]) return { error: 'You can\'t change that setting. Security settings are only changed by the user.' }
+        if (!SETTINGS[name].includes(value)) return { error: `${name} can be ${SETTINGS[name].join(', ')}` }
+        if (now[name] === value) return { unchanged: true }
+        fx.settingsBefore ??= {}
+        if (!(name in fx.settingsBefore)) fx.settingsBefore[name] = now[name]
+        await port.setSetting(name, value)
+        fx.actions.push(`Set ${name.replace(/_/g, ' ')} to ${value}`)
+        return { [name]: value }
+      }
+      case 'sync_now': {
+        const result = await port.syncNow()
+        fx.actions.push(result)
+        return { result }
+      }
       case 'journal_entry': {
         const r = await port.journal()
         if (r.created) fx.created.push(r.id)
@@ -1239,6 +1288,7 @@ export async function undoEffects(fx: TurnEffects, port: NotesPort) {
   for (const t of [...(fx.pinToggles ?? [])].reverse()) await port.togglePinInTag(t.noteId, t.tagId)
   for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
   if (fx.searchesBefore) await port.setSavedSearches(fx.searchesBefore)
+  for (const [name, value] of Object.entries(fx.settingsBefore ?? {})) await port.setSetting(name, value)
   for (const before of fx.before) {
     await port.save(before, 'Undid AI change')
     await port.restoreWhenDone(before)

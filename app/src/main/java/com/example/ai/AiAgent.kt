@@ -109,6 +109,8 @@ object AiAgent {
         "snooze_reminder" -> "Snoozing…"
         "set_cover" -> "Setting the cover…"
         "saved_searches" -> "Saved searches…"
+        "app_settings" -> "Changing settings…"
+        "sync_now" -> "Syncing…"
         else -> "Working…"
     }
 

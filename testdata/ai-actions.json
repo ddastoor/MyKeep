@@ -12,7 +12,8 @@
     "History & trash",
     "Go to",
     "Plans",
-    "Habits & journal"
+    "Habits & journal",
+    "Settings & sync"
   ],
   "actions": [
     {
@@ -444,6 +445,23 @@
       "action": "delete",
       "group": "Find & read",
       "preset": "Delete my saved search called Old stuff"
+    },
+    {
+      "tool": "app_settings",
+      "action": "list",
+      "group": "Settings & sync",
+      "preset": "Which app settings can you change for me?"
+    },
+    {
+      "tool": "app_settings",
+      "action": "change",
+      "group": "Settings & sync",
+      "preset": "Switch to dark mode"
+    },
+    {
+      "tool": "sync_now",
+      "group": "Settings & sync",
+      "preset": "Sync my notes now"
     }
   ]
 }
