@@ -346,6 +346,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
             Column(Modifier.verticalScroll(rememberScrollState()).testTag("ai_settings_dialog"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${state.provider?.label} key, saved ${java.text.DateFormat.getDateInstance().format(java.util.Date(state.savedAt))}. ${if (state.unlocked) "Unlocked now." else "Locked."}")
                 OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                state.provider?.let { p -> EffortField(keys, p, model.trim().ifEmpty { p.defaultModel }) }
                 Text("Lock after this long without use", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(5, 15, 30, 60, 240).forEach { m ->
@@ -380,6 +381,51 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
             text = { Text("AI features will be hidden until you add a key again. Your notes aren't affected.") },
             confirmButton = { TextButton(onClick = { keys.delete(); confirmDelete = false; onDeleted(); onClose() }, modifier = Modifier.testTag("ai_delete_confirm")) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * Thinking effort for the model in the Model box. The choices are built for that model: from the
+ * provider when the key is unlocked (Claude lists the levels each model takes; Gemini says whether
+ * it thinks at all), otherwise from the providers' documented tables. Hidden for models that don't think.
+ */
+@Composable
+private fun EffortField(keys: AiKeyStore, provider: AiProvider, model: String) {
+    val state by keys.state.collectAsState()
+    var info by remember(provider, model) { mutableStateOf(AiEffort.staticEffort(provider, model)) }
+    var checking by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(provider, model, state.unlocked) {
+        info = AiEffort.staticEffort(provider, model)
+        val cfg = if (state.unlocked) keys.config() else null
+        if (cfg == null || cfg.provider != provider) return@LaunchedEffect
+        delay(400)
+        checking = true
+        try { info = AiEffort.fetchEffort(provider, cfg.apiKey, model) } finally { checking = false }
+    }
+    val current = info
+    if (current == null) {
+        Text(if (checking) "Checking this model…" else "This model has no thinking effort setting.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_effort_none"))
+        return
+    }
+    val saved = state.efforts[AiKeyStore.effortKey(provider, model)]?.takeIf { s -> current.options.any { it.value == s } }
+    val defaultLabel = current.options.firstOrNull { it.value == current.default }?.label ?: current.default
+    val shown = saved?.let { s -> current.options.first { it.value == s }.label } ?: "Default for this model: $defaultLabel"
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Thinking effort", style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().testTag("ai_effort")) { Text(shown, Modifier.weight(1f)); Text("▾") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("Default for this model: $defaultLabel") }, onClick = { keys.setEffort(provider, model, ""); open = false })
+                current.options.forEach { o ->
+                    DropdownMenuItem(text = { Text(o.label) }, onClick = { keys.setEffort(provider, model, o.value); open = false }, modifier = Modifier.testTag("ai_effort_${o.value}"))
+                }
+            }
+        }
+        Text(
+            if (checking) "Checking what this model supports…" else "More thinking can give better answers but takes longer and uses more of your quota.",
+            style = MaterialTheme.typography.bodySmall,
         )
     }
 }

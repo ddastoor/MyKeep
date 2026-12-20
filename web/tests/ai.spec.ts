@@ -202,3 +202,23 @@ test('✨ Deeper insights in a note: unlocks, then shows related-in-meaning note
   await page.getByTestId('note-insights').locator('summary').click()
   await expect(page.getByTestId('deep-insights-run')).toBeVisible()
 })
+
+test('✨ drafts an email with an Open in email link, and found dates go to Google Calendar', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [
+    { candidates: [{ content: { parts: [{ text: '{"title":"Flat repairs","text":"Dear Mr Shah,\\n\\nThe tap is leaking.\\n\\nThanks,\\nDD","items":null,"tags":null,"reminders":null,"message":null}' }] } }] },
+    { candidates: [{ content: { parts: [{ text: '{"title":null,"text":null,"items":null,"tags":null,"reminders":[{"what":"Plumber visit","at":"2031-03-04T10:00"}],"message":null}' }] } }] },
+  ])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Landlord', 'Tell landlord the tap leaks. Plumber can come 4 March 2031 at 10.')
+  await card(page, 'Landlord').click()
+  await page.getByTestId('editor-ai').click()
+  await expect(page.getByRole('heading', { name: 'Share' })).toBeVisible()
+  await page.getByTestId('ai-preset-email').click()
+  await expect(page.getByTestId('ai-note-result')).toContainText('The tap is leaking')
+  await expect(page.getByTestId('ai-open-email')).toHaveAttribute('href', /^mailto:\?subject=Flat%20repairs&body=Dear/)
+  await page.getByRole('button', { name: 'Discard' }).click()
+  await page.getByTestId('ai-preset-dates').click()
+  await expect(page.getByTestId('ai-add-calendar')).toHaveAttribute('href', /calendar\.google\.com.*dates=20310304T100000/)
+})

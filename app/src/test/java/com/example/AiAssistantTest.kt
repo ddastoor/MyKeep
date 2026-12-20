@@ -13,6 +13,7 @@ import com.example.ai.AiAgent
 import com.example.ai.AiAssistantController
 import com.example.ai.AiAssistantScreen
 import com.example.ai.AiConfig
+import com.example.ai.AiEffort
 import com.example.ai.AiHttp
 import com.example.ai.AiKeyCipher
 import com.example.ai.AiKeyStore
@@ -203,7 +204,7 @@ class AiAssistantTest {
         val o = AiProviders.openaiRequest("m", "sys", convo, AiTools.TOOLS, false)
         assertEquals("{\"query\":\"Goa\"}", o.getJSONArray("messages").getJSONObject(2).getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function").getString("arguments"))
         assertEquals("call_1", o.getJSONArray("messages").getJSONObject(3).getString("tool_call_id"))
-        val a = AiProviders.anthropicRequest("claude-opus-5-5", "sys", convo, AiTools.TOOLS, false)
+        val a = AiProviders.anthropicRequest("claude-opus-5-5", "sys", convo, AiTools.TOOLS, false, "low")
         assertEquals(listOf("user", "assistant", "user"), (0 until 3).map { a.getJSONArray("messages").getJSONObject(it).getString("role") })
         assertEquals("tool_result", a.getJSONArray("messages").getJSONObject(2).getJSONArray("content").getJSONObject(0).getString("type"))
         assertEquals("low", a.getJSONObject("output_config").getString("effort"))
@@ -272,6 +273,50 @@ class AiAssistantTest {
         } finally {
             AiProviders.requestTimeoutMs = before
         }
+    }
+
+    @Test
+    fun `effort choices are built per model`() = runBlocking {
+        fun values(p: AiProvider, m: String) = AiEffort.staticEffort(p, m)?.options?.map { it.value }
+        assertEquals(listOf("low", "medium", "high"), values(AiProvider.GEMINI, "gemini-flash-latest"))
+        assertEquals(listOf("minimal", "low", "medium", "high"), values(AiProvider.GEMINI, "gemini-3.6-flash"))
+        assertEquals(listOf("low", "high"), values(AiProvider.GEMINI, "gemini-pro-latest"))
+        assertEquals("budget", AiEffort.staticEffort(AiProvider.GEMINI, "gemini-2.5-flash")?.kind)
+        assertNull(AiEffort.staticEffort(AiProvider.GEMINI, "gemini-2.0-flash"))
+        assertTrue(values(AiProvider.OPENAI, "gpt-6.3-astra")!!.contains("max"))
+        assertNull(AiEffort.staticEffort(AiProvider.OPENAI, "gpt-4o"))
+        assertEquals(listOf("low", "medium", "high", "xhigh", "max"), values(AiProvider.ANTHROPIC, "claude-opus-5-5"))
+        assertEquals("low", AiEffort.effectiveEffort(AiEffort.staticEffort(AiProvider.ANTHROPIC, "claude-opus-5-5"), "bogus"))
+        AiProviders.http = AiHttp { _, url, _, _ ->
+            if (url.contains("anthropic")) HttpReply(200, """{"capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false},"max":{"supported":true}}}}""")
+            else HttpReply(200, """{"name":"models/gemini-x","thinking":false}""")
+        }
+        assertEquals(listOf("low", "medium", "high", "max"), AiEffort.fetchEffort(AiProvider.ANTHROPIC, "k", "claude-new-9")?.options?.map { it.value })
+        assertNull(AiEffort.fetchEffort(AiProvider.GEMINI, "k", "gemini-flash-latest"))
+    }
+
+    @Test
+    fun `the chosen effort goes in each provider's own field`() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        AiProviders.http = AiHttp { _, url, _, body ->
+            bodies += JSONObject(body!!)
+            when {
+                url.contains("openai") -> HttpReply(200, """{"choices":[{"message":{"content":"ok"}}]}""")
+                url.contains("anthropic") -> HttpReply(200, """{"content":[{"type":"text","text":"ok"}]}""")
+                else -> HttpReply(200, geminiText("ok").toString())
+            }
+        }
+        val hi = listOf(AiMessage.User("hi"))
+        AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-2.5-flash", "k", "8192"), "s", hi)
+        AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-3.6-flash", "k", "high"), "s", hi)
+        AiProviders.callModel(AiConfig(AiProvider.OPENAI, "gpt-6-luna", "k", "xhigh"), "s", hi)
+        AiProviders.callModel(AiConfig(AiProvider.OPENAI, "gpt-4o", "k"), "s", hi)
+        AiProviders.callModel(AiConfig(AiProvider.ANTHROPIC, "claude-opus-5-5", "k", "max"), "s", hi)
+        assertEquals(8192, bodies[0].getJSONObject("generationConfig").getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        assertEquals("high", bodies[1].getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertEquals("xhigh", bodies[2].getString("reasoning_effort"))
+        assertFalse(bodies[3].has("reasoning_effort"))
+        assertEquals("max", bodies[4].getJSONObject("output_config").getString("effort"))
     }
 
     // ---------------- Presets ----------------
@@ -366,6 +411,27 @@ class AiAssistantTest {
         assertEquals(1, reminders.size)
         assertEquals(listOf(listOf("Pay the hotel deposit")), todos)
         assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `the note presets match the web's, word for word`() {
+        val file = listOf(java.io.File("../web/src/ai/presets.ts"), java.io.File("web/src/ai/presets.ts")).first { it.exists() }
+        val ts = file.readText()
+        val block = ts.substringAfter("export const PRESETS: Preset[] = [").substringBefore("\n]\n")
+        val web = Regex("""\{ id: '(\w+)', group: '([^']+)', label: '((?:[^'\\]|\\.)*)', hint: '((?:[^'\\]|\\.)*)'(.*?)instruction: '((?:[^'\\]|\\.)*)' \}""")
+            .findAll(block).map { it.groupValues }.toList()
+        fun unescape(x: String) = x.replace("\\'", "'").replace("\\n", "\n")
+        assertEquals(AiPreset.entries.map { it.id }, web.map { it[1] })
+        web.forEach { g ->
+            val p = AiPreset.entries.first { it.id == g[1] }
+            assertEquals(g[1], p.group.label, g[2])
+            assertEquals(g[1], p.label, unescape(g[3]))
+            assertEquals(g[1], p.hint, unescape(g[4]))
+            assertEquals(g[1], p.instruction, unescape(g[6]))
+            assertEquals(g[1], p.usesImages, g[5].contains("usesImages: true"))
+            assertEquals(g[1], p.input.name.lowercase().takeIf { p.input != AiPreset.Input.NONE }, Regex("needsInput: '(\\w+)'").find(g[5])?.groupValues?.get(1))
+        }
+        assertTrue(AiPresets.buildPrompt(AiPreset.TONE, "Friendly", emptyList()).contains("a Friendly tone"))
     }
 
     // ---------------- Key storage ----------------
