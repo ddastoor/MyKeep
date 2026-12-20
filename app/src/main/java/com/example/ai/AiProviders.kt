@@ -54,7 +54,8 @@ enum class AiProvider(
     }
 }
 
-data class AiConfig(val provider: AiProvider, val model: String, val apiKey: String)
+/** [effort] is the thinking effort picked in AI settings (see [AiEffort]); null means the model's default there. */
+data class AiConfig(val provider: AiProvider, val model: String, val apiKey: String, val effort: String? = null)
 data class ToolCall(val id: String, val name: String, val args: JSONObject)
 data class ToolResult(val id: String, val name: String, val result: JSONObject)
 data class AiImage(val mimeType: String, val base64: String)
@@ -130,14 +131,8 @@ object AiProviders {
         return out
     }
 
-    /**
-     * Gemini 3 models (and the -latest aliases that point at them) think at "high" unless told
-     * otherwise, which on a free key can take minutes per tool round. Notes work needs little
-     * reasoning, so ask for "low", the same as the effort we ask of Claude.
-     */
-    fun geminiLowThinking(model: String): Boolean = Regex("^gemini-(3|flash-latest|flash-lite-latest|pro-latest)").containsMatchIn(model)
-
-    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, lowThinking: Boolean = false): JSONObject {
+    /** Gemini thinking: [kind] "level" (thinkingLevel, Gemini 3 and later) or "budget" (thinkingBudget tokens, Gemini 2.5). */
+    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, thinkingKind: String? = null, thinking: String? = null): JSONObject {
         val contents = JSONArray()
         for (m in messages) when (m) {
             is AiMessage.User -> {
@@ -172,7 +167,8 @@ object AiProviders {
         }
         val gen = JSONObject()
         if (json) gen.put("responseMimeType", "application/json")
-        if (lowThinking) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        if (thinking != null) gen.put("thinkingConfig",
+            if (thinkingKind == "budget") JSONObject().put("thinkingBudget", thinking.toInt()) else JSONObject().put("thinkingLevel", thinking))
         if (gen.length() > 0) body.put("generationConfig", gen)
         return body
     }
@@ -201,7 +197,7 @@ object AiProviders {
     }
 
     // ---------------- OpenAI ----------------
-    fun openaiRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+    fun openaiRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null): JSONObject {
         val out = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (m in messages) when (m) {
             is AiMessage.User -> if (m.images.isEmpty()) {
@@ -240,6 +236,7 @@ object AiProviders {
             body.put("tools", list)
         }
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
+        if (effort != null) body.put("reasoning_effort", effort)
         return body
     }
 
@@ -261,7 +258,7 @@ object AiProviders {
     }
 
     // ---------------- Anthropic ----------------
-    fun anthropicRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+    fun anthropicRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null): JSONObject {
         val out = JSONArray()
         fun push(role: String, blocks: JSONArray) {
             val last = if (out.length() > 0) out.getJSONObject(out.length() - 1) else null
@@ -294,8 +291,7 @@ object AiProviders {
             .put("max_tokens", MAX_TOKENS)
             .put("system", if (json) "$system\n\nAnswer with one JSON object only, no other text." else system)
             .put("messages", out)
-        // Notes work needs little reasoning; low effort keeps answers quick and cheap.
-        if (Regex("^claude-(opus|sonnet|haiku|fable)-5").containsMatchIn(model)) body.put("output_config", JSONObject().put("effort", "low"))
+        if (effort != null) body.put("output_config", JSONObject().put("effort", effort))
         if (tools.isNotEmpty()) {
             val list = JSONArray()
             tools.forEach { list.put(JSONObject().put("name", it.name).put("description", it.description).put("input_schema", it.parameters)) }
@@ -384,17 +380,25 @@ object AiProviders {
         }
     }
 
-    /** Gemini models that turn out not to accept a thinking level; asked again without one. */
-    private val noThinkingLevel = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    /** Models that turned out to refuse the thinking effort we sent; asked again without it. */
+    private val noEffort = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val EFFORT_ERROR = Regex("thinking|effort|reasoning", RegexOption.IGNORE_CASE)
 
-    private suspend fun callGemini(cfg: AiConfig, model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): ModelReply {
-        val low = geminiLowThinking(model) && model !in noThinkingLevel
+    /**
+     * Sends with the chosen thinking effort. If the provider refuses it for this model (400 naming
+     * thinking, effort or reasoning), sends again without, and remembers not to send it again.
+     */
+    private suspend fun <T> withEffort(cfg: AiConfig, model: String, send: suspend (String?) -> T): T {
+        val key = "${cfg.provider.id}:$model"
+        if (key in noEffort) return send(null)
+        // A saved choice came from the live list in AI settings, which can know more levels than the table.
+        val effort = cfg.effort?.takeIf { it.isNotEmpty() } ?: AiEffort.staticEffort(cfg.provider, model)?.default ?: return send(null)
         return try {
-            geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, low)))
+            send(effort)
         } catch (e: AiException) {
-            if (!(low && e.status == 400 && (e.message ?: "").contains("thinking", ignoreCase = true))) throw e
-            noThinkingLevel += model
-            geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, false)))
+            if (!(e.status == 400 && EFFORT_ERROR.containsMatchIn(e.message ?: ""))) throw e
+            noEffort += key
+            send(null)
         }
     }
 
@@ -402,9 +406,13 @@ object AiProviders {
     suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
         val model = cfg.model.ifBlank { cfg.provider.defaultModel }
         return when (cfg.provider) {
-            AiProvider.GEMINI -> callGemini(cfg, model, system, messages, tools, json)
-            AiProvider.OPENAI -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json)))
-            AiProvider.ANTHROPIC -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json)))
+            AiProvider.GEMINI -> {
+                val kind = AiEffort.staticEffort(AiProvider.GEMINI, model)?.kind
+                    ?: if (cfg.effort?.matches(Regex("-?\\d+")) == true) "budget" else "level"
+                withEffort(cfg, model) { e -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, kind, e))) }
+            }
+            AiProvider.OPENAI -> withEffort(cfg, model) { e -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json, e))) }
+            AiProvider.ANTHROPIC -> withEffort(cfg, model) { e -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json, e))) }
         }
     }
 

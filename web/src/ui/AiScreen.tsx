@@ -8,6 +8,7 @@ import * as store from '../store'
 import * as vault from '../ai/keyVault'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
 import { PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type TurnEffects } from '../ai/tools'
 import { storePort } from '../ai/storePort'
 import { isPrivate, sortedChecklist } from '../model'
@@ -211,6 +212,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
         <input className="input" list="ai-models-settings" value={model} onChange={(e) => setModel(e.target.value)} onBlur={() => vault.setModel(model)} data-testid="ai-settings-model" />
         <datalist id="ai-models-settings">{info.models.map((m) => <option key={m} value={m} />)}</datalist>
       </label>
+      <EffortField provider={ai.sealed.provider} model={model.trim() || info.defaultModel} />
       <label className="field"><span>Lock after</span>
         <select className="input" value={ai.prefs.idleMinutes} onChange={(e) => vault.updatePrefs({ idleMinutes: Number(e.target.value) })} data-testid="ai-idle">
           {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`} without use</option>)}
@@ -231,6 +233,41 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
       {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
         onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
     </Dialog>
+  )
+}
+
+/**
+ * Thinking effort for the model in the Model box. The choices are built for that model: from the
+ * provider when the key is unlocked (Claude lists the levels each model takes; Gemini says whether
+ * it thinks at all), otherwise from the providers' documented tables. Hidden for models that don't think.
+ */
+function EffortField({ provider, model }: { provider: ProviderId; model: string }) {
+  const ai = vault.useAiState()
+  const [info, setInfo] = useState<EffortInfo | null>(() => staticEffort(provider, model))
+  const [checking, setChecking] = useState(false)
+  useEffect(() => {
+    setInfo(staticEffort(provider, model))
+    const cfg = ai.unlocked ? vault.config() : null
+    if (!cfg || cfg.provider !== provider) return
+    let live = true
+    const t = setTimeout(() => {
+      setChecking(true)
+      void fetchEffort(provider, cfg.apiKey, model).then((x) => { if (live) setInfo(x) }).finally(() => { if (live) setChecking(false) })
+    }, 400)
+    return () => { live = false; clearTimeout(t) }
+  }, [provider, model, ai.unlocked])
+  if (!info) return <p className="muted" style={{ fontSize: 13, marginTop: 0 }} data-testid="ai-effort-none">{checking ? 'Checking this model…' : 'This model has no thinking effort setting.'}</p>
+  const saved = ai.prefs.efforts[vault.effortKey(provider, model)]
+  const value = effectiveEffort(info, saved) ?? info.default
+  const fallback = info.options.find((o) => o.value === info.default)?.label ?? info.default
+  return (
+    <label className="field"><span>Thinking effort</span>
+      <select className="input" value={saved && info.options.some((o) => o.value === saved) ? value : ''} onChange={(e) => vault.setEffort(provider, model, e.target.value)} data-testid="ai-effort">
+        <option value="">Default for this model: {fallback}</option>
+        {info.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+      <small className="muted">{checking ? 'Checking what this model supports…' : 'More thinking can give better answers but takes longer and uses more of your quota.'}</small>
+    </label>
   )
 }
 

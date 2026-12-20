@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, uuid, type Note, type Tag } from '../model'
+import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { runTurn, systemPrompt } from './agent'
@@ -145,7 +146,7 @@ describe('AI providers', () => {
     expect(o.messages[2].tool_calls[0].function.arguments).toBe('{"query":"Goa"}')
     expect(o.messages[3]).toMatchObject({ role: 'tool', tool_call_id: 'call_1' })
     expect(openaiReply({ choices: [{ message: { content: null, tool_calls: [{ id: 'x', function: { name: 'list_tags', arguments: '{}' } }] } }] }).toolCalls[0].name).toBe('list_tags')
-    const a = anthropicRequest('claude-opus-5-5', 'sys', convo, TOOLS, false) as any
+    const a = anthropicRequest('claude-opus-5-5', 'sys', convo, TOOLS, false, 'low') as any
     expect(a.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user'])
     expect(a.messages[2].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'call_1' })
     expect(a.output_config).toEqual({ effort: 'low' })
@@ -154,6 +155,53 @@ describe('AI providers', () => {
   it('explains errors in plain words', () => {
     expect(explainError('gemini', 429, '{}')).toMatch(/rate limit/)
     expect(explainError('openai', 401, '{}')).toMatch(/refused the key/)
+  })
+})
+
+describe('Thinking effort', () => {
+  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  it('offers the levels each model takes', () => {
+    expect(staticEffort('gemini', 'gemini-flash-latest')?.options.map((o) => o.value)).toEqual(['low', 'medium', 'high'])
+    expect(staticEffort('gemini', 'gemini-3.6-flash')?.options.map((o) => o.value)).toEqual(['minimal', 'low', 'medium', 'high'])
+    expect(staticEffort('gemini', 'gemini-pro-latest')?.options.map((o) => o.value)).toEqual(['low', 'high'])
+    expect(staticEffort('gemini', 'gemini-flash-lite-latest')?.default).toBe('minimal')
+    expect(staticEffort('gemini', 'gemini-2.5-flash')).toMatchObject({ kind: 'budget', default: '1024' })
+    expect(staticEffort('gemini', 'gemini-2.5-pro')?.options.some((o) => o.value === '0')).toBe(false)
+    expect(staticEffort('gemini', 'gemini-2.0-flash')).toBeNull()
+    expect(staticEffort('openai', 'gpt-6.3-astra')?.options.map((o) => o.value)).toContain('max')
+    expect(staticEffort('openai', 'gpt-4o')).toBeNull()
+    expect(staticEffort('anthropic', 'claude-opus-5-5')?.options.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(staticEffort('anthropic', 'claude-haiku-4-5')).toBeNull()
+    expect(effectiveEffort(staticEffort('anthropic', 'claude-opus-5-5'), 'high')).toBe('high')
+    expect(effectiveEffort(staticEffort('anthropic', 'claude-opus-5-5'), 'bogus')).toBe('low')
+  })
+  it("reads Claude's effort levels and Gemini's thinking flag from the models API", async () => {
+    setFetchForTests((async (url: string) => {
+      if (url.includes('anthropic')) return new Response(JSON.stringify({ capabilities: { effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: false }, max: { supported: true } } } }), { status: 200 })
+      return new Response(JSON.stringify({ name: 'models/gemini-x', thinking: false }), { status: 200 })
+    }) as typeof fetch)
+    expect((await fetchEffort('anthropic', 'k', 'claude-new-9'))?.options.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'max'])
+    expect(await fetchEffort('gemini', 'k', 'gemini-flash-latest')).toBeNull()
+  })
+  it('sends the chosen effort in each provider\'s own field', async () => {
+    const bodies: any[] = []
+    setFetchForTests((async (url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)))
+      if (url.includes('openai')) return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 })
+      if (url.includes('anthropic')) return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }), { status: 200 })
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 })
+    }) as typeof fetch)
+    const hi = [{ role: 'user' as const, text: 'hi' }]
+    await callModel({ provider: 'gemini', model: 'gemini-2.5-flash', apiKey: 'k', effort: '8192' }, 's', hi)
+    await callModel({ provider: 'gemini', model: 'gemini-3.6-flash', apiKey: 'k', effort: 'high' }, 's', hi)
+    await callModel({ provider: 'openai', model: 'gpt-6-luna', apiKey: 'k', effort: 'xhigh' }, 's', hi)
+    await callModel({ provider: 'openai', model: 'gpt-4o', apiKey: 'k' }, 's', hi)
+    await callModel({ provider: 'anthropic', model: 'claude-opus-5-5', apiKey: 'k', effort: 'max' }, 's', hi)
+    expect(bodies[0].generationConfig.thinkingConfig).toEqual({ thinkingBudget: 8192 })
+    expect(bodies[1].generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'high' })
+    expect(bodies[2].reasoning_effort).toBe('xhigh')
+    expect(bodies[3].reasoning_effort).toBeUndefined()
+    expect(bodies[4].output_config).toEqual({ effort: 'max' })
   })
 })
 

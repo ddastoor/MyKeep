@@ -7,6 +7,8 @@
 // its raw reply, because Gemini (thought signatures) and Claude (thinking blocks) need it sent back
 // unchanged on the next request.
 
+import { staticEffort } from './effort'
+
 export type ProviderId = 'gemini' | 'openai' | 'anthropic'
 
 export interface ProviderInfo {
@@ -61,7 +63,11 @@ export interface JsonSchema {
 }
 export interface ToolSpec { name: string; description: string; parameters: JsonSchema }
 
-export interface AiConfig { provider: ProviderId; model: string; apiKey: string }
+export interface AiConfig {
+  provider: ProviderId; model: string; apiKey: string
+  /** Thinking effort picked in AI settings (see effort.ts); unset means the model's default there. */
+  effort?: string
+}
 
 export interface ModelReply { text: string; toolCalls: ToolCall[]; raw: unknown }
 
@@ -86,16 +92,10 @@ function geminiSchema(s: JsonSchema): Record<string, unknown> {
   return out
 }
 
-/**
- * Gemini 3 models (and the -latest aliases that point at them) think at "high" unless told
- * otherwise, which on a free key can take minutes per tool round. Notes work needs little
- * reasoning, so ask for "low", the same as the effort we ask of Claude.
- */
-export function geminiLowThinking(model: string): boolean {
-  return /^gemini-(3|flash-latest|flash-lite-latest|pro-latest)/.test(model)
-}
+/** Gemini thinking: a thinkingLevel (Gemini 3 and later) or a thinkingBudget in tokens (Gemini 2.5). */
+export interface GeminiThinking { kind: 'level' | 'budget'; value: string }
 
-export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, lowThinking = false) {
+export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, thinking?: GeminiThinking) {
   const contents: unknown[] = []
   for (const m of messages) {
     if (m.role === 'user') {
@@ -112,7 +112,7 @@ export function geminiRequest(system: string, messages: AiMessage[], tools: Tool
   if (tools.length) body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }]
   const gen: Record<string, unknown> = {}
   if (json) gen.responseMimeType = 'application/json'
-  if (lowThinking) gen.thinkingConfig = { thinkingLevel: 'low' }
+  if (thinking) gen.thinkingConfig = thinking.kind === 'budget' ? { thinkingBudget: Number(thinking.value) } : { thinkingLevel: thinking.value }
   if (Object.keys(gen).length) body.generationConfig = gen
   return body
 }
@@ -135,7 +135,7 @@ export function geminiReply(data: any): ModelReply {
 }
 
 // ---------------- OpenAI ----------------
-export function openaiRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+export function openaiRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string) {
   const out: unknown[] = [{ role: 'system', content: system }]
   for (const m of messages) {
     if (m.role === 'user') {
@@ -154,6 +154,7 @@ export function openaiRequest(model: string, system: string, messages: AiMessage
   const body: Record<string, unknown> = { model, messages: out }
   if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
   if (json) body.response_format = { type: 'json_object' }
+  if (effort) body.reasoning_effort = effort
   return body
 }
 
@@ -170,7 +171,7 @@ export function openaiReply(data: any): ModelReply {
 }
 
 // ---------------- Anthropic ----------------
-export function anthropicRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean) {
+export function anthropicRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string) {
   const out: { role: string; content: unknown }[] = []
   const push = (role: string, blocks: unknown[]) => {
     const last = out[out.length - 1]
@@ -193,8 +194,7 @@ export function anthropicRequest(model: string, system: string, messages: AiMess
     system: json ? `${system}\n\nAnswer with one JSON object only, no other text.` : system,
     messages: out,
   }
-  // Notes work needs little reasoning; low effort keeps answers quick and cheap.
-  if (/^claude-(opus|sonnet|haiku|fable)-5/.test(model)) body.output_config = { effort: 'low' }
+  if (effort) body.output_config = { effort }
   if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }))
   return body
 }
@@ -302,19 +302,26 @@ async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortS
   }
 }
 
-/** Gemini models that turn out not to accept a thinking level; asked again without one. */
-const noThinkingLevel = new Set<string>()
+/** Models that turned out to refuse the thinking effort we sent; asked again without it. */
+const noEffort = new Set<string>()
+const EFFORT_ERROR = /thinking|effort|reasoning/i
 
-async function callGemini(cfg: AiConfig, model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, signal?: AbortSignal): Promise<ModelReply> {
-  const low = geminiLowThinking(model) && !noThinkingLevel.has(model)
+/**
+ * Sends with the chosen thinking effort. If the provider refuses it for this model (400 naming
+ * thinking, effort or reasoning), sends again without, and remembers not to send it again.
+ */
+async function withEffort<T>(cfg: AiConfig, model: string, send: (effort?: string) => Promise<T>): Promise<T> {
+  const key = `${cfg.provider}:${model}`
+  const info = noEffort.has(key) ? null : staticEffort(cfg.provider, model)
+  // A saved choice came from the live list in AI settings, which can know more levels than the table.
+  const effort = noEffort.has(key) ? undefined : cfg.effort || info?.default
+  if (!effort) return send(undefined)
   try {
-    return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, low), signal))
+    return await send(effort)
   } catch (e) {
-    if (low && e instanceof AiError && e.status === 400 && /thinking/i.test(e.message)) {
-      noThinkingLevel.add(model)
-      return geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, false), signal))
-    }
-    throw e
+    if (!(e instanceof AiError && e.status === 400 && EFFORT_ERROR.test(e.message))) throw e
+    noEffort.add(key)
+    return send(undefined)
   }
 }
 
@@ -323,9 +330,12 @@ export async function callModel(cfg: AiConfig, system: string, messages: AiMessa
   const model = cfg.model || providerInfo(cfg.provider).defaultModel
   const json = !!opts.json
   switch (cfg.provider) {
-    case 'gemini': return callGemini(cfg, model, system, messages, tools, json, opts.signal)
-    case 'openai': return openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json), opts.signal))
-    case 'anthropic': return anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json), opts.signal))
+    case 'gemini': {
+      const kind = staticEffort('gemini', model)?.kind ?? (cfg.effort && /^-?\d+$/.test(cfg.effort) ? 'budget' : 'level')
+      return withEffort(cfg, model, async (e) => geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, e ? { kind, value: e } : undefined), opts.signal)))
+    }
+    case 'openai': return withEffort(cfg, model, async (e) => openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json, e), opts.signal)))
+    case 'anthropic': return withEffort(cfg, model, async (e) => anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), opts.signal)))
   }
 }
 
