@@ -7,7 +7,7 @@ import { NotesView } from './ui/NotesView'
 import { NoteEditor, freshNotes } from './ui/NoteEditor'
 import { VaultScreen } from './ui/VaultScreens'
 import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
-import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
+import { Toasts, VersionChip, closeNote, currentView, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
@@ -292,7 +292,12 @@ export function App() {
           <label className="search">
             <Icon name="search" />
             <input id="search" type="search" placeholder={tagName ? `Search in ${tagName}` : wide ? 'Search notes, screens, settings and actions' : 'Search notes and commands'} value={query} onClick={() => setSearchFocus(true)}
-              onChange={(e) => { setQuery(e.target.value); setSearchFocus(true); if (!isNotesView && view !== 'vault' && !commandsOnly(e.target.value)) go('notes') }} aria-label="Search notes and commands"
+              onChange={(e) => {
+                setQuery(e.target.value); setSearchFocus(true)
+                // The live address, not [view]: a command may have just changed screens before this render.
+                const now = currentView()
+                if (!['notes', 'reminders', 'archive', 'trash', 'tag', 'vault'].includes(now) && !commandsOnly(e.target.value)) go('notes')
+              }} aria-label="Search notes and commands"
               role="combobox" aria-expanded={searchFocus} aria-controls="search-everywhere" aria-activedescendant={everywhere.activeId} aria-autocomplete="list"
               onFocus={() => setSearchFocus(true)} onBlur={() => { setSearchFocus(false); if (query.trim() && !commandsOnly(query)) insightPrefs.rememberSearch(query) }}
               onKeyDown={(e) => {
