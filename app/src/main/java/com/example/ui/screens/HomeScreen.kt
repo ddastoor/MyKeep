@@ -730,6 +730,7 @@ fun HomeScreen(
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
                                     details = details,
+                                    modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -753,6 +754,7 @@ fun HomeScreen(
                         items(uiState.otherNotes, key = { it.note.id }) { details ->
                             EditorialNoteCard(
                                 details = details,
+                                modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -788,6 +790,7 @@ fun HomeScreen(
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
                                     details = details,
+                                    modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -811,6 +814,7 @@ fun HomeScreen(
                         items(uiState.otherNotes, key = { it.note.id }) { details ->
                             EditorialNoteCard(
                                 details = details,
+                                modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -1229,6 +1233,7 @@ private fun EditorialNoteCard(
     onDeleteForever: () -> Unit,
     hidePreview: Boolean = false,
     syncState: com.example.domain.NoteSyncState? = null,
+    modifier: Modifier = Modifier,
 ) {
     val isDark = LocalIsDarkTheme.current
     // Note colors by rule: notes left in the default color take the first matching rule's color.
@@ -1252,7 +1257,7 @@ private fun EditorialNoteCard(
         shape = RoundedCornerShape(16.dp),
         color = bgColor,
         border = BorderStroke(borderWidth, borderColor),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(16.dp))
