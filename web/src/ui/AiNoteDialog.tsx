@@ -1,18 +1,22 @@
-// ✨ in a note: one-tap AI actions (summarise, checklist, grammar, translate, to-dos, dates, title
-// and tags, text from images) or your own prompt, on the whole note or the selected text. The
+// ✨ in a note: one-tap AI actions (write, organise, create, share and photo presets, grouped) or
+// your own prompt, on the whole note or the selected text. The
 // answer is shown first; nothing changes until you pick Replace, Insert below or New note.
 // Same dialog on Android (AiNoteSheet.kt).
 import { useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
 import * as vault from '../ai/keyVault'
-import { PRESETS, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
+import { LANGUAGE_CHOICES, PRESET_GROUPS, PRESETS, TEMPLATE_CHOICES, TONE_CHOICES, googleCalendarUrl, mailtoUrl, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
+import { whatsAppSendUrl } from '../domain/capture'
 import { localIso, parseLocalTime } from '../ai/tools'
 import { newChecklistItem, sortedChecklist, type Note } from '../model'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 import { Dialog } from './common'
 import { AiUnlock, askAiAbout, blobToAiImage } from './AiScreen'
+
+const INPUT_CHOICES = { language: LANGUAGE_CHOICES, tone: TONE_CHOICES, template: TEMPLATE_CHOICES } as const
+const INPUT_PLACEHOLDER = { language: 'Language, e.g. Hindi', tone: 'Tone, e.g. Professional', template: 'Template, e.g. Meeting notes' } as const
 
 export interface AiApply {
   /** Changes to the note, applied and saved as one version. */
@@ -37,10 +41,11 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
   const controller = useRef<AbortController | null>(null)
   const images = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const tagNames = useMemo(() => [...new Set(store.getState().tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort(), [])
-  const presets = PRESETS.filter((p) => (p.id === 'images' ? images.length > 0 && !selection : true) && !(selection && (p.id === 'title_tags' || p.id === 'dates')))
+  const presets = PRESETS.filter((p) => (p.usesImages ? images.length > 0 && !selection : true) && !(selection && (p.id === 'title_tags' || p.id === 'dates' || p.id === 'trip' || p.id === 'minutes')))
   const chosen = preset ? presetById(preset) : null
 
-  const run = async (id: PresetId) => {
+  const run = (id: PresetId) => runWith(id, input)
+  const runWith = async (id: PresetId, input: string) => {
     const p = presetById(id)
     setPreset(id)
     setResult(null)
@@ -51,10 +56,10 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
     setBusy(true)
     controller.current = new AbortController()
     try {
-      const imgs = id === 'images' ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
+      const imgs = p.usesImages ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
       const r = await runPreset(cfg, p, input, noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text), tagNames, imgs.filter((x) => x != null))
       setResult(r)
-      setUseTitle(id === 'title_tags' || id === 'images' || (id === 'translate' && !selection))
+      setUseTitle(['title_tags', 'images', 'photo_note', 'handwriting', 'template'].includes(id) || (id === 'translate' && !selection))
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
     } finally {
@@ -125,24 +130,36 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
   return (
     <Dialog title={<span className="ai-title"><Icon name="sparkle" /> AI{selection ? ' · selected text' : ''}</span>} onClose={() => { controller.current?.abort(); onClose() }} wide testId="ai-note-dialog" footer={footer}>
       {!ai.unlocked ? <AiUnlock compact /> : !result ? <>
-        <div className="ai-presets">
-          {presets.map((p) => (
-            <button key={p.id} type="button" className={`ai-preset${preset === p.id ? ' selected' : ''}`} disabled={busy} onClick={() => void run(p.id)} data-testid={`ai-preset-${p.id}`}>
-              <b>{p.label}</b><span>{p.hint}</span>
-            </button>
-          ))}
-        </div>
+        {PRESET_GROUPS.map((g) => {
+          const list = presets.filter((p) => p.group === g)
+          if (!list.length) return null
+          return (
+            <section key={g} aria-label={g}>
+              <h3 className="section-label" style={{ margin: '10px 0 6px' }}>{g}</h3>
+              <div className="ai-presets">
+                {list.map((p) => (
+                  <button key={p.id} type="button" className={`ai-preset${preset === p.id ? ' selected' : ''}`} disabled={busy} onClick={() => void run(p.id)} data-testid={`ai-preset-${p.id}`}>
+                    <b>{p.label}</b><span>{p.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )
+        })}
         {chosen?.needsInput && (
           <form className="row" style={{ gap: 8, marginTop: 12, flexWrap: 'wrap' }} onSubmit={(e) => { e.preventDefault(); void run(chosen.id) }}>
-            {chosen.needsInput === 'language'
-              ? <input className="input" autoFocus style={{ flex: '1 1 200px' }} list="ai-langs" placeholder="Language, e.g. Hindi" value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />
-              : <textarea className="input" autoFocus rows={2} style={{ flex: '1 1 260px' }} placeholder="e.g. Turn this into an email to my landlord" value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />}
-            <datalist id="ai-langs">{['English', 'Hindi', 'Gujarati', 'Marathi', 'Spanish', 'French', 'German', 'Arabic', 'Chinese', 'Japanese'].map((l) => <option key={l} value={l} />)}</datalist>
+            {chosen.needsInput === 'prompt'
+              ? <textarea className="input" autoFocus rows={2} style={{ flex: '1 1 260px' }} placeholder={chosen.id === 'ask_photo' ? 'e.g. When does the warranty end?' : 'e.g. Turn this into an email to my landlord'} value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />
+              : <input className="input" autoFocus style={{ flex: '1 1 200px' }} list={`ai-choices-${chosen.needsInput}`} placeholder={INPUT_PLACEHOLDER[chosen.needsInput]} value={input} onChange={(e) => setInput(e.target.value)} data-testid="ai-preset-input" />}
+            {chosen.needsInput !== 'prompt' && <datalist id={`ai-choices-${chosen.needsInput}`}>{INPUT_CHOICES[chosen.needsInput].map((l) => <option key={l} value={l} />)}</datalist>}
             <button type="submit" className="btn primary" disabled={!input.trim() || busy} data-testid="ai-preset-run">Go</button>
             {chosen.needsInput === 'prompt' && <button type="button" className="btn text" disabled={!input.trim()} onClick={() => { vault.savePrompt(input); store.toast('Prompt saved') }}>Save prompt</button>}
           </form>
         )}
-        {chosen?.needsInput === 'prompt' && ai.prefs.savedPrompts.length > 0 && (
+        {chosen?.needsInput && chosen.needsInput !== 'prompt' && (
+          <div className="chips" style={{ flexWrap: 'wrap', marginTop: 8 }}>{INPUT_CHOICES[chosen.needsInput].map((c) => <button key={c} type="button" className={`chip${input === c ? ' selected' : ''}`} disabled={busy} onClick={() => { setInput(c); void runWith(chosen.id, c) }}>{c}</button>)}</div>
+        )}
+        {chosen?.id === 'custom' && ai.prefs.savedPrompts.length > 0 && (
           <div className="chips" style={{ flexWrap: 'wrap' }}>{ai.prefs.savedPrompts.map((p) => <button key={p} type="button" className="chip" onClick={() => setInput(p)}>{p}</button>)}</div>
         )}
         {busy && <p role="status" data-testid="ai-note-busy"><span className="ai-dots" aria-hidden="true" /> Working… <button type="button" className="btn text" onClick={() => controller.current?.abort()}>Stop</button></p>}
@@ -158,6 +175,14 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
             {result.text && <Markdown text={result.text} />}
             {result.items && <ul style={{ margin: 0, paddingLeft: 20 }}>{result.items.map((i, n) => <li key={n}>{i}</li>)}</ul>}
           </div>}
+          {(preset === 'email' || preset === 'message') && result.text && (
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap', margin: '8px 0' }} data-testid="ai-share-row">
+              {preset === 'email'
+                ? <a className="btn tonal" href={mailtoUrl(result.title ?? note.title, result.text)} data-testid="ai-open-email"><Icon name="mail" size={18} />Open in email</a>
+                : <a className="btn tonal" href={whatsAppSendUrl(result.text)} target="_blank" rel="noopener noreferrer" data-testid="ai-open-whatsapp"><Icon name="share" size={18} />Send on WhatsApp</a>}
+              <button type="button" className="btn text" onClick={() => { void navigator.clipboard?.writeText(preset === 'email' && result.title ? `${result.title}\n\n${result.text}` : result.text!).then(() => store.toast('Copied')) }}><Icon name="copy" size={18} />Copy</button>
+            </div>
+          )}
           {result.tags && <p>Tags: {result.tags.map((t) => <span key={t} className="chip" style={{ marginRight: 6 }}>{t}</span>)}</p>}
           {result.reminders && <div>
             <h3 className="section-label">Dates found</h3>
@@ -167,6 +192,7 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
                 <div key={i} className="row" style={{ gap: 8, alignItems: 'center', margin: '6px 0' }}>
                   <span style={{ flex: 1 }}><b>{r.what || 'Reminder'}</b> · {ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : r.at}</span>
                   {ms && ms > Date.now() && <button type="button" className="btn tonal" onClick={() => void setReminder(localIso(ms))} data-testid="ai-set-reminder"><Icon name="alarm" size={18} />Set reminder</button>}
+                  {ms && <a className="btn text" href={googleCalendarUrl(r.what, ms, note.title)} target="_blank" rel="noopener noreferrer" title="Opens Google Calendar to confirm the event" data-testid="ai-add-calendar"><Icon name="event" size={18} />Calendar</a>}
                 </div>
               )
             })}

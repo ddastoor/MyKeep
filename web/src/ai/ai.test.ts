@@ -4,7 +4,7 @@ import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { runTurn, systemPrompt } from './agent'
-import { buildPresetPrompt, noteForPrompt, parsePresetResult, presetById } from './presets'
+import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
 function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[] } {
@@ -289,6 +289,19 @@ describe('AI note presets', () => {
     expect(noteForPrompt(n, ['Work'])).toContain('Body text')
     expect(noteForPrompt(n, [], 'just this')).not.toContain('Body text')
     expect(buildPresetPrompt(presetById('translate'), 'Hindi', [])).toContain('into Hindi')
+  })
+  it('groups every preset, asks for input only where the prompt uses it, and builds send-on links', () => {
+    for (const p of PRESETS) {
+      expect(PRESET_GROUPS).toContain(p.group)
+      expect(p.instruction.includes('{input}')).toBe(!!p.needsInput)
+    }
+    expect(PRESETS.filter((p) => p.usesImages).map((p) => p.id)).toEqual(['images', 'photo_note', 'handwriting', 'ask_photo'])
+    expect(buildPresetPrompt(presetById('tone'), 'Friendly', [])).toContain('a Friendly tone')
+    const url = new URL(googleCalendarUrl('Dentist', new Date(2027, 0, 2, 9, 30).getTime(), 'Teeth'))
+    expect(url.hostname).toBe('calendar.google.com')
+    expect(url.searchParams.get('dates')).toBe('20270102T093000/20270102T103000')
+    expect(url.searchParams.get('text')).toBe('Dentist')
+    expect(mailtoUrl('Hi there', 'A & B')).toBe('mailto:?subject=Hi%20there&body=A%20%26%20B')
   })
 })
 

@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -61,8 +63,8 @@ data class AiNoteEdit(
 )
 
 /**
- * ✨ in a note: one-tap AI actions (summarise, checklist, grammar, translate, to-dos, dates, title
- * and tags, text from images) or your own prompt, on the whole note or the selected text. The
+ * ✨ in a note: one-tap AI actions (write, organise, create, share and photo presets, grouped) or
+ * your own prompt, on the whole note or the selected text. The
  * answer is shown first; nothing changes until you pick Replace, Insert below or New note.
  * Same dialog on the web (AiNoteDialog.tsx).
  */
@@ -94,21 +96,23 @@ fun AiNoteSheet(
     val selected = selection?.let { body.substring(it.first, it.last + 1) }
     val images = details.attachments.filter { it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING }
     val presets = AiPreset.entries.filter {
-        (it != AiPreset.IMAGES || (images.isNotEmpty() && selected == null)) && !(selected != null && (it == AiPreset.TITLE_TAGS || it == AiPreset.DATES))
+        (!it.usesImages || (images.isNotEmpty() && selected == null)) &&
+            !(selected != null && (it == AiPreset.TITLE_TAGS || it == AiPreset.DATES || it == AiPreset.TRIP || it == AiPreset.MINUTES))
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val note = details.copy(note = details.note.copy(body = body))
 
-    fun run(p: AiPreset) {
+    fun run(p: AiPreset, given: String = input) {
         preset = p
         result = null
         error = null
-        if (p.input != AiPreset.Input.NONE && input.isBlank()) return
+        if (p.input != AiPreset.Input.NONE && given.isBlank()) return
         val cfg = keys.config() ?: return
         job = scope.launch {
             try {
-                val imgs = if (p == AiPreset.IMAGES) withContext(Dispatchers.IO) { images.take(6).mapNotNull { AiImages.fromFile(it.localPath) } } else emptyList()
-                result = AiPresets.run(cfg, p, input, AiPresets.noteForPrompt(note, noteTags, selected), allTags, imgs)
-                useTitle = p == AiPreset.TITLE_TAGS || p == AiPreset.IMAGES || (p == AiPreset.TRANSLATE && selected == null)
+                val imgs = if (p.usesImages) withContext(Dispatchers.IO) { images.take(6).mapNotNull { AiImages.fromFile(it.localPath) } } else emptyList()
+                result = AiPresets.run(cfg, p, given, AiPresets.noteForPrompt(note, noteTags, selected), allTags, imgs)
+                useTitle = p in setOf(AiPreset.TITLE_TAGS, AiPreset.IMAGES, AiPreset.PHOTO_NOTE, AiPreset.HANDWRITING, AiPreset.TEMPLATE) || (p == AiPreset.TRANSLATE && selected == null)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -165,7 +169,9 @@ fun AiNoteSheet(
                 when {
                     !keyState.unlocked -> AiUnlockCard(keys)
                     r == null -> {
-                        presets.forEach { p ->
+                        presets.groupBy { it.group }.toSortedMap().forEach { (group, list) ->
+                          Text(group.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+                          list.forEach { p ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (preset == p) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -176,21 +182,32 @@ fun AiNoteSheet(
                                     Text(p.hint, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
+                          }
                         }
                         val chosen = preset
                         if (chosen != null && chosen.input != AiPreset.Input.NONE) {
                             OutlinedTextField(
                                 value = input, onValueChange = { input = it },
-                                label = { Text(if (chosen.input == AiPreset.Input.LANGUAGE) "Language, e.g. Hindi" else "What should the AI do?") },
+                                label = {
+                                    Text(
+                                        when (chosen.input) {
+                                            AiPreset.Input.LANGUAGE -> "Language, e.g. Hindi"
+                                            AiPreset.Input.TONE -> "Tone, e.g. Professional"
+                                            AiPreset.Input.TEMPLATE -> "Template, e.g. Meeting notes"
+                                            else -> if (chosen == AiPreset.ASK_PHOTO) "e.g. When does the warranty end?" else "What should the AI do?"
+                                        },
+                                    )
+                                },
                                 minLines = if (chosen.input == AiPreset.Input.PROMPT) 2 else 1,
                                 modifier = Modifier.fillMaxWidth().testTag("ai_preset_input"),
                             )
-                            if (chosen.input == AiPreset.Input.LANGUAGE) {
+                            val choices = AiPreset.choices(chosen.input)
+                            if (choices.isNotEmpty()) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("English", "Hindi", "Gujarati", "Marathi", "Spanish", "French").forEach { l -> AssistChip(onClick = { input = l }, label = { Text(l) }) }
+                                    choices.forEach { l -> AssistChip(onClick = { input = l; run(chosen, l) }, enabled = job == null, label = { Text(l) }) }
                                 }
                             }
-                            if (chosen.input == AiPreset.Input.PROMPT && keyState.savedPrompts.isNotEmpty()) {
+                            if (chosen == AiPreset.CUSTOM && keyState.savedPrompts.isNotEmpty()) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     keyState.savedPrompts.forEach { p -> AssistChip(onClick = { input = p }, label = { Text(p, maxLines = 1) }) }
                                 }
@@ -226,6 +243,16 @@ fun AiNoteSheet(
                                 }
                             }
                         }
+                        if ((preset == AiPreset.EMAIL || preset == AiPreset.MESSAGE) && r.text != null) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("ai_share_row")) {
+                                if (preset == AiPreset.EMAIL) {
+                                    FilledTonalButton(onClick = { AiShare.email(context, r.title ?: details.note.title, r.text) }, modifier = Modifier.testTag("ai_open_email")) { Text("Open in email") }
+                                } else {
+                                    FilledTonalButton(onClick = { AiShare.whatsApp(context, r.text) }, modifier = Modifier.testTag("ai_open_whatsapp")) { Text("Send on WhatsApp") }
+                                }
+                                TextButton(onClick = { AiShare.copy(context, if (preset == AiPreset.EMAIL && r.title != null) "${r.title}\n\n${r.text}" else r.text) }) { Text("Copy") }
+                            }
+                        }
                         r.tags?.let { Text("Tags: ${it.joinToString(", ")}") }
                         r.reminders?.let { list ->
                             Text("Dates found", style = MaterialTheme.typography.titleSmall)
@@ -239,6 +266,11 @@ fun AiNoteSheet(
                                     if (ms != null && ms > System.currentTimeMillis()) {
                                         FilledTonalButton(onClick = { onSetReminder(ms) }, modifier = Modifier.testTag("ai_set_reminder")) {
                                             Icon(Icons.Default.Alarm, null, Modifier.size(18.dp)); Spacer(Modifier.size(4.dp)); Text("Set")
+                                        }
+                                    }
+                                    if (ms != null) {
+                                        IconButton(onClick = { AiShare.addToCalendar(context, what.ifBlank { "Reminder" }, ms, details.note.title) }, modifier = Modifier.testTag("ai_add_calendar")) {
+                                            Icon(Icons.Default.Event, contentDescription = "Add to calendar")
                                         }
                                     }
                                 }

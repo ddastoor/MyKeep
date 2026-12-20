@@ -332,6 +332,27 @@ class AiAssistantTest {
         assertTrue(AiPresets.buildPrompt(AiPreset.TRANSLATE, "Hindi", emptyList()).contains("into Hindi"))
     }
 
+    @Test
+    fun `the note presets match the web's, word for word`() {
+        val file = listOf(java.io.File("../web/src/ai/presets.ts"), java.io.File("web/src/ai/presets.ts")).first { it.exists() }
+        val ts = file.readText()
+        val block = ts.substringAfter("export const PRESETS: Preset[] = [").substringBefore("\n]\n")
+        val web = Regex("""\{ id: '(\w+)', group: '([^']+)', label: '((?:[^'\\]|\\.)*)', hint: '((?:[^'\\]|\\.)*)'(.*?)instruction: '((?:[^'\\]|\\.)*)' \}""")
+            .findAll(block).map { it.groupValues }.toList()
+        fun unescape(x: String) = x.replace("\\'", "'").replace("\\n", "\n")
+        assertEquals(AiPreset.entries.map { it.id }, web.map { it[1] })
+        web.forEach { g ->
+            val p = AiPreset.entries.first { it.id == g[1] }
+            assertEquals(g[1], p.group.label, g[2])
+            assertEquals(g[1], p.label, unescape(g[3]))
+            assertEquals(g[1], p.hint, unescape(g[4]))
+            assertEquals(g[1], p.instruction, unescape(g[6]))
+            assertEquals(g[1], p.usesImages, g[5].contains("usesImages: true"))
+            assertEquals(g[1], p.input.name.lowercase().takeIf { p.input != AiPreset.Input.NONE }, Regex("needsInput: '(\\w+)'").find(g[5])?.groupValues?.get(1))
+        }
+        assertTrue(AiPresets.buildPrompt(AiPreset.TONE, "Friendly", emptyList()).contains("a Friendly tone"))
+    }
+
     // ---------------- Key storage ----------------
 
     @Test
