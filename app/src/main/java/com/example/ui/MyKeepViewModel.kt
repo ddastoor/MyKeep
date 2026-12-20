@@ -1674,7 +1674,20 @@ class MyKeepViewModel(
         aiKeys, aiPort, viewModelScope,
         lockNote = { id -> preferencesRepository.preferencesFlow.first().hasVaultPin && repository.updateNoteFlags(listOf(id), isLocked = true) },
         onMessage = { text, noteId -> if (noteId == null) emitMessage(text) else emitMessage(text, "Open") { requestOpenNote(noteId) } },
+        openScreen = { screen ->
+            when (screen) {
+                "notes" -> setSection(NavSection.NOTES)
+                "reminders" -> setSection(NavSection.REMINDERS)
+                "archive" -> setSection(NavSection.ARCHIVE)
+                "trash" -> setSection(NavSection.TRASH)
+            }
+            _screenToOpen.tryEmit(screen)
+        },
     ) { requestOpenNote(it) }
+
+    private val _screenToOpen = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** App screens the assistant asked to show (names from AiTools.SCREENS). */
+    val screenToOpen: SharedFlow<String> = _screenToOpen.asSharedFlow()
 
     private suspend fun scheduleAiReminder(noteId: String, at: Long?) {
         if (at == null) {

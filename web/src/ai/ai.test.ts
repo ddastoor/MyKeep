@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { newChecklistItem, newNote, uuid, type Attachment, type Note, type Tag } from '../model'
+import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
-import { runTurn, speakable, systemPrompt } from './agent'
+import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
+import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[] } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[] } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -36,6 +37,24 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
       p.notesList = p.notesList.map((n) => n.id === primaryId ? { ...n, body: [n.body, ...others.map((o) => o.body)].join('\n\n') } : otherIds.includes(n.id) ? { ...n, isTrashed: true } : n)
     },
     copyAttachments: async (list: Attachment[]) => list.map((a) => ({ ...a, id: uuid() })),
+    versionList: {} as Record<string, NoteVersion[]>,
+    deleteForever: async (ids: string[]) => { p.notesList = p.notesList.filter((n) => !ids.includes(n.id)) },
+    updateTag: async (id: string, patch: { name?: string; parentId?: string | null }) => { p.tagList = p.tagList.map((t) => (t.id === id ? { ...t, ...patch } : t)) },
+    deleteTag: async (id: string) => {
+      const t = p.tagList.find((x) => x.id === id)
+      p.tagList = p.tagList.filter((x) => x.id !== id).map((x) => (x.parentId === id ? { ...x, parentId: t?.parentId ?? null } : x))
+      p.notesList = p.notesList.map((n) => ({ ...n, tagIds: n.tagIds.filter((x) => x !== id) }))
+    },
+    versions: async (noteId: string) => p.versionList[noteId] ?? [],
+    templateList: [] as NoteTemplate[],
+    templates: () => p.templateList,
+    saveTemplate: async (t: NoteTemplate) => { p.templateList = [...p.templateList, t] },
+    deleteTemplate: async (id: string) => { p.templateList = p.templateList.filter((t) => t.id !== id) },
+    dailyNote: async () => {
+      const d = p.notesList.find((n) => n.title === 'Today')
+      if (d) return { id: d.id, created: false }
+      const n = newNote({ title: 'Today', noteType: 'CHECKLIST' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true }
+    },
   }
   return p
 }
@@ -527,5 +546,138 @@ describe('AI merge, split, move and plans', () => {
 describe('voice conversation', () => {
   it('reads replies without Markdown marks', () => {
     expect(speakable('## Today\n- **Call** the [bank](https://x.y)\n- Pay `rent`')).toBe('Today\nCall the bank\nPay rent')
+  })
+
+})
+
+describe('AI app actions', () => {
+  it('tidies a checklist and undoes it', async () => {
+    const port = fakePort([newNote({ id: 'l', title: 'Shop', noteType: 'CHECKLIST', checklist: [newChecklistItem('pears', { isChecked: true }), newChecklistItem('apples', { sortOrder: 1 }), newChecklistItem('Bread', { sortOrder: 2, isChecked: true })] })])
+    const fx = emptyEffects()
+    await runTool(call('checklist_tools', { id: 'l', action: 'sort_az' }), port, fx)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['apples', 'Bread', 'pears'])
+    await runTool(call('checklist_tools', { id: 'l', action: 'delete_checked' }), port, fx)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['apples'])
+    await undoEffects(fx, port)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['pears', 'apples', 'Bread'])
+  })
+
+  it('duplicates a note with its images, and locks notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Plan', body: 'x', attachments: [{ id: 'i', type: 'IMAGE', caption: '', mimeType: '', durationMs: 0, createdAt: 0, transcript: '' }] })])
+    const fx = emptyEffects()
+    const r = await runTool(call('note_tools', { ids: ['a'], action: 'duplicate' }), port, fx) as { created: { id: string }[] }
+    const copy = port.notesList.find((n) => n.id === r.created[0].id)!
+    expect(copy.title).toBe('Plan (Copy)')
+    expect(copy.attachments[0].id).not.toBe('i')
+    await runTool(call('note_tools', { ids: ['a'], action: 'lock' }), port, fx)
+    expect(port.notesList.find((n) => n.id === 'a')!.isLocked).toBe(true)
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isLocked).toBe(false)
+  })
+
+  it('renames and moves tags with undo; deleting a tag or notes for good asks first', async () => {
+    const tags: Tag[] = [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }, { id: 'p', name: 'Proj', parentId: null, colorHex: 0, createdAt: 0 }]
+    const port = fakePort([newNote({ id: 'a', title: 'A', tagIds: ['p'] }), newNote({ id: 't', title: 'Old', isTrashed: true }), newNote({ id: 'k', title: 'Secret', isTrashed: true, isLocked: true })], tags)
+    const fx = emptyEffects()
+    await runTool(call('tag_tools', { action: 'rename', tag: 'Proj', name: 'Projects' }), port, fx)
+    await runTool(call('tag_tools', { action: 'move', tag: 'Projects', parent: 'Work' }), port, fx)
+    expect(port.tagPath('p')).toBe('Work › Projects')
+    await undoEffects(fx, port)
+    expect(port.tagPath('p')).toBe('Proj')
+    const asked: Approval[] = []
+    const no = await runTool(call('tag_tools', { action: 'delete', tag: 'Proj' }), port, emptyEffects(), async (x) => { asked.push(x); return false }) as { declined: boolean }
+    expect(no.declined).toBe(true)
+    expect(port.tagList).toHaveLength(2)
+    const fx2 = emptyEffects()
+    fx2.planApproved = true
+    await runTool(call('trash_tools', { action: 'empty_trash' }), port, fx2, async (x) => { asked.push(x); return true })
+    expect(asked.map((x) => x.title)).toEqual(['Delete the tag Proj?', 'Delete 1 note for good?'])
+    expect(port.notesList.map((n) => n.id).sort()).toEqual(['a', 'k'])
+    expect(fx2.permanent).toHaveLength(1)
+  })
+
+  it('lists and restores versions, and opens screens', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Now', body: 'new' })])
+    port.versionList.a = [{ id: 'v', noteId: 'a', titleSnapshot: 'Then', bodySnapshot: 'old', checklistJsonSnapshot: '[]', changeLabel: 'Edited', savedAt: 1 }]
+    const fx = emptyEffects()
+    const l = await runTool(call('note_history', { id: 'a', action: 'list' }), port, fx) as { versions: { version: number }[] }
+    expect(l.versions[0].version).toBe(1)
+    await runTool(call('note_history', { id: 'a', action: 'restore', version: 1 }), port, fx)
+    expect(port.notesList[0].body).toBe('old')
+    await runTool(call('open_screen', { screen: 'trash' }), port, fx)
+    expect(fx.screen).toBe('trash')
+  })
+})
+
+describe('every AI action has an entry and a preset (testdata/ai-actions.json)', () => {
+  const choices = (t: (typeof TOOLS)[number]): string[] | null => {
+    const props = (t.parameters as { properties: Record<string, { enum?: string[] }> }).properties
+    return props.action?.enum ?? props.screen?.enum ?? null
+  }
+  it('covers every tool and every action, and nothing else', () => {
+    const want = TOOLS.flatMap((t) => choices(t)?.map((a) => `${t.name}:${a}`) ?? [t.name]).sort()
+    const have = ACTIONS.map((a) => (a.action ? `${a.tool}:${a.action}` : a.tool)).sort()
+    expect(have).toEqual(want)
+  })
+  it('gives every action a preset in a known group, and the library shows them all', () => {
+    for (const a of ACTIONS) {
+      expect(a.preset.trim().length, a.tool).toBeGreaterThan(5)
+      expect(ACTION_GROUPS).toContain(a.group)
+    }
+    expect(PROMPT_LIBRARY.find((g) => g.id === 'actions')!.prompts).toEqual(actionPresets())
+  })
+  it('finds presets by words and sorts the most used first', () => {
+    const groups = [{ prompts: [{ text: 'Sort my grocery list A to Z' }, { text: 'Empty my trash' }] }]
+    expect(searchPresets(groups, 'grocery sort').map((p) => p.text)).toEqual(['Sort my grocery list A to Z'])
+    notePresetUse('Empty my trash')
+    expect(byUse(groups[0].prompts, (p) => p.text)[0].text).toBe('Empty my trash')
+    expect(contextGroups('CHECKLIST')).toContain('Checklists')
+  })
+})
+
+describe('AI app actions, batch 2', () => {
+  it('uses and saves templates, and undo removes what it made', async () => {
+    const port = fakePort([newNote({ id: 'w', title: 'Week plan', body: 'Mon', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gym', { isChecked: true })] })])
+    port.templateList = [{ id: 't', name: 'Meeting notes', description: '', category: 'Work', defaultTitle: 'Meeting', defaultBody: 'Agenda', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'BLUE', isBuiltIn: true }]
+    const fx = emptyEffects()
+    const r = await runTool(call('template_tools', { action: 'use', name: 'meeting' }), port, fx) as { created: { id: string } }
+    expect(port.notesList.find((n) => n.id === r.created.id)!.body).toBe('Agenda')
+    await runTool(call('template_tools', { action: 'save', id: 'w', name: 'Weekly' }), port, fx)
+    expect(JSON.parse(port.templateList[1].defaultChecklistJson)[0]).toMatchObject({ text: 'Gym', isChecked: false })
+    await undoEffects(fx, port)
+    expect(port.templateList).toHaveLength(1)
+  })
+
+  it('sets a weekly repeat, resets now and turns it off', async () => {
+    const port = fakePort([newNote({ id: 'l', title: 'Chores', noteType: 'CHECKLIST', checklist: [newChecklistItem('Bins', { isChecked: true })] })])
+    const fx = emptyEffects()
+    await runTool(call('repeat_tools', { id: 'l', action: 'weekly', day: 'Monday' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBe('WEEKLY:2')
+    expect(fx.actions[0]).toContain('every Monday')
+    await runTool(call('repeat_tools', { id: 'l', action: 'reset_now' }), port, fx)
+    expect(port.notesList[0].checklist[0].isChecked).toBe(false)
+    await runTool(call('repeat_tools', { id: 'l', action: 'off' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBeNull()
+  })
+
+  it('finds and replaces across notes after asking, never in locked notes, and undoes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Call Bob', body: 'bob said hi' }), newNote({ id: 'b', title: 'List', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gift for Bob')] }), newNote({ id: 'k', title: 'Bob secret', isLocked: true })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('replace_text', { find: 'bob', replace: 'Robert' }), port, fx, async (x) => { asked.push(x); return true }) as { notes: number; matches: number }
+    expect(r).toEqual({ notes: 2, matches: 3 })
+    expect(asked[0].title).toContain('in 2 notes')
+    expect(port.notesList.find((n) => n.id === 'a')!.body).toBe('Robert said hi')
+    expect(port.notesList.find((n) => n.id === 'k')!.title).toBe('Bob secret')
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.title).toBe('Call Bob')
+  })
+
+  it('opens today\'s daily note, making it once', async () => {
+    const port = fakePort([])
+    const fx = emptyEffects()
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(true)
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(false)
+    expect(fx.open).toBeTruthy()
   })
 })

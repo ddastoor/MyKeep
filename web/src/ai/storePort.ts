@@ -12,6 +12,14 @@ export const storePort: NotesPort = {
   snapshot: (note, label) => store.snapshotVersion(note, label),
   merge: (primaryId, otherIds) => store.mergeInto(primaryId, otherIds),
   copyAttachments: (attachments) => store.copyAttachments(attachments),
+  deleteForever: (ids) => store.deleteForever(ids),
+  updateTag: (id, patch) => store.updateTag(id, patch),
+  deleteTag: (id) => store.deleteTag(id),
+  versions: (noteId) => store.versionsFor(noteId),
+  templates: () => store.getState().templates,
+  saveTemplate: (t) => store.saveTemplate(t),
+  deleteTemplate: (id) => store.deleteTemplate(id),
+  dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }
 
 /**

@@ -13,6 +13,7 @@ import { resolveLibrary, usePromptLibrary } from '../ai/promptLibrary'
 import { PromptLibraryEditor } from './PromptLibraryEditor'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type Approval, type TurnEffects } from '../ai/tools'
+import { ACTIONS, byUse, contextGroups, notePresetUse, searchPresets } from '../ai/actions'
 import { addWishes, clearWishes, removeWish, subscribeWishes, wishes } from '../ai/wishList'
 import { storePort, storePortWithLocked } from '../ai/storePort'
 import { PinDialog } from './VaultScreens'
@@ -90,6 +91,7 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
     setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
+    else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
     const err = e as Error
     setChat({ entries: [...chat.entries, { id: nextId++, kind: 'error', text: err.name === 'AbortError' ? 'Stopped.' : err.message }], busy: null })
@@ -391,7 +393,7 @@ function AiChat() {
       </div>
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
-      {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
+      {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} noteType={context ? (store.noteById(context.noteId)?.noteType ?? null) : null} onClose={() => setPresetsAt(null)}
         onPick={(p) => { setPresetsAt(null); if (needsCompletion(p)) { setText(p.slice(0, -1)); requestAnimationFrame(() => { const el = input.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }) } else { setText(p); submit(p) } }}
         onEdit={() => { setPresetsAt(null); setEditLibrary(true) }} />}
       {editLibrary && <PromptLibraryEditor onClose={closeLibraryEditor} />}
@@ -401,9 +403,15 @@ function AiChat() {
 }
 
 // ---------------- Prompt library (presets grouped by topic; picking one sends it) ----------------
-function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onEdit: () => void; onClose: () => void }) {
+function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose, noteType = null }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onEdit: () => void; onClose: () => void; noteType?: 'TEXT' | 'CHECKLIST' | null }) {
   const ref = useRef<HTMLDivElement>(null)
-  const groups = resolveLibrary(usePromptLibrary()).filter((x) => x.prompts.length > 0)
+  const [query, setQuery] = useState('')
+  const all = resolveLibrary(usePromptLibrary()).filter((x) => x.prompts.length > 0).map((x) => ({ ...x, prompts: byUse(x.prompts, (p) => p.text) }))
+  // Presets that fit the note the assistant was opened from come first.
+  const fit = contextGroups(noteType)
+  const suggested = fit.length ? [...new Set(ACTIONS.filter((a) => fit.includes(a.group)).map((a) => a.preset))].map((text): { text: string; builtIn: boolean; id?: string } => ({ text, builtIn: true })) : []
+  const groups = suggested.length ? [{ id: 'suggested', name: 'For this note', icon: 'sparkle', builtIn: true, prompts: suggested, hiddenCount: 0 }, ...all] : all
+  const found = searchPresets(all, query)
   const [group, setGroup] = useState(0)
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: -9999, left: -9999 })
   // Opens above the Presets button (where the room usually is), else below; never over the button.
@@ -449,6 +457,15 @@ function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose }: { anchor: 
   return createPortal(
     <div className="menu ai-prompt-lib" ref={ref} style={pos} data-testid="ai-presets-menu">
       <div className="ai-presets-head">Prompt library</div>
+      <input className="input" type="search" placeholder="Search presets" aria-label="Search presets" value={query} data-testid="ai-presets-search"
+        style={{ margin: '0 12px 6px', width: 'calc(100% - 24px)' }} onChange={(e) => setQuery(e.target.value)} />
+      {query.trim() ? (
+        <div role="menu" aria-label="Matching presets">
+          {found.length ? found.map((p) => (
+            <button key={p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => { notePresetUse(p.text); onPick(p.text) }}><span>{p.text}</span></button>
+          )) : <p className="muted small" style={{ margin: '4px 12px' }}>No preset matches.</p>}
+        </div>
+      ) : <>
       <div className="ai-presets-tabs" role="tablist" aria-label="Preset groups">
         {groups.map((x, i) => (
           <button key={x.id} type="button" role="tab" aria-selected={x === g} tabIndex={x === g ? 0 : -1}
@@ -458,10 +475,11 @@ function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose }: { anchor: 
       {g ? (
         <div role="menu" aria-label={g.name}>
           {g.prompts.map((p) => (
-            <button key={p.id ?? p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => onPick(p.text)}><span>{p.text}</span></button>
+            <button key={p.id ?? p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => { notePresetUse(p.text); onPick(p.text) }}><span>{p.text}</span></button>
           ))}
         </div>
       ) : <p className="muted small" style={{ margin: '4px 12px' }}>Every preset is hidden. Edit the library to add your own or show them again.</p>}
+      </>}
       <div className="ai-presets-foot">
         <button type="button" data-testid="ai-presets-edit" onClick={onEdit}><Icon name="edit" size={18} /> Edit library</button>
       </div>
@@ -598,11 +616,12 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
   if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}</div>
   const fx = entry.effects
-  const changed = fx.before.length + fx.created.length > 0
+  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) > 0
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
+      {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}
       {fx.sources.length > 0 && <div className="ai-sources">{fx.sources.slice(0, 12).map((id) => <SourceCard key={id} id={id} />)}</div>}
       {changed && (
         <div style={{ marginTop: 6 }}>

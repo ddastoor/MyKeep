@@ -267,6 +267,28 @@ fun MyKeepApp(
             }
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.screenToOpen.collect { screen ->
+            val route = when (screen) {
+                "notes", "reminders", "archive", "trash" -> Routes.HOME
+                "tags" -> Routes.TAGS
+                "templates" -> Routes.TEMPLATES
+                "vault" -> Routes.VAULT
+                "sync" -> Routes.SYNC
+                "duplicates" -> Routes.DUPLICATES
+                "timeline" -> Routes.TIMELINE
+                "dashboard" -> Routes.DASHBOARD
+                "habits" -> Routes.HABITS
+                "graph" -> Routes.GRAPH
+                "map" -> Routes.MAP
+                "stats" -> Routes.STATS
+                "shared_lists" -> Routes.SHARED_LISTS
+                else -> null
+            } ?: return@collect
+            if (route == Routes.HOME) navController.popBackStack(Routes.HOME, inclusive = false)
+            else navController.navigate(route) { popUpTo(Routes.HOME) }
+        }
+    }
 
     // A WhatsApp chat export shared to MyKeep: open Capture & expiry to import it.
     LaunchedEffect(Unit) {

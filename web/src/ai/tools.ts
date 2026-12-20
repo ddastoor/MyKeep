@@ -4,7 +4,8 @@
 // Private notes (vault-locked or with their own password) are never searchable, readable or
 // changeable here: the model doesn't even learn their titles. Every change is recorded so the
 // whole turn can be undone with one tap.
-import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type Tag } from '../model'
+import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
+import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
 import { fullText, tokenize } from '../domain/insights'
 import { combine } from '../domain/mergeSuggestions'
 import type { ToolCall, ToolSpec } from './providers'
@@ -29,6 +30,18 @@ export interface NotesPort {
    * and the note is unlocked right now (vault PIN, or the note's own password this session).
    */
   canUsePrivate?(note: Note): boolean
+  /** Deletes notes for good, with their files and history. */
+  deleteForever(ids: string[]): Promise<void>
+  updateTag(id: string, patch: { name?: string; parentId?: string | null }): Promise<void>
+  /** Deletes a tag; its notes keep the rest of their tags and its sub-tags move up a level. */
+  deleteTag(id: string): Promise<void>
+  /** A note's saved versions, newest first. */
+  versions(noteId: string): Promise<NoteVersion[]>
+  templates(): NoteTemplate[]
+  saveTemplate(t: NoteTemplate): Promise<void>
+  deleteTemplate(id: string): Promise<void>
+  /** Today's daily note, made (with yesterday's unticked items) when there's none yet. */
+  dailyNote(): Promise<{ id: string; created: boolean }>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -52,6 +65,14 @@ export interface TurnEffects {
   created: string[]
   /** A note the assistant asked the app to open. */
   open?: string
+  /** A screen the assistant asked the app to show (see SCREENS). */
+  screen?: string
+  /** Tags as they were before this turn renamed or moved them. */
+  tagsBefore?: Tag[]
+  /** Things this turn did that Undo can't take back (deletions). */
+  permanent?: string[]
+  /** Templates this turn saved (Undo deletes them). */
+  templatesCreated?: string[]
   /** Steps the app can't do yet, for the AI wish list. */
   wishes: string[]
   /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
@@ -60,6 +81,16 @@ export interface TurnEffects {
 export const emptyEffects = (): TurnEffects => ({ sources: [], actions: [], before: [], created: [], wishes: [] })
 
 const colorKeys = NOTE_COLORS.map((c) => c.key)
+/** Screens the assistant can open; the same names on Android. */
+export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists'] as const
+export const CHECKLIST_ACTIONS = ['uncheck_all', 'check_all', 'delete_checked', 'checked_to_bottom', 'sort_az'] as const
+export const NOTE_ACTIONS = ['duplicate', 'lock'] as const
+export const TAG_ACTIONS = ['rename', 'move', 'delete'] as const
+export const TRASH_ACTIONS = ['delete_forever', 'empty_trash'] as const
+export const HISTORY_ACTIONS = ['list', 'restore'] as const
+export const TEMPLATE_ACTIONS = ['list', 'use', 'save'] as const
+export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
 const STRS = (description: string) => ({ type: 'array' as const, items: { type: 'string' as const }, description })
 const IDS = STRS('Note ids from search_notes or get_note results')
@@ -219,6 +250,64 @@ export const TOOLS: ToolSpec[] = [
       },
       required: ['steps'],
     },
+  },
+  {
+    name: 'checklist_tools',
+    description: 'Tidy a checklist: untick or tick every item, delete the ticked items, move ticked items to the bottom, or sort A to Z.',
+    parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...CHECKLIST_ACTIONS] } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'note_tools',
+    description: 'duplicate: make a copy of each note (with its images). lock: move notes into the Private Vault (needs the vault unlocked). Unlocking is only done by the user.',
+    parameters: { type: 'object', properties: { ids: IDS, action: { type: 'string', enum: [...NOTE_ACTIONS] } }, required: ['ids', 'action'] },
+  },
+  {
+    name: 'tag_tools',
+    description: 'rename a tag (name), move it under another tag (parent; empty for the top level), or delete it (notes keep their other tags, sub-tags move up). Deleting asks the user first and can\'t be undone.',
+    parameters: {
+      type: 'object',
+      properties: { action: { type: 'string', enum: [...TAG_ACTIONS] }, tag: { type: 'string', description: 'The tag, as Parent/Child or just its name' }, name: { type: 'string', description: 'New name for rename' }, parent: { type: 'string', description: 'For move: the new parent tag, or empty for the top level' } },
+      required: ['action', 'tag'],
+    },
+  },
+  {
+    name: 'trash_tools',
+    description: 'delete_forever: delete notes that are in the trash for good. empty_trash: delete everything in the trash for good. Both ask the user first and can\'t be undone. Locked notes are left alone.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...TRASH_ACTIONS] }, ids: IDS }, required: ['action'] },
+  },
+  {
+    name: 'note_history',
+    description: 'list: a note\'s saved versions (newest first, numbered from 1). restore: put the note back to one of them (version number from list).',
+    parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...HISTORY_ACTIONS] }, version: { type: 'integer', description: 'For restore: the number from list' } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'template_tools',
+    description: 'list: the note templates. use: make a new note from a template (name). save: save a note (id) as a new template (name).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...TEMPLATE_ACTIONS] }, name: { type: 'string', description: 'Template name' }, id: { type: 'string', description: 'For save: the note id' } }, required: ['action'] },
+  },
+  {
+    name: 'repeat_tools',
+    description: 'A repeating checklist unticks itself on a schedule. daily, weekly (day: a weekday name) or monthly (day: 1-31) sets it; off stops it; reset_now unticks everything now.',
+    parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...REPEAT_ACTIONS] }, day: { type: 'string', description: 'Weekday name for weekly, or day of the month for monthly' } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'replace_text',
+    description: 'Find and replace words across notes (titles, text and list items). Asks the user first when more than one note changes.',
+    parameters: {
+      type: 'object',
+      properties: { find: STR, replace: { type: 'string', description: 'The new words; empty removes them' }, ids: { ...IDS, description: 'Only these notes; all notes when left out' }, match_case: { type: 'boolean' } },
+      required: ['find', 'replace'],
+    },
+  },
+  {
+    name: 'daily_note',
+    description: 'Open today\'s daily note, making it (with yesterday\'s unticked items) when there is none yet.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'open_screen',
+    description: 'Show one of the app\'s screens, when the user asks to go to it.',
+    parameters: { type: 'object', properties: { screen: { type: 'string', enum: [...SCREENS] } }, required: ['screen'] },
   },
   {
     name: 'show_notes',
@@ -402,6 +491,14 @@ function positions(v: unknown, count: number, taken = new Set<number>()): number
   }
   return out
 }
+function rememberTag(fx: TurnEffects, tag: Tag) {
+  fx.tagsBefore ??= []
+  if (!fx.tagsBefore.some((t) => t.id === tag.id)) fx.tagsBefore.push({ ...tag })
+}
+function checklistText(json: string): string {
+  try { return (JSON.parse(json) as { text: string }[]).map((c) => c.text).join(', ') } catch { return '' }
+}
+
 async function trashOriginal(fx: TurnEffects, n: Note, port: NotesPort, label: string) {
   await remember(fx, n, port, true)
   await port.save({ ...n, isTrashed: true, isPinned: false, trashedAt: Date.now() }, label)
@@ -412,6 +509,240 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
   const a = call.args ?? {}
   try {
     switch (call.name) {
+      case 'checklist_tools': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        if (n.noteType !== 'CHECKLIST') return { error: 'That note isn\'t a checklist.' }
+        const action = String(a.action ?? '')
+        let items = sortedChecklist(n).map((c) => ({ ...c }))
+        const done = items.filter((c) => c.isChecked).length
+        let what: string
+        if (action === 'uncheck_all') { items.forEach((c) => { c.isChecked = false }); what = `Unticked ${plural(done, 'item')}` }
+        else if (action === 'check_all') { const open = items.length - done; items.forEach((c) => { c.isChecked = true }); what = `Ticked ${plural(open, 'item')}` }
+        else if (action === 'delete_checked') { items = items.filter((c) => !c.isChecked); what = `Deleted ${plural(done, 'ticked item')}` }
+        else if (action === 'checked_to_bottom') { items = [...items.filter((c) => !c.isChecked), ...items.filter((c) => c.isChecked)]; what = 'Moved ticked items to the bottom' }
+        else if (action === 'sort_az') { items.sort((x, y) => x.text.localeCompare(y.text, undefined, { sensitivity: 'base' })); what = 'Sorted A to Z' }
+        else return { error: 'Unknown action' }
+        await remember(fx, n, port, true)
+        const next = { ...n, checklist: items.map((c, i) => ({ ...c, sortOrder: i })) }
+        await port.save(next, 'Tidied by AI')
+        addSource(fx, n.id)
+        fx.actions.push(`${what} in ${quote(n)}`)
+        return { updated: detail(next, port) }
+      }
+      case 'note_tools': {
+        const action = String(a.action ?? '')
+        if (!(NOTE_ACTIONS as readonly string[]).includes(action)) return { error: 'Unknown action' }
+        const done: Note[] = []
+        for (const id of strs(a.ids)) {
+          const n = readable(port, id)
+          if (typeof n === 'string') continue
+          if (action === 'duplicate') {
+            if (n.sensitiveKey) continue
+            const copy = await port.create({
+              title: n.title ? `${n.title} (Copy)` : 'Copy', body: n.body, noteType: n.noteType, colorKey: n.colorKey, tagIds: [...n.tagIds], isLocked: n.isLocked,
+              checklist: sortedChecklist(n).map((c, i) => newChecklistItem(c.text, { isChecked: c.isChecked, indentLevel: c.indentLevel, sortOrder: i })),
+              attachments: await port.copyAttachments(n.attachments),
+            }, `Copied from “${title(n)}” by AI`)
+            fx.created.push(copy.id)
+            addSource(fx, copy.id)
+            done.push(copy)
+          } else {
+            if (n.isLocked) continue
+            await remember(fx, n, port, true)
+            await port.save({ ...n, isLocked: true, isPinned: false }, 'Locked by AI')
+            done.push(n)
+          }
+        }
+        if (!done.length) return { error: action === 'lock' ? 'None of those notes could be locked.' : 'None of those notes could be copied.' }
+        fx.actions.push(action === 'duplicate' ? `Made ${done.length === 1 ? `a copy: ${quote(done[0])}` : `${done.length} copies`}` : `Locked ${done.length === 1 ? quote(done[0]) : `${done.length} notes`} in the vault`)
+        return action === 'duplicate' ? { created: done.map((d) => summary(d, port)) } : { locked: done.length }
+      }
+      case 'tag_tools': {
+        const action = String(a.action ?? '')
+        const wanted = str(a.tag)?.trim() ?? ''
+        const [tag] = findTagIds(port, [wanted]).map((id) => port.tags().find((t) => t.id === id)!)
+        if (!tag) return { error: `No tag called ${wanted}. Use list_tags.` }
+        const path = port.tagPath(tag.id).replace(/ › /g, '/')
+        if (action === 'rename') {
+          const name = str(a.name)?.trim()
+          if (!name) return { error: 'Give the new name.' }
+          rememberTag(fx, tag)
+          await port.updateTag(tag.id, { name })
+          fx.actions.push(`Renamed the tag ${path} to ${name}`)
+          return { renamed: name }
+        }
+        if (action === 'move') {
+          const parentName = str(a.parent)?.trim() ?? ''
+          let parentId: string | null = null
+          if (parentName) {
+            const p = await port.ensureTag(parentName)
+            if (!p) return { error: 'That parent tag couldn\'t be made.' }
+            parentId = p.id
+            let cur: Tag | undefined = p
+            while (cur) { if (cur.id === tag.id) return { error: 'A tag can\'t go inside itself or its own sub-tag.' }; cur = port.tags().find((t) => t.id === cur!.parentId) }
+          }
+          rememberTag(fx, tag)
+          await port.updateTag(tag.id, { parentId })
+          fx.actions.push(parentName ? `Moved the tag ${path} under ${parentName}` : `Moved the tag ${path} to the top level`)
+          return { moved: port.tagPath(tag.id).replace(/ › /g, '/') }
+        }
+        if (action === 'delete') {
+          const count = port.notes().filter((n) => n.tagIds.includes(tag.id)).length
+          if (!(await askWith(confirm, { ...fx, planApproved: false }, { title: `Delete the tag ${path}?`, lines: [`${plural(count, 'note')} keep their other tags; sub-tags move up a level.`, 'Undo can\'t bring the tag back.'] }))) return DECLINED
+          await port.deleteTag(tag.id)
+          ;(fx.permanent ??= []).push(`Deleted the tag ${path}`)
+          fx.actions.push(`Deleted the tag ${path}`)
+          return { deleted: path }
+        }
+        return { error: 'Unknown action' }
+      }
+      case 'trash_tools': {
+        const action = String(a.action ?? '')
+        const inTrash = port.notes().filter((n) => n.isTrashed)
+        const pick = action === 'empty_trash' ? inTrash : action === 'delete_forever' ? inTrash.filter((n) => strs(a.ids).includes(n.id)) : null
+        if (!pick) return { error: 'Unknown action' }
+        const usable = pick.filter((n) => !hidden(port, n))
+        const lockedLeft = pick.length - usable.length
+        if (!usable.length) return { error: action === 'empty_trash' ? 'The trash has nothing I can delete.' : 'None of those notes are in the trash. Move them there first.' }
+        if (!(await askWith(confirm, { ...fx, planApproved: false }, {
+          title: `Delete ${plural(usable.length, 'note')} for good?`,
+          lines: [...usable.slice(0, 6).map(quote), ...(usable.length > 6 ? [`…and ${usable.length - 6} more`] : []), ...(lockedLeft ? [`${plural(lockedLeft, 'locked note')} stay in the trash.`] : []), 'This can\'t be undone.'],
+        }))) return DECLINED
+        await port.deleteForever(usable.map((n) => n.id))
+        const line = `Deleted ${plural(usable.length, 'note')} from the trash for good`
+        ;(fx.permanent ??= []).push(line)
+        fx.actions.push(line)
+        return { deleted: usable.length, ...(lockedLeft ? { locked_left_in_trash: lockedLeft } : {}) }
+      }
+      case 'note_history': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const list = await port.versions(n.id)
+        if (a.action === 'list') {
+          return { versions: list.slice(0, 20).map((v, i) => ({ version: i + 1, saved: localIso(v.savedAt), label: v.changeLabel, title: v.titleSnapshot, text: short(v.bodySnapshot || checklistText(v.checklistJsonSnapshot), 120) })) }
+        }
+        if (a.action !== 'restore') return { error: 'Unknown action' }
+        const v = list[Number(a.version) - 1]
+        if (!v) return { error: 'No version with that number. Use list first.' }
+        let items: { text: string; isChecked: boolean; indentLevel?: number }[] = []
+        try { items = JSON.parse(v.checklistJsonSnapshot) } catch { /* none */ }
+        await remember(fx, n, port, true)
+        const next: Note = { ...n, title: v.titleSnapshot, body: v.bodySnapshot, checklist: items.map((it, i) => newChecklistItem(it.text, { isChecked: it.isChecked, indentLevel: it.indentLevel ?? 0, sortOrder: i })) }
+        await port.save(next, `Restored version from ${new Date(v.savedAt).toLocaleString()} by AI`)
+        addSource(fx, n.id)
+        fx.actions.push(`Put ${quote(n)} back to the version from ${new Date(v.savedAt).toLocaleString()}`)
+        return { restored: detail(next, port) }
+      }
+      case 'template_tools': {
+        const list = port.templates()
+        const find = (name: string) => list.find((t) => t.name.toLowerCase() === name.toLowerCase()) ?? list.find((t) => t.name.toLowerCase().includes(name.toLowerCase()))
+        if (a.action === 'list') return { templates: list.map((t) => ({ name: t.name, description: t.description || undefined, type: t.defaultNoteType === 'CHECKLIST' ? 'checklist' : 'text' })) }
+        if (a.action === 'use') {
+          const t = find(str(a.name)?.trim() ?? '')
+          if (!t) return { error: 'No template has that name. Use list first.' }
+          let items: { text: string; isChecked: boolean; indentLevel?: number }[] = []
+          try { items = JSON.parse(t.defaultChecklistJson) } catch { /* none */ }
+          const n = await port.create({
+            title: t.defaultTitle, body: t.defaultBody, noteType: t.defaultNoteType, colorKey: t.defaultColorKey,
+            checklist: items.map((it, i) => newChecklistItem(it.text, { isChecked: it.isChecked, indentLevel: it.indentLevel ?? 0, sortOrder: i })),
+          }, `From template: ${t.name} (AI)`)
+          fx.created.push(n.id)
+          addSource(fx, n.id)
+          fx.actions.push(`Made ${quote(n)} from the ${t.name} template`)
+          return { created: summary(n, port) }
+        }
+        if (a.action === 'save') {
+          const n = readable(port, a.id)
+          if (typeof n === 'string') return { error: n }
+          if (isPrivate(n)) return { error: 'A locked note can\'t become a template: templates aren\'t locked.' }
+          const name = str(a.name)?.trim() || title(n)
+          const t: NoteTemplate = {
+            id: crypto.randomUUID(), name, description: 'Saved by the AI assistant', category: 'Custom', defaultTitle: n.title, defaultBody: n.body, defaultNoteType: n.noteType,
+            defaultChecklistJson: JSON.stringify(sortedChecklist(n).map((c) => ({ text: c.text, isChecked: false, indentLevel: c.indentLevel }))), defaultColorKey: n.colorKey, isBuiltIn: false,
+          }
+          await port.saveTemplate(t)
+          ;(fx.templatesCreated ??= []).push(t.id)
+          fx.actions.push(`Saved ${quote(n)} as the template ${name}`)
+          return { saved: name }
+        }
+        return { error: 'Unknown action' }
+      }
+      case 'repeat_tools': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const action = String(a.action ?? '')
+        const day = str(a.day)?.trim().toLowerCase() ?? ''
+        let next: Note
+        let what: string
+        if (action === 'reset_now') {
+          next = { ...n, checklist: n.checklist.map((c) => ({ ...c, isChecked: false })), body: uncheckMarkdownTasks(n.body) }
+          what = `Unticked everything in ${quote(n)}`
+        } else if (action === 'off') {
+          next = { ...n, recurrenceRule: null, nextResetAt: null }
+          what = `${quote(n)} no longer repeats`
+        } else {
+          let r: Recurrence
+          if (action === 'daily') r = { kind: 'DAILY' }
+          else if (action === 'weekly') {
+            const i = WEEKDAYS.findIndex((w) => w.startsWith(day.slice(0, 3)) && day.length >= 3)
+            if (i < 0) return { error: 'For weekly, give day as a weekday name.' }
+            r = { kind: 'WEEKLY', dayOfWeek: i + 1 }
+          } else if (action === 'monthly') {
+            const d = parseInt(day, 10)
+            if (!(d >= 1 && d <= 31)) return { error: 'For monthly, give day as 1 to 31.' }
+            r = { kind: 'MONTHLY', dayOfMonth: d }
+          } else return { error: 'Unknown action' }
+          next = { ...n, recurrenceRule: encodeRecurrence(r), nextResetAt: nextResetAfter(r, Date.now()) }
+          what = `${quote(n)} now unticks itself ${action === 'daily' ? 'every day' : action === 'weekly' ? `every ${WEEKDAYS[(r as { dayOfWeek: number }).dayOfWeek - 1].replace(/^./, (c) => c.toUpperCase())}` : `on day ${(r as { dayOfMonth: number }).dayOfMonth} of each month`}`
+        }
+        await remember(fx, n, port, true)
+        await port.save(next, 'Repeat changed by AI')
+        addSource(fx, n.id)
+        fx.actions.push(what)
+        return { done: true, repeats: next.recurrenceRule }
+      }
+      case 'replace_text': {
+        const find = str(a.find) ?? ''
+        if (!find.trim()) return { error: 'Give the words to find.' }
+        const replacement = str(a.replace) ?? ''
+        const flags = a.match_case === true ? 'g' : 'gi'
+        const re = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags)
+        const only = strs(a.ids)
+        const targets = port.notes().filter((n) => !n.isTrashed && !hidden(port, n) && (!only.length || only.includes(n.id)))
+        const changes: { n: Note; next: Note; count: number }[] = []
+        for (const n of targets) {
+          let count = 0
+          const sub = (t: string) => t.replace(re, () => { count++; return replacement })
+          const next = { ...n, title: sub(n.title), body: sub(n.body), checklist: n.checklist.map((c) => ({ ...c, text: sub(c.text) })) }
+          if (count) changes.push({ n, next, count })
+        }
+        if (!changes.length) return { error: `No note contains “${find}”.` }
+        const total = changes.reduce((x, c) => x + c.count, 0)
+        if (changes.length > 1 && !(await askWith(confirm, fx, { title: `Replace “${find}” with “${replacement}” in ${plural(changes.length, 'note')}?`, lines: [...changes.slice(0, 6).map((c) => `${quote(c.n)} · ${c.count === 1 ? '1 match' : `${c.count} matches`}`), ...(changes.length > 6 ? [`…and ${changes.length - 6} more`] : [])] }))) return DECLINED
+        for (const c of changes) {
+          await remember(fx, c.n, port, true)
+          await port.save(c.next, `Replaced “${find}” by AI`)
+          addSource(fx, c.n.id)
+        }
+        fx.actions.push(`Replaced “${find}” with “${replacement}” ${total === 1 ? 'once' : `${total} times`} in ${changes.length === 1 ? quote(changes[0].n) : plural(changes.length, 'note')}`)
+        return { notes: changes.length, matches: total }
+      }
+      case 'daily_note': {
+        const r = await port.dailyNote()
+        if (r.created) fx.created.push(r.id)
+        fx.open = r.id
+        addSource(fx, r.id)
+        const n = port.notes().find((x) => x.id === r.id)
+        if (r.created && n) fx.actions.push(`Started today's daily note ${quote(n)}`)
+        return { id: r.id, created: r.created }
+      }
+      case 'open_screen': {
+        const screen = String(a.screen ?? '')
+        if (!(SCREENS as readonly string[]).includes(screen)) return { error: 'Unknown screen' }
+        fx.screen = screen
+        return { opened: screen }
+      }
       case 'plan_steps': {
         const raw = (Array.isArray(a.steps) ? a.steps : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
         const steps = raw.map((p) => ({ step: str(p.step)?.trim() ?? '', doable: p.doable === true, why: str(p.why_not)?.trim() ?? '', workaround: str(p.workaround)?.trim() ?? '' })).filter((p) => p.step)
@@ -696,6 +1027,8 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
 
 /** Puts every note this turn touched back the way it was, and trashes the notes it created. */
 export async function undoEffects(fx: TurnEffects, port: NotesPort) {
+  for (const id of fx.templatesCreated ?? []) await port.deleteTemplate(id)
+  for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
   for (const before of fx.before) await port.save(before, 'Undid AI change')
   for (const id of fx.created) {
     const n = port.notes().find((x) => x.id === id)

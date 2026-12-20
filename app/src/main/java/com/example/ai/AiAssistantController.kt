@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -91,6 +92,31 @@ class RepositoryAiPort(
         attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
     }
 
+    override suspend fun deleteForever(ids: List<String>) { ids.forEach { repository.deleteNotePermanently(it) } }
+    override suspend fun updateTag(tagId: String, name: String, parentId: String?) {
+        val t = repository.getAllTagsOnce().firstOrNull { it.id == tagId } ?: return
+        repository.renameOrReparentTag(tagId, name, parentId, t.colorHex)
+    }
+    override suspend fun deleteTag(tagId: String) = repository.deleteTagSafely(tagId)
+    override suspend fun lock(noteId: String): Boolean = repository.updateNoteFlags(listOf(noteId), isLocked = true)
+
+    override suspend fun templates() = repository.templatesFlow.first()
+    override suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity) = repository.saveCustomTemplate(t)
+    override suspend fun deleteTemplate(id: String) = repository.deleteTemplate(id)
+    override suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?) = repository.setRecurrence(noteId, recurrence)
+    override suspend fun dailyNote(): Pair<String, Boolean> {
+        val now = System.currentTimeMillis()
+        val all = repository.getAllNotesOnce()
+        com.example.domain.DailyNote.findToday(all, now)?.let { return it.note.id to false }
+        val carried = com.example.domain.DailyNote.carryOver(com.example.domain.DailyNote.previous(all, now), "")
+        val id = repository.createNote(
+            title = com.example.domain.DailyNote.title(now), noteType = NoteType.CHECKLIST,
+            checklistItems = carried.map { ChecklistSnapshotItem(it.text, false, it.indentLevel) },
+            sourceFingerprint = com.example.domain.DailyNote.key(now),
+        )
+        return id to true
+    }
+
     override fun isUnlockedNow(d: NoteWithDetails): Boolean = d.note.isPrivate && canOpen(d.note)
 
     override suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
@@ -134,6 +160,8 @@ class AiAssistantController(
     private val lockNote: suspend (String) -> Boolean = { false },
     /** Shows a message, with an Open button when a note id is given. */
     private val onMessage: (String, String?) -> Unit = { _, _ -> },
+    /** Shows a screen the assistant asked for (see [AiTools.SCREENS]). */
+    private val openScreen: (String) -> Unit = {},
     private val openNote: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -234,7 +262,7 @@ class AiAssistantController(
                     }
                 }
                 _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects), busy = null) }
-                r.effects.open?.let(openNote)
+                r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
             } catch (e: Exception) {
