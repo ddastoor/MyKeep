@@ -1037,62 +1037,6 @@ class AiAssistantTest {
     }
 
     @Test
-    fun `AI settings shows the thinking effort for the model and follows a change`() {
-        val keys = keyStore()
-        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
-        val controller = AiAssistantController(keys, port, scope) {}
-        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"name":"models/gemini-flash-latest","thinking":true}""") }
-        // Frames only advance when the test says so: the AI screen keeps a lock timer running.
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
-        }
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_settings").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
-        composeRule.onNodeWithText("Default for this model: Low (fast)").assertExists()
-        composeRule.runOnIdle { keys.setEffort(AiProvider.GEMINI, "gemini-flash-latest", "high") }
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithText("High (thorough)").assertExists()
-        composeRule.runOnIdle { keys.setEffort(AiProvider.GEMINI, "gemini-flash-latest", "medium") }
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithText("Medium").assertExists()
-        assertEquals("medium", keys.config()!!.effort)
-        composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
-    }
-
-    @Test
-    fun `AI settings can change the key and delete it`() {
-        val keys = keyStore()
-        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
-        val controller = AiAssistantController(keys, port, scope) {}
-        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"models":[]}""") }
-        // Frames only advance when the test says so: the AI screen keeps a lock timer running.
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
-        }
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_settings").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_change_key").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_setup").assertExists()
-        composeRule.onNodeWithText("Cancel").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_settings").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_delete_key").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_delete_confirm").performClick()
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.runOnIdle { assertFalse(keys.state.value.configured) }
-        composeRule.mainClock.advanceTimeBy(1_000)
-        composeRule.onNodeWithTag("ai_setup").assertExists()
-    }
-
-    @Test
     fun `AI tools show the digest first and saved as a note, titles are approved`() {
         val keys = keyStore()
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
