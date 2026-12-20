@@ -488,13 +488,13 @@ test('AI settings: changing the thinking effort keeps the dialog working (no fre
   await page.getByTestId('ai-settings').click()
   const dialog = page.getByTestId('ai-settings-dialog')
   await expect(dialog).toBeVisible()
-  // Focus the model box first, as a person does, then change the effort twice.
-  await page.getByTestId('ai-settings-model').click()
+  // Focus the model menu first, as a person does, then change the effort twice.
+  await page.getByTestId('ai-settings-model').focus()
   await page.getByTestId('ai-effort').selectOption('high')
   await expect(page.getByTestId('ai-effort')).toHaveValue('high')
   await page.getByTestId('ai-effort').selectOption('medium')
   await expect(page.getByTestId('ai-effort')).toHaveValue('medium')
-  await page.getByTestId('ai-settings-model').fill('gemini-flash-latest')
+  await expect(page.getByTestId('ai-settings-model')).toHaveValue('gemini-flash-latest')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(dialog).toHaveCount(0)
   await page.getByTestId('ai-input').fill('hello')
@@ -566,4 +566,38 @@ test('AI settings: Change key replaces the key (paid or free) and Delete key rem
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(page.getByTestId('ai-setup')).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('mykeep-ai-key-v1'))).toBeNull()
+})
+
+test('AI settings: the Model menu lists every chat model the key can use, and takes a typed name', async ({ page }) => {
+  await fresh(page)
+  let lists = 0
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    if (route.request().method() === 'GET') {
+      lists++
+      const extra = lists > 1 ? [{ name: 'models/gemini-9-ultra', supportedGenerationMethods: ['generateContent'] }] : []
+      await route.fulfill({ json: { models: [
+        { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+        { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+        ...extra,
+      ] } })
+      return
+    }
+    await route.fulfill({ json: text('OK') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-settings').click()
+  const menu = page.getByTestId('ai-settings-model')
+  await expect(menu.locator('option')).toHaveText(['gemini-flash-latest', 'gemini-2.5-pro', 'Other (type a name)…'])
+  await expect(page.getByTestId('ai-models-status')).toContainText('2 models from your key')
+  await page.getByTestId('ai-models-refresh').click()
+  await expect(menu.locator('option')).toHaveText(['gemini-flash-latest', 'gemini-9-ultra', 'gemini-2.5-pro', 'Other (type a name)…'])
+  await menu.selectOption('gemini-2.5-pro')
+  await menu.selectOption('__other')
+  await page.getByTestId('ai-settings-model-typed').fill('gemini-custom-tuned')
+  await page.getByTestId('ai-settings-model-typed').press('Enter')
+  await expect(menu).toHaveValue('gemini-custom-tuned')
+  await page.getByRole('button', { name: 'Done' }).click()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!).model)).toBe('gemini-custom-tuned')
 })

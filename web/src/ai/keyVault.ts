@@ -30,6 +30,8 @@ export interface AiPrefs {
   savedPrompts: string[]
   /** Thinking effort picked for each model, keyed "provider:model". */
   efforts: Record<string, string>
+  /** The models the saved key can chat with, as the provider listed them, and when. */
+  modelList?: { provider: ProviderId; models: string[]; at: number }
   /** Make the weekly digest note by itself every Sunday (when the key is unlocked). */
   weeklyDigest: boolean
   /** When the last automatic weekly digest was made. */
@@ -113,6 +115,8 @@ function armTimer() {
 /** Saves a new key, encrypted with [password], and leaves it unlocked. */
 export async function saveKey(provider: ProviderId, model: string, key: string, password: string) {
   const sealed = await seal(key.trim(), password, provider, model || providerInfo(provider).defaultModel)
+  // A new key can see other models; forget the old key's list.
+  updatePrefs({ modelList: undefined })
   localStorage.setItem(STORE_KEY, JSON.stringify(sealed))
   // A backup key belongs to the old key's service and password; the new key starts without one.
   localStorage.removeItem(BACKUP_KEY)
@@ -209,6 +213,11 @@ export function setEffort(provider: ProviderId, model: string, effort: string) {
   else delete efforts[effortKey(provider, model)]
   updatePrefs({ efforts })
 }
+/** Keeps the key's model list (from the provider) for the Model menu. */
+export function setModelList(provider: ProviderId, models: string[]) {
+  updatePrefs({ modelList: { provider, models, at: Date.now() } })
+}
+
 export function removePrompt(prompt: string) {
   updatePrefs({ savedPrompts: readPrefs().savedPrompts.filter((x) => x !== prompt) })
 }

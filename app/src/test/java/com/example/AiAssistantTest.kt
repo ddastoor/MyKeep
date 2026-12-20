@@ -987,6 +987,29 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `the model list holds every chat model the key can use, across pages, and is cached until the key changes`() = runBlocking {
+        val urls = mutableListOf<String>()
+        AiProviders.http = AiHttp { _, url, _, _ ->
+            urls += url
+            if ("pageToken" !in url) HttpReply(200, """{"models":[
+                {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"p2"}""", 0.01)
+            else HttpReply(200, """{"models":[{"name":"models/gemini-flash-latest","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-10-pro","supportedGenerationMethods":["generateContent"]}]}""", 0.01)
+        }
+        val r = AiProviders.testKey(AiProvider.GEMINI, "AIzaKEY12345") as AiProviders.KeyTest.Ok
+        assertEquals(listOf("gemini-flash-latest", "gemini-10-pro", "gemini-2.5-flash"), r.models)
+        assertEquals(2, urls.size)
+        val keys = AiKeyStore(context.getSharedPreferences("ai_test_${UUID.randomUUID()}", Context.MODE_PRIVATE), TestCipher())
+        assertTrue(keys.save(AiProvider.GEMINI, "", "AIzaKEY12345"))
+        keys.setModels(r.models)
+        assertEquals(r.models, keys.state.value.models)
+        assertTrue(keys.save(AiProvider.GEMINI, "", "AIzaKEY67890"))
+        assertTrue(keys.state.value.models.isEmpty())
+    }
+
+    @Test
     fun `a key out of quota switches to the backup key at once and stays on it`() = runBlocking {
         AiProviders.resetBackupKeyForTests()
         assertTrue(isOutOfCredits(429, """{"error":{"status":"RESOURCE_EXHAUSTED","message":"You exceeded your current quota"}}"""))
