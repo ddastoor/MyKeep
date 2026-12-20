@@ -1818,7 +1818,7 @@ private fun NoteDetailContent(
 
             // Related notes, things the note mentions and suggested tags
             val insightTags by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-            val linkNote = { title: String ->
+            val linkNote: (String) -> Unit = { title ->
                 val link = "[[$title]]"
                 if (mode == NoteInteractionMode.EDIT) {
                     pushUndoState()
