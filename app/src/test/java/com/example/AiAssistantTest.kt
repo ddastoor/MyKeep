@@ -103,6 +103,8 @@ class AiAssistantTest {
     @After
     fun tearDown() {
         AiProviders.http = OkHttpAi
+        AiProviders.resetBusyForTests()
+        AiProviders.retryBaseMs = 2000L
         scope.cancel()
         runCatching { db.close() }
     }
@@ -546,7 +548,8 @@ class AiAssistantTest {
         AiProviders.http = AiHttp { _, _, _, _ -> calls++; HttpReply(429, "{}", 0.01) }
         val e = runCatching { AiAgent.runTurn(AiConfig(AiProvider.OPENAI, "m", "k"), emptyList(), "hi", port) }.exceptionOrNull()
         assertTrue(e?.message.orEmpty().contains("rate limit"))
-        assertEquals(3, calls)
+        // 4 tries of the chosen model, then 2 of the fallback (gpt-5.4-mini).
+        assertEquals(6, calls)
     }
 
     @Test
@@ -573,7 +576,8 @@ class AiAssistantTest {
         try {
             val e = runCatching { AiProviders.callModel(AiConfig(AiProvider.OPENAI, "m", "k"), "s", listOf(AiMessage.User("hi"))) }.exceptionOrNull()
             assertTrue(e?.message.orEmpty(), e?.message.orEmpty().contains("didn't answer within"))
-            assertEquals(2, calls)
+            // 2 tries of the chosen model, then 2 of the fallback.
+            assertEquals(4, calls)
         } finally {
             AiProviders.requestTimeoutMs = before
         }
@@ -621,6 +625,53 @@ class AiAssistantTest {
         assertEquals("xhigh", bodies[2].getString("reasoning_effort"))
         assertFalse(bodies[3].has("reasoning_effort"))
         assertEquals("max", bodies[4].getJSONObject("output_config").getString("effort"))
+    }
+
+    @Test
+    fun `fallback lists skip the chosen model and Claude only steps down`() {
+        assertEquals(listOf("gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"), AiProviders.fallbackModels(AiProvider.GEMINI, "gemini-flash-latest"))
+        assertEquals(listOf("claude-haiku-5-5"), AiProviders.fallbackModels(AiProvider.ANTHROPIC, "claude-sonnet-5-5"))
+        assertEquals(emptyList<String>(), AiProviders.fallbackModels(AiProvider.ANTHROPIC, "claude-haiku-5-5"))
+    }
+
+    @Test
+    fun `a busy Gemini is retried, then the next model answers and says so`() = runBlocking {
+        AiProviders.retryBaseMs = 1
+        val urls = mutableListOf<String>()
+        AiProviders.http = AiHttp { _, url, _, _ ->
+            urls += url
+            if (url.contains("gemini-flash-latest")) HttpReply(503, """{"error":{"message":"overloaded"}}""") else HttpReply(200, geminiText("hi").toString())
+        }
+        val r = AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k", "high"), "s", listOf(AiMessage.User("q")))
+        assertEquals("hi", r.text)
+        assertEquals("gemini-2.5-flash", r.model)
+        assertEquals(4, urls.count { it.contains("gemini-flash-latest") })
+        urls.clear()
+        AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k"), "s", listOf(AiMessage.User("q")))
+        assertEquals(1, urls.size)
+        assertTrue(urls[0].contains("gemini-2.5-flash"))
+    }
+
+    @Test
+    fun `when every model is busy the error names the ones tried`() = runBlocking {
+        AiProviders.retryBaseMs = 1
+        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(503, "{}") }
+        val e = runCatching { AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k"), "s", listOf(AiMessage.User("q"))) }.exceptionOrNull()
+        assertTrue(e?.message.orEmpty(), e?.message.orEmpty().contains("Also tried gemini-2.5-flash, gemini-flash-lite-latest, gemini-2.5-flash-lite"))
+    }
+
+    @Test
+    fun `another model's thought signatures are swapped when a turn moves to a fallback`() {
+        val parts = JSONArray()
+            .put(JSONObject().put("functionCall", JSONObject().put("name", "x").put("args", JSONObject())).put("thoughtSignature", "sig"))
+            .put(JSONObject().put("text", "t").put("thoughtSignature", "sig2"))
+        val msg = AiMessage.Model("", emptyList(), parts, AiProvider.GEMINI, "gemini-flash-latest")
+        fun first(target: String, i: Int) = AiProviders.geminiRequest("s", listOf(msg), emptyList(), false, targetModel = target)
+            .getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(i)
+        assertEquals("skip_thought_signature_validator", first("gemini-flash-lite-latest", 0).getString("thoughtSignature"))
+        assertFalse(first("gemini-flash-lite-latest", 1).has("thoughtSignature"))
+        assertFalse(first("gemini-2.5-flash", 0).has("thoughtSignature"))
+        assertEquals("sig", first("gemini-flash-latest", 0).getString("thoughtSignature"))
     }
 
     // ---------------- Presets ----------------

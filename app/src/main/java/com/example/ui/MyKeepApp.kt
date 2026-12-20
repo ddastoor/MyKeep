@@ -1479,7 +1479,7 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_connect"),
             )
             NavigationDrawerItem(
-                label = { Text("Private Vault Security") },
+                label = { Text("Private vault") },
                 icon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.VAULT) },

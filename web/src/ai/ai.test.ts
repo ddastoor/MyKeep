@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
+import { fallbackModels, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
@@ -200,8 +201,51 @@ describe('AI providers', () => {
   })
 })
 
+describe('Busy models', () => {
+  afterEach(() => { setFetchForTests((...a) => fetch(...a)); resetBusyForTests(); setRetryBaseForTests(2000) })
+  const ok = (text: string) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), { status: 200 })
+  it('lists fallbacks without the chosen model, and Claude only steps down', () => {
+    expect(fallbackModels('gemini', 'gemini-flash-latest')).toEqual(['gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite'])
+    expect(fallbackModels('gemini', 'gemini-2.5-flash')).not.toContain('gemini-2.5-flash')
+    expect(fallbackModels('anthropic', 'claude-sonnet-5-5')).toEqual(['claude-haiku-5-5'])
+    expect(fallbackModels('anthropic', 'claude-haiku-5-5')).toEqual([])
+  })
+  it('retries a busy Gemini, then answers with the next model and says which', async () => {
+    setRetryBaseForTests(1)
+    const urls: string[] = []
+    setFetchForTests((async (url: string) => {
+      urls.push(url)
+      return url.includes('gemini-flash-latest') ? new Response('{"error":{"message":"overloaded"}}', { status: 503 }) : ok('hi')
+    }) as typeof fetch)
+    const r = await callModel({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k', effort: 'high' }, 's', [{ role: 'user', text: 'q' }])
+    expect(r).toMatchObject({ text: 'hi', model: 'gemini-2.5-flash' })
+    expect(urls.filter((u) => u.includes('gemini-flash-latest'))).toHaveLength(4)
+    // Still busy a moment later: straight to the fallback.
+    urls.length = 0
+    await callModel({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, 's', [{ role: 'user', text: 'q' }])
+    expect(urls).toHaveLength(1)
+    expect(urls[0]).toContain('gemini-2.5-flash')
+  })
+  it('says which models it tried when all are busy', async () => {
+    setRetryBaseForTests(1)
+    setFetchForTests((async () => new Response('{}', { status: 503 })) as unknown as typeof fetch)
+    await expect(callModel({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, 's', [{ role: 'user', text: 'q' }]))
+      .rejects.toThrow(/Also tried gemini-2.5-flash, gemini-flash-lite-latest, gemini-2.5-flash-lite/)
+  })
+  it("swaps another model's thought signatures when the turn moves to a fallback", () => {
+    const msg: AiMessage = { role: 'model', text: '', toolCalls: [], provider: 'gemini', model: 'gemini-flash-latest', raw: { parts: [{ functionCall: { name: 'x', args: {} }, thoughtSignature: 'sig' }, { text: 't', thoughtSignature: 'sig2' }] } }
+    const to3 = geminiRequest('s', [msg], [], false, undefined, 'gemini-flash-lite-latest') as any
+    expect(to3.contents[0].parts[0].thoughtSignature).toBe('skip_thought_signature_validator')
+    expect(to3.contents[0].parts[1].thoughtSignature).toBeUndefined()
+    const to25 = geminiRequest('s', [msg], [], false, undefined, 'gemini-2.5-flash') as any
+    expect(to25.contents[0].parts[0].thoughtSignature).toBeUndefined()
+    const same = geminiRequest('s', [msg], [], false, undefined, 'gemini-flash-latest') as any
+    expect(same.contents[0].parts[0].thoughtSignature).toBe('sig')
+  })
+})
+
 describe('Thinking effort', () => {
-  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  afterEach(() => { setFetchForTests((...a) => fetch(...a)); resetBusyForTests() })
   it('offers the levels each model takes', () => {
     expect(staticEffort('gemini', 'gemini-flash-latest')?.options.map((o) => o.value)).toEqual(['low', 'medium', 'high'])
     expect(staticEffort('gemini', 'gemini-3.6-flash')?.options.map((o) => o.value)).toEqual(['minimal', 'low', 'medium', 'high'])
@@ -248,7 +292,7 @@ describe('Thinking effort', () => {
 })
 
 describe('AI assistant loop', () => {
-  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  afterEach(() => { setFetchForTests((...a) => fetch(...a)); resetBusyForTests() })
   it('runs tool calls until the model answers, and records effects', async () => {
     const port = fakePort([newNote({ id: 'n1', title: 'Wifi', body: 'Password is hunter2' })])
     const bodies: any[] = []
@@ -272,7 +316,8 @@ describe('AI assistant loop', () => {
     let calls = 0
     setFetchForTests((async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0.01' } }) }) as unknown as typeof fetch)
     await expect(runTurn({ provider: 'openai', model: 'm', apiKey: 'k' }, [], 'hi', fakePort([]))).rejects.toThrow(/rate limit/)
-    expect(calls).toBe(3)
+    // 4 tries of the chosen model, then 2 of the fallback (gpt-5.4-mini).
+    expect(calls).toBe(6)
   })
   it('asks Gemini 3 and the -latest aliases to think low, and drops it if a model refuses', async () => {
     const bodies: any[] = []
@@ -298,7 +343,8 @@ describe('AI assistant loop', () => {
     }) as typeof fetch)
     try {
       await expect(callModel({ provider: 'openai', model: 'm', apiKey: 'k' }, 's', [{ role: 'user', text: 'hi' }])).rejects.toThrow(/didn't answer within/)
-      expect(calls).toBe(2)
+      // 2 tries of the chosen model, then 2 of the fallback.
+      expect(calls).toBe(4)
     } finally { setRequestTimeoutForTests(before) }
   })
   it('stops at once when the user presses Stop', async () => {

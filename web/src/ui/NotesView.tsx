@@ -4,7 +4,7 @@ import { NOTE_COLORS, hasLocation, isPrivate, newNote, noteColor, uuid, type Not
 import { DATE_RANGES, inDateRange, suggestSearchName, type DateRange, type SavedSearch } from '../domain/timeSavers'
 import { noteSearchText } from '../domain/notes'
 import { NoteCard } from './NoteCard'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { askGeminiAbout } from './GeminiScreen'
 import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
@@ -277,9 +277,14 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
 
       {visible.length === 0 ? (
         <div className="empty" data-testid="empty-state">
-          <img src={`${import.meta.env.BASE_URL}empty-notes.jpg`} alt="" />
-          <h2>{filtersOn ? 'No matching notes' : mode === 'trash' ? 'Trash is empty' : mode === 'archive' ? 'No archived notes' : mode === 'reminders' ? 'No reminders yet' : mode === 'vault' ? 'The vault is empty' : 'Notes you add appear here'}</h2>
-          <p>{filtersOn ? 'Try other words, or clear the filters.' : mode === 'notes' ? 'Take a note, a checklist, a sketch or a voice note.' : ''}</p>
+          {(() => {
+            const c = emptyCopy(mode, filtersOn)
+            return <>
+              {c.icon ? <span className="empty-icon" aria-hidden="true"><Icon name={c.icon} size={36} /></span> : <img src={`${import.meta.env.BASE_URL}empty-notes.jpg`} alt="" />}
+              <h2>{c.title}</h2>
+              <p>{c.body}</p>
+            </>
+          })()}
           {mode === 'notes' && !filtersOn && s.stored.length === 0 && (
             <a className="btn" href="#/import" data-testid="empty-import-keep"><Icon name="upload" size={18} /><span>Import from Google Keep</span></a>
           )}
@@ -334,4 +339,15 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
       {menu.node}
     </div>
   )
+}
+
+/** What an empty list says. Kept word for word with Android (HomeScreen.kt, emptyStateCopy). */
+function emptyCopy(mode: string, filtersOn: boolean): { icon: IconName | null; title: string; body: string } {
+  if (filtersOn) return { icon: 'search', title: 'No matching notes', body: 'Try other words, or clear the filters.' }
+  if (mode === 'archive') return { icon: 'archive', title: 'Nothing archived', body: 'Archive notes you want to keep but not see every day. They stay searchable.' }
+  if (mode === 'trash') return { icon: 'delete', title: 'Trash is empty', body: 'Notes you delete wait here for a while, so a slip is never final.' }
+  if (mode === 'reminders') return { icon: 'alarm', title: 'No reminders yet', body: 'Add a time or a place to any note and MyKeep will remind you.' }
+  if (mode === 'vault') return { icon: 'lock', title: 'The vault is empty', body: 'Lock a note from its menu and it is kept here, encrypted.' }
+  if (mode === 'tag') return { icon: 'label', title: 'No notes with this tag', body: 'Add the tag to a note from its tag button.' }
+  return { icon: null, title: 'Your notebook is quiet', body: 'Take a note, a checklist, a sketch or a voice note.' }
 }

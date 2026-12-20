@@ -54,7 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import com.example.ui.theme.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -168,7 +168,7 @@ fun DriveAndCrossAppSyncScreen(
                 IconButton(onClick = onBack, modifier = Modifier.testTag("sync_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Drive & Cross-App Sync", style = MaterialTheme.typography.headlineSmall)
+                Text("Google Drive sync", style = MaterialTheme.typography.headlineSmall)
             }
         }
     ) { innerPadding ->
@@ -206,7 +206,7 @@ fun DriveAndCrossAppSyncScreen(
                             modifier = Modifier.size(28.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Google Drive AppData Storage", style = MaterialTheme.typography.titleMedium)
+                            Text("Private Google Drive folder", style = MaterialTheme.typography.titleMedium)
                             val subtitle = when (syncStatus) {
                                 is DriveSyncStatus.Syncing -> "Syncing with your Google Drive appDataFolder…"
                                 is DriveSyncStatus.Synced -> {

@@ -594,9 +594,22 @@ private fun AiChat(
                     images.forEachIndexed { i, _ -> InputChip(selected = false, onClick = { images.removeAt(i) }, label = { Text("Photo ${i + 1}") }, trailingIcon = { Icon(Icons.Default.Close, "Remove photo", Modifier.size(16.dp)) }) }
                 }
             }
+            // The composer is one card: the message on top, its tools beneath, Send on the right (same on the web).
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) {
+            Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
             OutlinedTextField(
                 value = text, onValueChange = { text = it }, placeholder = { Text("Ask or tell MyKeep anything…") },
                 maxLines = 5, modifier = Modifier.fillMaxWidth().testTag("ai_input"),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                ),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
               // The tools wrap onto a second line on narrow phones so Send always keeps its room.
@@ -691,6 +704,8 @@ private fun AiChat(
                 FilledIconButton(onClick = { submit() }, enabled = chat.busy == null && (text.isNotBlank() || images.isNotEmpty()), modifier = Modifier.testTag("ai_send")) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                 }
+            }
+            }
             }
         }
     }
@@ -816,6 +831,10 @@ private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpen
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(simpleMarkdown(e.text))
+                e.answeredBy?.let { m ->
+                    Text("Answered by $m because ${e.busyModel ?: "your model"} was busy.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ai_answered_by"))
+                }
                 e.effects.actions.forEach { a ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)

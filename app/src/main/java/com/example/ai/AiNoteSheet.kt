@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AttachmentType
@@ -176,8 +177,10 @@ fun AiNoteSheet(
                           list.forEach { p ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (preset == p) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = job == null) { run(p) }.testTag("ai_preset_${p.name.lowercase()}"),
+                                // Outlined tiles on the sheet, like the web's; the chosen one fills in.
+                                color = if (preset == p) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                                border = if (preset == p) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = job == null) { run(p) }.testTag("ai_preset_${p.name.lowercase()}"),
                             ) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Text(p.label, style = MaterialTheme.typography.titleSmall)

@@ -62,14 +62,16 @@ data class AiImage(val mimeType: String, val base64: String)
 
 sealed interface AiMessage {
     data class User(val text: String, val images: List<AiImage> = emptyList()) : AiMessage
-    data class Model(val text: String, val toolCalls: List<ToolCall>, val raw: Any? = null, val provider: AiProvider? = null) : AiMessage
+    /** [model] is the model that wrote it, when known. */
+    data class Model(val text: String, val toolCalls: List<ToolCall>, val raw: Any? = null, val provider: AiProvider? = null, val model: String? = null) : AiMessage
     data class Tool(val results: List<ToolResult>) : AiMessage
 }
 
 /** A tool the model may call; [parameters] is a JSON Schema object (object/string/integer/boolean/array). */
 data class ToolSpec(val name: String, val description: String, val parameters: JSONObject)
 
-data class ModelReply(val text: String, val toolCalls: List<ToolCall>, val raw: Any?)
+/** [model] is the model that answered: the chosen one, or a fallback when that one was busy. */
+data class ModelReply(val text: String, val toolCalls: List<ToolCall>, val raw: Any?, val model: String? = null)
 
 class AiException(message: String, val status: Int = 0) : Exception(message)
 
@@ -132,7 +134,26 @@ object AiProviders {
     }
 
     /** Gemini thinking: [kind] "level" (thinkingLevel, Gemini 3 and later) or "budget" (thinkingBudget tokens, Gemini 2.5). */
-    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, thinkingKind: String? = null, thinking: String? = null): JSONObject {
+    /**
+     * Gemini thought signatures belong to the model that wrote them. When a turn moves to a fallback
+     * model, another model's signatures are dropped; Gemini 3 and later still want one on each
+     * function call, so those get the placeholder Google documents for history from elsewhere.
+     */
+    private const val FOREIGN_SIGNATURE = "skip_thought_signature_validator"
+
+    private fun foreignParts(parts: JSONArray, target: String): JSONArray {
+        val wantsSignature = AiEffort.staticEffort(AiProvider.GEMINI, target)?.kind == "level"
+        val out = JSONArray()
+        for (i in 0 until parts.length()) {
+            val p = JSONObject(parts.getJSONObject(i).toString())
+            p.remove("thoughtSignature")
+            if (wantsSignature && p.has("functionCall")) p.put("thoughtSignature", FOREIGN_SIGNATURE)
+            out.put(p)
+        }
+        return out
+    }
+
+    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, thinkingKind: String? = null, thinking: String? = null, targetModel: String? = null): JSONObject {
         val contents = JSONArray()
         for (m in messages) when (m) {
             is AiMessage.User -> {
@@ -143,7 +164,9 @@ object AiProviders {
             }
             is AiMessage.Model -> {
                 val raw = if (m.provider == AiProvider.GEMINI) m.raw as? JSONArray else null
-                val parts = if (raw != null && raw.length() > 0) raw else JSONArray().apply {
+                val parts = if (raw != null && raw.length() > 0) {
+                    if (targetModel != null && m.model != null && m.model != targetModel) foreignParts(raw, targetModel) else raw
+                } else JSONArray().apply {
                     if (m.text.isNotEmpty()) put(JSONObject().put("text", m.text))
                     m.toolCalls.forEach { put(JSONObject().put("functionCall", JSONObject().put("name", it.name).put("args", it.args))) }
                 }
@@ -353,7 +376,13 @@ object AiProviders {
         return "${provider.label} didn't answer within ${requestTimeoutMs / 1000} seconds (model $model). It may be busy: try again, or pick a faster model$faster in AI settings."
     }
 
-    private suspend fun post(cfg: AiConfig, model: String, body: JSONObject): JSONObject {
+    /** Errors that mean "busy right now", worth a retry and then another model. */
+    val BUSY_STATUSES = setOf(408, 429, 500, 503, 529)
+
+    /** Waits between retries of a busy model: about 2, 4 and 8 seconds, a little randomised. */
+    var retryBaseMs = 2000L
+
+    private suspend fun post(cfg: AiConfig, model: String, body: JSONObject, maxRetries: Int = 3): JSONObject {
         val (url, headers) = endpoint(cfg, model)
         var attempt = 0
         var timeouts = 0
@@ -372,9 +401,10 @@ object AiProviders {
                 return runCatching { JSONObject(res.body) }.getOrElse { throw AiException("The AI service sent back something unreadable.") }
             }
             val retryable = res.status == 429 || res.status == 500 || res.status == 503 || res.status == 529
-            if (retryable && attempt < 2) {
+            if (retryable && attempt < maxRetries) {
                 val after = res.retryAfterSeconds
-                delay(if (after != null && after > 0) (minOf(after, 20.0) * 1000).toLong() else 1500L * (attempt + 1))
+                val backoff = (retryBaseMs * (1L shl attempt) * (0.8 + Math.random() * 0.4)).toLong()
+                delay(if (after != null && after > 0) (minOf(after, 20.0) * 1000).toLong() else backoff)
                 attempt++
                 continue
             }
@@ -404,18 +434,67 @@ object AiProviders {
         }
     }
 
-    /** One model turn: sends the conversation and returns the reply's text and tool calls. */
-    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
-        val model = cfg.model.ifBlank { cfg.provider.defaultModel }
-        return when (cfg.provider) {
+    /**
+     * Models to try, in order, when the chosen one stays busy (overloaded, rate-limited or not
+     * answering). Each provider's list goes from the steadiest to the lightest; Claude only falls back
+     * to cheaper models, never a pricier one.
+     */
+    private val FALLBACKS = mapOf(
+        AiProvider.GEMINI to listOf("gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"),
+        AiProvider.OPENAI to listOf("gpt-5.4-mini"),
+        AiProvider.ANTHROPIC to listOf("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    )
+
+    fun fallbackModels(provider: AiProvider, model: String): List<String> {
+        val list = FALLBACKS.getValue(provider)
+        val at = list.indexOf(model)
+        val rest = if (provider == AiProvider.ANTHROPIC) (if (at >= 0) list.drop(at + 1) else list.drop(1)) else list
+        return rest.filter { it != model }
+    }
+
+    /** Models that were busy a moment ago, and until when to go straight to the next one. */
+    private val busyUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val BUSY_FOR_MS = 2 * 60_000L
+    fun resetBusyForTests() = busyUntil.clear()
+    private fun isBusy(provider: AiProvider, model: String) = (busyUntil["${provider.id}:$model"] ?: 0L) > System.currentTimeMillis()
+
+    private suspend fun callOne(cfg: AiConfig, model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, retries: Int): ModelReply =
+        when (cfg.provider) {
             AiProvider.GEMINI -> {
                 val kind = AiEffort.staticEffort(AiProvider.GEMINI, model)?.kind
                     ?: if (cfg.effort?.matches(Regex("-?\\d+")) == true) "budget" else "level"
-                withEffort(cfg, model) { e -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, kind, e))) }
+                withEffort(cfg, model) { e -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, kind, e, model), retries)) }
             }
-            AiProvider.OPENAI -> withEffort(cfg, model) { e -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json, e))) }
-            AiProvider.ANTHROPIC -> withEffort(cfg, model) { e -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json, e))) }
+            AiProvider.OPENAI -> withEffort(cfg, model) { e -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json, e), retries)) }
+            AiProvider.ANTHROPIC -> withEffort(cfg, model) { e -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), retries)) }
         }
+
+    /**
+     * One model turn: sends the conversation and returns the reply's text and tool calls. When the
+     * chosen model stays busy after its retries, tries the fallback models in turn (one retry each)
+     * and says in the reply which model answered. A model that was busy is skipped for two minutes.
+     */
+    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
+        val chosen = cfg.model.ifBlank { cfg.provider.defaultModel }
+        val all = listOf(chosen) + fallbackModels(cfg.provider, chosen)
+        val order = all.filter { !isBusy(cfg.provider, it) }.ifEmpty { all }
+        var firstError: AiException? = null
+        val tried = mutableListOf<String>()
+        for (model in order) {
+            // The effort picked in settings is for the chosen model; a fallback uses its own default.
+            val c = if (model == chosen) cfg else cfg.copy(model = model, effort = null)
+            try {
+                return callOne(c, model, system, messages, tools, json, if (model == order.first()) 3 else 1).copy(model = model)
+            } catch (e: AiException) {
+                if (e.status !in BUSY_STATUSES) throw e
+                busyUntil["${cfg.provider.id}:$model"] = System.currentTimeMillis() + BUSY_FOR_MS
+                if (firstError == null) firstError = e
+                tried += model
+            }
+        }
+        val others = tried.filter { it != chosen }
+        val also = if (others.isEmpty()) "" else " Also tried ${others.joinToString(", ")}, which ${if (others.size > 1) "were" else "was"} busy too."
+        throw AiException((firstError!!.message ?: "") + also, firstError!!.status)
     }
 
     sealed interface KeyTest {

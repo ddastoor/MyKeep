@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -33,7 +34,20 @@ internal val EditorialLightColorScheme = lightColorScheme(
     outline = PaperOutline,
     outlineVariant = PaperOutlineSubtle,
     error = EditorialError,
+    onError = PaperSurface,
     errorContainer = EditorialErrorContainer,
+    onErrorContainer = OnEditorialErrorContainer,
+    surfaceContainerLowest = PaperContainerLowest,
+    surfaceContainerLow = PaperContainerLow,
+    surfaceContainer = PaperSurfaceContainer,
+    surfaceContainerHigh = PaperContainerHigh,
+    surfaceContainerHighest = PaperContainerHighest,
+    surfaceDim = PaperDim,
+    surfaceBright = PaperSurface,
+    inverseSurface = PaperInverse,
+    inverseOnSurface = PaperSurfaceVariant,
+    inversePrimary = DarkTerracotta,
+    scrim = EditorialInk,
 )
 
 internal val EditorialDarkColorScheme = darkColorScheme(
@@ -57,6 +71,20 @@ internal val EditorialDarkColorScheme = darkColorScheme(
     onSurfaceVariant = DarkInkSecondary,
     outline = DarkPaperOutline,
     outlineVariant = DarkPaperOutline,
+    error = DarkError,
+    onError = DarkOnError,
+    errorContainer = DarkErrorContainer,
+    onErrorContainer = DarkOnErrorContainer,
+    surfaceContainerLowest = DarkContainerLowest,
+    surfaceContainerLow = DarkContainerLow,
+    surfaceContainer = DarkContainer,
+    surfaceContainerHigh = DarkContainerHigh,
+    surfaceContainerHighest = DarkContainerHighest,
+    surfaceDim = DarkPaperBackground,
+    surfaceBright = DarkBright,
+    inverseSurface = DarkInk,
+    inverseOnSurface = PaperInverse,
+    inversePrimary = TerracottaPrimary,
 )
 
 val EditorialShapes = Shapes(
@@ -79,7 +107,10 @@ fun MyKeepTheme(
             colorScheme = colorScheme,
             typography = Typography,
             shapes = EditorialShapes,
-            content = content
-        )
+        ) {
+            // Text and icons drawn straight on a screen background (not inside a Surface) used to fall
+            // back to black, which vanished in dark mode. They now default to the theme's ink.
+            CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground, content = content)
+        }
     }
 }

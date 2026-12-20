@@ -28,6 +28,16 @@ val OnWarmOchreContainer = Color(0xFF3F2B04)
 
 val EditorialError = Color(0xFFB3261E)
 val EditorialErrorContainer = Color(0xFFF9DEDC)
+val OnEditorialErrorContainer = Color(0xFF410E0B)
+
+// Surface container ladder (Material 3 roles). Without these, sheets, menus and dialogs fell back to
+// Material's stock lilac greys, which clashed with the warm paper. Each step is a slightly deeper paper.
+val PaperContainerLowest = Color(0xFFFFFDF9)
+val PaperContainerLow = Color(0xFFFBF8F3)
+val PaperContainerHigh = Color(0xFFF2ECE2)
+val PaperContainerHighest = Color(0xFFEDE6DA)
+val PaperDim = Color(0xFFE6DFD3)
+val PaperInverse = Color(0xFF33302B)
 
 // Warm Editorial Paper — Dark Palette
 val DarkPaperBackground = Color(0xFF171614)
@@ -42,6 +52,16 @@ val DarkSage = Color(0xFF7DB8A2)
 val DarkSageContainer = Color(0xFF1F4236)
 val DarkOchre = Color(0xFFE0B45C)
 val DarkOchreContainer = Color(0xFF4F390A)
+val DarkError = Color(0xFFF2B8B5)
+val DarkOnError = Color(0xFF601410)
+val DarkErrorContainer = Color(0xFF8C1D18)
+val DarkOnErrorContainer = Color(0xFFF9DEDC)
+val DarkContainerLowest = Color(0xFF121110)
+val DarkContainerLow = Color(0xFF1C1A18)
+val DarkContainer = Color(0xFF201E1B)
+val DarkContainerHigh = Color(0xFF2A2724)
+val DarkContainerHighest = Color(0xFF35322D)
+val DarkBright = Color(0xFF3B3833)
 
 /**
  * Curated calm pastel note tints harmonized for both Light & Dark editorial themes,
