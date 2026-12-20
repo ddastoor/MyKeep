@@ -226,10 +226,10 @@ test('✨ in a note previews a result and replaces the text', async ({ page }) =
   await expect(page.getByTestId('note-editor')).toContainText('Flights Friday')
 })
 
-test('✨ Deeper insights in a note: unlocks, then shows related-in-meaning notes, tags, dates and to-dos', async ({ page }) => {
+test('✨ Deeper insights in a note: unlocks, researches the web, masks details when asked, and adds facts, links and to-dos', async ({ page }) => {
   await fresh(page)
   await newTextNote(page, 'Beach packing', 'Sunscreen, towel, hat')
-  await newTextNote(page, 'Goa trip', 'Flights on 12 March 2099. Pay the hotel deposit.')
+  await newTextNote(page, 'Goa trip', 'Flights on 12 March 2099. Pay the hotel deposit. Hotel phone +91 98765 43210.')
   // Without a key the panel has no AI button.
   await card(page, 'Goa trip').click()
   await page.getByTestId('note-insights').locator('summary').click()
@@ -237,38 +237,63 @@ test('✨ Deeper insights in a note: unlocks, then shows related-in-meaning note
   await expect(page.getByTestId('deep-insights')).toHaveCount(0)
   await page.getByTestId('editor-back').click()
 
-  const sent = await mockGemini(page, [text(JSON.stringify({
-    summary: 'Plans for a beach trip to Goa in March.',
+  const answer = {
+    summary: 'Plans for a beach trip to Goa in March; the hotel is on [phone 1].', kind: 'event',
+    facts: [{ label: 'Best time to visit', value: 'November to March' }],
+    links: [{ title: 'Goa Tourism', url: 'https://goa-tourism.com/', why: 'official guide' }, { title: 'Invented', url: 'https://not-searched.example/' }],
+    suggestions: [{ text: 'Check in online the day before', type: 'reminder', at: '2099-03-11T09:00' }],
     related: [{ id: 'n1', why: 'packing for the same trip' }],
     tags: ['Travel'],
     dates: [{ what: 'Flights', at: '2099-03-12T09:00' }],
     todos: ['Pay the hotel deposit'],
-  }))])
+  }
+  const sent = await mockGemini(page, [{ candidates: [{
+    content: { parts: [{ text: 'Found it.\n```json\n' + JSON.stringify(answer) + '\n```' }] },
+    groundingMetadata: { webSearchQueries: ['Goa March weather'], groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/1', title: 'goa-tourism.com' } }], searchEntryPoint: { renderedContent: '<div>Goa March weather</div>' } },
+  }] }])
   await addKey(page)
   await page.getByTestId('ai-lock').click()
   await page.goto('./#/notes')
   await card(page, 'Goa trip').click()
   await page.getByTestId('note-insights').locator('summary').click()
+  // Masking is off unless turned on.
+  await expect(page.getByTestId('deep-mask-toggle')).not.toBeChecked()
+  await page.getByTestId('deep-mask-toggle').check()
   // Nothing is sent until the button is pressed; a locked key asks for the password first.
   await page.getByTestId('deep-insights-run').click()
   expect(sent).toHaveLength(0)
   await page.getByTestId('ai-password').fill('secret123')
   await page.getByTestId('ai-unlock-submit').click()
-  await expect(page.getByTestId('deep-summary')).toHaveText('Plans for a beach trip to Goa in March.')
-  await expect(page.getByTestId('deep-related')).toContainText('Beach packing')
-  await expect(page.getByTestId('deep-related')).toContainText('packing for the same trip')
+  await expect(page.getByTestId('deep-summary')).toHaveText('Plans for a beach trip to Goa in March; the hotel is on +91 98765 43210.')
   expect(sent).toHaveLength(1)
+  expect(sent[0].tools).toEqual([{ google_search: {} }])
   expect(JSON.stringify(sent[0])).toContain('n1 | Beach packing | Sunscreen, towel, hat')
+  expect(JSON.stringify(sent[0])).not.toContain('98765')
+  await expect(page.getByTestId('deep-facts')).toContainText('November to March')
+  await expect(page.getByTestId('deep-links')).toContainText('Goa Tourism')
+  await expect(page.getByTestId('deep-links')).not.toContainText('Invented')
+  await expect(page.getByTestId('deep-links').getByRole('link', { name: 'Goa Tourism' })).toHaveAttribute('href', 'https://goa-tourism.com/')
+  await expect(page.getByTestId('deep-related')).toContainText('packing for the same trip')
+  await expect(page.getByTestId('deep-suggestions')).toContainText('Check in online')
+  await expect(page.getByTestId('deep-search-widget')).toBeVisible()
+  await page.getByTestId('deep-sources').locator('summary').click()
+  await expect(page.getByTestId('deep-sources')).toContainText('goa-tourism.com')
+  await page.getByTestId('deep-sent').locator('summary').click()
+  await expect(page.getByTestId('deep-sent')).toContainText('[phone 1]')
+  await expect(page.getByTestId('deep-sent')).toContainText('1 detail masked')
 
   await page.getByTestId('deep-tags').getByRole('button', { name: 'Travel' }).click()
   await expect(page.getByTestId('deep-tags').getByRole('button', { name: 'Travel' })).toBeDisabled()
   await page.getByTestId('deep-set-reminder').click()
   await expect(page.getByTestId('deep-dates')).toContainText('Reminder set')
+  await page.getByTestId('deep-add-all').click()
+  await expect(page.getByTestId('deep-facts')).toContainText('Done')
   await page.getByTestId('deep-todos-add').click()
   await expect(page.getByTestId('deep-todos')).toContainText('Added.')
   await settle(page)
   await page.getByTestId('editor-back').click()
   await expect(card(page, 'Goa trip')).toContainText('Pay the hotel deposit')
+  await expect(card(page, 'Goa trip')).toContainText('November to March')
 
   // The note changed since, so the old answer is out of date and the button is offered again.
   await card(page, 'Goa trip').click()

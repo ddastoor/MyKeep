@@ -101,6 +101,10 @@ data class AiKeyState(
     val models: List<String> = emptyList(),
     /** When [models] was listed. */
     val modelsAt: Long = 0L,
+    /** Deeper insights: swap phone numbers, emails, card and ID numbers, passwords and addresses for stand-ins before sending. Off unless turned on. */
+    val maskPersonal: Boolean = false,
+    /** With masking on, also mask the people the notes mention. */
+    val maskNames: Boolean = false,
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -140,6 +144,8 @@ class AiKeyStore(
             runCatching { JSONObject(s).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrNull()
         }.orEmpty(),
         weeklyDigest = prefs.getBoolean(K_WEEKLY_DIGEST, false),
+        maskPersonal = prefs.getBoolean(K_MASK_PERSONAL, false),
+        maskNames = prefs.getBoolean(K_MASK_NAMES, false),
         lastDigestAt = prefs.getLong(K_LAST_DIGEST, 0L),
         wishes = prefs.getString(K_WISHES, null)?.let { s ->
             runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getJSONObject(it).let { o -> AiWish(o.getString("step"), o.optString("request"), o.optLong("at")) } } } }.getOrNull()
@@ -262,6 +268,16 @@ class AiKeyStore(
         emit()
     }
 
+    fun setMaskPersonal(on: Boolean) {
+        prefs.edit().putBoolean(K_MASK_PERSONAL, on).apply()
+        emit()
+    }
+
+    fun setMaskNames(on: Boolean) {
+        prefs.edit().putBoolean(K_MASK_NAMES, on).apply()
+        emit()
+    }
+
     fun setWeeklyDigest(on: Boolean) {
         prefs.edit().putBoolean(K_WEEKLY_DIGEST, on).apply()
         emit()
@@ -320,6 +336,8 @@ class AiKeyStore(
         private const val K_WISHES = "wish_list"
         private const val K_MODELS = "model_list"
         private const val K_MODELS_AT = "model_list_at"
+        private const val K_MASK_PERSONAL = "mask_personal"
+        private const val K_MASK_NAMES = "mask_names"
 
         fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 

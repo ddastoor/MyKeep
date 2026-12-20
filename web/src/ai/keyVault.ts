@@ -36,8 +36,12 @@ export interface AiPrefs {
   weeklyDigest: boolean
   /** When the last automatic weekly digest was made. */
   lastDigestAt: number
+  /** Deeper insights: swap phone numbers, emails, card and ID numbers, passwords and addresses for stand-ins before sending. Off unless turned on. */
+  maskPersonal: boolean
+  /** With masking on, also mask the people the notes mention. */
+  maskNames: boolean
 }
-export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [], efforts: {}, weeklyDigest: false, lastDigestAt: 0 }
+export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [], efforts: {}, weeklyDigest: false, lastDigestAt: 0, maskPersonal: false, maskNames: false }
 
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))

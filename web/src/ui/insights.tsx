@@ -15,6 +15,8 @@ import { Dialog, formatWhen, go, openNote } from './common'
 import { freshNotes } from './NoteEditor'
 import * as vault from '../ai/keyVault'
 import * as deep from '../ai/deepInsights'
+import { hostOf } from '../ai/providers'
+import { MASK_LABELS } from '../ai/redact'
 import { parseLocalTime } from '../ai/tools'
 import { AiUnlock } from './AiScreen'
 import './insights.css'
@@ -452,8 +454,10 @@ export function NoteInsights({ note, onInsertLink, onPatch }: {
 
 /**
  * ✨ Deeper insights: only with an AI key, and only when tapped, so opening a note never spends
- * quota. Shows a one-line summary, notes related in meaning, tags, dates and to-dos, each with a
- * one-tap action. Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
+ * quota. The AI researches the note on the web and shows a summary, facts and official links
+ * (each can be added to the note), suggested next steps, notes related in meaning, tags, dates
+ * and to-dos, plus the sources it used and what was sent. Optional masking of personal details.
+ * Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
  */
 function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void> }) {
   const ai = vault.useAiState()
@@ -463,13 +467,14 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [wantUnlock, setWantUnlock] = useState(false)
-  const [addedTags, setAddedTags] = useState<string[]>([])
   const [done, setDone] = useState<Set<string>>(new Set())
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => { if (!ai.unlocked) deep.clearCache() }, [ai.unlocked])
+  const mask = ai.prefs.maskPersonal
+  const tagPath = (id: string) => store.tagPath(id).replace(/ › /g, '/')
 
-  const run = async () => {
+  const run = async (unmasked = false) => {
     const cfg = vault.config()
     if (!cfg) { setWantUnlock(true); return }
     setWantUnlock(false)
@@ -477,11 +482,11 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
     setError('')
     controller.current = new AbortController()
     try {
-      const allTags = [...new Set(tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort()
-      const r = await deep.runDeepInsights(cfg, note, notes, note.tagIds.map((t) => store.tagPath(t).replace(/ › /g, '/')), allTags, controller.current.signal)
+      const allTags = [...new Set(tags.map((t) => tagPath(t.id)))].sort()
+      const opts = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames }
+      const r = await deep.runDeepInsights(cfg, note, notes, tags, note.tagIds.map(tagPath), allTags, opts, controller.current.signal)
       deep.remember(note, r)
       setResult(r)
-      setAddedTags([])
       setDone(new Set())
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
@@ -497,14 +502,19 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
   const byId = new Map(notes.map((n) => [n.id, n]))
   const related = result?.related.filter((r) => byId.has(r.noteId)) ?? []
   const mark = (k: string) => setDone((d) => new Set(d).add(k))
-  const addTag = async (path: string) => {
+  const appendText = async (text: string, label: string, key: string) => {
+    if (!onPatch) return
+    await onPatch({ body: `${note.body.replace(/\s+$/, '')}${note.body.trim() ? '\n\n' : ''}${text}` }, label)
+    mark(key)
+  }
+  const addTag = async (path: string, key: string) => {
     const tag = await store.ensureTagPath(path)
     if (!tag) return
     if (onPatch) await onPatch({ tagIds: [...new Set([...note.tagIds, tag.id])] }, 'Tag added by AI')
     else await store.setNoteTags([note.id], tag.id, true)
-    setAddedTags((a) => [...a, path])
+    mark(key)
   }
-  const addTodos = async (todos: string[]) => {
+  const addTodos = async (todos: string[], key: string) => {
     if (!onPatch) return
     if (note.noteType === 'CHECKLIST') {
       const items = [...note.checklist].sort((a, b) => a.sortOrder - b.sortOrder)
@@ -512,8 +522,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
     } else {
       await onPatch({ body: `${note.body.replace(/\s+$/, '')}${note.body.trim() ? '\n\n' : ''}${todos.map((t) => `- [ ] ${t}`).join('\n')}` }, 'To-dos added by AI')
     }
-    mark('todos')
-    store.toast('To-dos added. Undo it from History if you change your mind.')
+    mark(key)
   }
   const todosNote = async (todos: string[]) => {
     const n = await store.createNote({
@@ -529,26 +538,74 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
     mark(key)
     store.toast(`Reminder set for ${new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`)
   }
+  const fmt = (ms: number) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  const Done = () => <span className="muted small"><Icon name="check" size={14} /> Done</span>
+
+  const maskControls = (
+    <div className="row small" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }} data-testid="deep-mask">
+      <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={mask} data-testid="deep-mask-toggle" onChange={(e) => vault.updatePrefs({ maskPersonal: e.target.checked })} />Mask personal details</label>
+      {mask && <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={ai.prefs.maskNames} onChange={(e) => vault.updatePrefs({ maskNames: e.target.checked })} />Also mask names</label>}
+    </div>
+  )
 
   return (
     <div className="insights-sec deep-insights" data-testid="deep-insights">
-      {!result && !busy && (
+      {!result && !busy && <>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn tonal" data-testid="deep-insights-run" onClick={() => void run()}><Icon name="sparkle" size={18} />Deeper insights</button>
-          <span className="muted small">Uses your AI key to find notes related in meaning, tags, a summary, dates and to-dos. Locked notes are never sent.</span>
+          <span className="muted small">Your AI researches this note on the web: facts, official links, next steps and related notes. Locked notes are never sent.</span>
         </div>
-      )}
+        {maskControls}
+      </>}
       {wantUnlock && !ai.unlocked && <AiUnlock compact />}
-      {busy && <p role="status" className="small" data-testid="deep-insights-busy"><span className="ai-dots" aria-hidden="true" /> Reading your notes… <button type="button" className="btn text sm" onClick={() => controller.current?.abort()}>Stop</button></p>}
+      {busy && <p role="status" className="small" data-testid="deep-insights-busy"><span className="ai-dots" aria-hidden="true" /> Searching the web and reading your notes… <button type="button" className="btn text sm" onClick={() => controller.current?.abort()}>Stop</button></p>}
       {error && <p className="error-text small" role="alert" data-testid="deep-insights-error">{error}</p>}
       {result && !busy && (
         <div data-testid="deep-insights-result">
           <div className="row" style={{ alignItems: 'center', gap: 8 }}>
-            <strong className="row" style={{ flex: 1, gap: 6, alignItems: 'center' }}><Icon name="sparkle" size={16} />Deeper insights</strong>
+            <strong className="row" style={{ flex: 1, gap: 6, alignItems: 'center' }}><Icon name="sparkle" size={16} />Deeper insights{result.kind && <span className="chip" style={{ cursor: 'default', padding: '0 8px', fontWeight: 400 }}>{result.kind}</span>}</strong>
             <button type="button" className="btn text sm" data-testid="deep-insights-refresh" onClick={() => void run()}>Refresh</button>
           </div>
           {result.summary && <p className="deep-summary" data-testid="deep-summary">{result.summary}</p>}
-          {related.length > 0 && <>
+
+          {result.facts.length > 0 && <div className="deep-block" data-testid="deep-facts">
+            <div className="row" style={{ alignItems: 'center' }}>
+              <span className="muted small" style={{ flex: 1 }}>Key facts</span>
+              {onPatch && (done.has('web') ? <Done /> : <button type="button" className="btn text sm" data-testid="deep-add-all" onClick={() => void appendText(deep.asMarkdown(result), 'Facts and links added by AI', 'web')}><Icon name="add" size={16} />Add facts and links to note</button>)}
+            </div>
+            <dl className="deep-facts">{result.facts.map((f, i) => (
+              <div key={i}><dt>{f.label}</dt><dd>{f.value}{onPatch && !done.has('web') && (done.has(`fact${i}`) ? null : <button type="button" className="btn text sm" aria-label={`Add ${f.label} to note`} title="Add to note" onClick={() => void appendText(`- **${f.label}:** ${f.value}`, 'Fact added by AI', `fact${i}`)}><Icon name="add" size={14} /></button>)}</dd></div>
+            ))}</dl>
+          </div>}
+
+          {result.links.length > 0 && <div className="deep-block" data-testid="deep-links">
+            <span className="muted small">Useful links</span>
+            <ul className="dash-list">{result.links.map((l, i) => (
+              <li key={l.url}>
+                <a href={l.url} target="_blank" rel="noopener noreferrer">{l.title}</a>
+                <span className="muted small"> · {hostOf(l.url)}{l.why && ` · ${l.why}`}</span>
+                {onPatch && !done.has('web') && !done.has(`link${i}`) && <button type="button" className="btn text sm" onClick={() => void appendText(`[${l.title}](${l.url})`, 'Link added by AI', `link${i}`)}>Add to note</button>}
+              </li>
+            ))}</ul>
+          </div>}
+
+          {result.suggestions.length > 0 && <div className="deep-block" data-testid="deep-suggestions">
+            <span className="muted small">Suggestions</span>
+            <ul className="dash-list">{result.suggestions.map((s, i) => {
+              const key = `sug${i}`
+              const ms = s.type === 'reminder' && s.at ? parseLocalTime(s.at) : null
+              const target = s.noteId ? byId.get(s.noteId) : undefined
+              const action = done.has(key) ? <Done />
+                : ms && ms > Date.now() ? <button type="button" className="btn text sm" onClick={() => void setReminder(ms, key)}><Icon name="alarm" size={14} />Remind me {fmt(ms)}</button>
+                : s.type === 'todo' && s.value && onPatch ? <button type="button" className="btn text sm" onClick={() => void addTodos([s.value!], key)}>Add to-do</button>
+                : s.type === 'tag' && s.value ? <button type="button" className="btn text sm" onClick={() => void addTag(s.value!, key)}>Add tag {s.value}</button>
+                : s.type === 'link_note' && target?.title.trim() && onInsertLink ? <button type="button" className="btn text sm" onClick={() => { onInsertLink(target.title.trim()); mark(key) }}>Link {target.title.trim()}</button>
+                : null
+              return <li key={key} className="small">{s.text} {action}</li>
+            })}</ul>
+          </div>}
+
+          {related.length > 0 && <div className="deep-block">
             <span className="muted small">Related in meaning</span>
             <ul className="dash-list" data-testid="deep-related">{related.map((r) => {
               const n = byId.get(r.noteId)!
@@ -560,40 +617,58 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
                 </li>
               )
             })}</ul>
-          </>}
-          {result.tags.length > 0 && <>
+          </div>}
+
+          {result.tags.length > 0 && <div className="deep-block">
             <span className="muted small">Suggested tags</span>
             <div className="chips" data-testid="deep-tags">{result.tags.map((t) => {
-              const added = addedTags.includes(t)
-              return <button key={t} type="button" className={`chip${added ? ' selected' : ''}`} disabled={added} onClick={() => void addTag(t)}><Icon name={added ? 'check' : 'add'} size={16} />{t}</button>
+              const added = done.has(`tag:${t}`)
+              return <button key={t} type="button" className={`chip${added ? ' selected' : ''}`} disabled={added} onClick={() => void addTag(t, `tag:${t}`)}><Icon name={added ? 'check' : 'add'} size={16} />{t}</button>
             })}</div>
-          </>}
-          {result.dates.length > 0 && <div data-testid="deep-dates" style={{ marginTop: 6 }}>
+          </div>}
+
+          {result.dates.length > 0 && <div className="deep-block" data-testid="deep-dates">
             <span className="muted small">Dates</span>
             {result.dates.map((d, i) => {
               const ms = parseLocalTime(d.at)
               const key = `date${i}`
               return (
                 <div key={key} className="row small" style={{ gap: 8, alignItems: 'center', margin: '2px 0' }}>
-                  <span style={{ flex: 1 }}><b>{d.what || 'Date'}</b> · {ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : d.at}</span>
-                  {ms && ms > Date.now() && (done.has(key)
-                    ? <span className="muted small">Reminder set</span>
+                  <span style={{ flex: 1 }}><b>{d.what || 'Date'}</b> · {ms ? fmt(ms) : d.at}</span>
+                  {ms && ms > Date.now() && (done.has(key) ? <span className="muted small">Reminder set</span>
                     : <button type="button" className="btn text sm" data-testid="deep-set-reminder" onClick={() => void setReminder(ms, key)}><Icon name="alarm" size={16} />Remind me</button>)}
                 </div>
               )
             })}
           </div>}
-          {result.todos.length > 0 && <div data-testid="deep-todos" style={{ marginTop: 6 }}>
+
+          {result.todos.length > 0 && <div className="deep-block" data-testid="deep-todos">
             <span className="muted small">To-dos</span>
             <ul className="dash-list" style={{ marginTop: 2 }}>{result.todos.map((t) => <li key={t} className="small">{t}</li>)}</ul>
             {done.has('todos') ? <span className="muted small">Added.</span> : (
               <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                {onPatch && <button type="button" className="btn text sm" data-testid="deep-todos-add" onClick={() => void addTodos(result.todos)}>Add to this note</button>}
+                {onPatch && <button type="button" className="btn text sm" data-testid="deep-todos-add" onClick={() => void addTodos(result.todos, 'todos')}>Add to this note</button>}
                 <button type="button" className="btn text sm" data-testid="deep-todos-new" onClick={() => void todosNote(result.todos)}>New checklist</button>
               </div>
             )}
           </div>}
-          {!result.summary && !related.length && !result.tags.length && !result.dates.length && !result.todos.length && <p className="muted small">The AI found nothing more to add.</p>}
+
+          {!result.summary && !result.facts.length && !result.links.length && !related.length && !result.suggestions.length && !result.tags.length && !result.dates.length && !result.todos.length && <p className="muted small">The AI found nothing more to add.</p>}
+
+          {result.sources.length > 0 && <details className="deep-block small" data-testid="deep-sources">
+            <summary className="muted">Sources ({result.sources.length}){result.queries.length > 0 && ` · searched for ${result.queries.slice(0, 3).map((q) => `“${q}”`).join(', ')}`}</summary>
+            <ol className="deep-sources">{result.sources.slice(0, 12).map((s) => <li key={s.url}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>)}</ol>
+          </details>}
+          {result.searchWidget && <iframe className="deep-search-widget" title="Google Search suggestions" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={result.searchWidget} data-testid="deep-search-widget" />}
+          <details className="deep-block small" data-testid="deep-sent">
+            <summary className="muted">What was sent{result.masked.length ? ` (${result.masked.length} detail${result.masked.length === 1 ? '' : 's'} masked)` : ''}{result.model ? ` · ${result.model}` : ''}</summary>
+            {result.masked.length > 0 && <p className="muted">Masked before sending: {result.masked.map((m) => `${m.token} ${MASK_LABELS[m.kind]}`).join(', ')}. The real values were put back on this device.</p>}
+            <pre className="deep-sent">{result.sent}</pre>
+          </details>
+          <div className="row small" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 }}>
+            {maskControls}
+            {mask && <button type="button" className="btn text sm" data-testid="deep-run-unmasked" onClick={() => void run(true)}>Send without masking this time</button>}
+          </div>
         </div>
       )}
     </div>

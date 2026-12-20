@@ -298,8 +298,11 @@ export const BUSY_STATUSES = [408, 429, 500, 503, 529]
 export let RETRY_BASE_MS = 2000
 export function setRetryBaseForTests(ms: number) { RETRY_BASE_MS = ms }
 
-async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal, maxRetries = 3): Promise<any> {
-  const { url, headers } = endpoint(cfg, model)
+async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortSignal, maxRetries = 3, opts: { url?: string; timeoutMs?: number } = {}): Promise<any> {
+  const ep = endpoint(cfg, model)
+  const url = opts.url ?? ep.url
+  const headers = ep.headers
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS
   // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
   let timeouts = 0
   for (let attempt = 0; ; attempt++) {
@@ -311,7 +314,7 @@ async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortS
     // assistant on "Thinking…" forever. Stop still aborts it straight away.
     const ctl = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; ctl.abort() }, REQUEST_TIMEOUT_MS)
+    const timer = setTimeout(() => { timedOut = true; ctl.abort() }, timeoutMs)
     const onAbort = () => ctl.abort()
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
@@ -502,4 +505,133 @@ export async function testKey(provider: ProviderId, apiKey: string): Promise<{ o
     if (!page) break
   }
   return { ok: true, models: chatModels(provider, raw) }
+}
+
+// ---------------- Web research ----------------
+// One request in which the model searches the web itself (Gemini: Google Search grounding; OpenAI:
+// the Responses API web_search tool; Claude: the web_search server tool) and answers in text. Same
+// on Android (AiProviders.research).
+
+export interface WebSource { title: string; url: string }
+export interface ResearchReply {
+  text: string
+  /** Pages the provider says it used, most cited first. */
+  sources: WebSource[]
+  /** What it searched for. */
+  queries: string[]
+  /** Gemini only: the Google Search suggestions widget, which has to be shown with grounded answers. */
+  searchWidget: string | null
+  model: string
+}
+
+/** Research can take a few searches, so it gets longer than a normal turn. */
+export let RESEARCH_TIMEOUT_MS = 150_000
+export function setResearchTimeoutForTests(ms: number) { RESEARCH_TIMEOUT_MS = ms }
+
+function addSource(list: WebSource[], url: unknown, title: unknown) {
+  if (typeof url !== 'string' || !/^https?:\/\//.test(url) || list.some((s) => s.url === url)) return
+  list.push({ url, title: typeof title === 'string' && title.trim() ? title.trim() : hostOf(url) })
+}
+export function hostOf(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url }
+}
+
+export function geminiResearchRequest(system: string, text: string) {
+  return { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text }] }], tools: [{ google_search: {} }] }
+}
+export function geminiResearchReply(data: any): Omit<ResearchReply, 'model'> {
+  const r = geminiReply(data)
+  const meta = data?.candidates?.[0]?.groundingMetadata ?? {}
+  const sources: WebSource[] = []
+  for (const c of meta.groundingChunks ?? []) addSource(sources, c?.web?.uri, c?.web?.title)
+  return { text: r.text, sources, queries: (meta.webSearchQueries ?? []).map(String), searchWidget: meta.searchEntryPoint?.renderedContent ?? null }
+}
+
+export function openaiResearchRequest(model: string, system: string, text: string) {
+  return { model, instructions: system, input: text, tools: [{ type: 'web_search' }] }
+}
+export function openaiResearchReply(data: any): Omit<ResearchReply, 'model'> {
+  const sources: WebSource[] = []
+  const queries: string[] = []
+  let text = ''
+  for (const item of data?.output ?? []) {
+    if (item?.type === 'web_search_call' && item.action?.query) queries.push(String(item.action.query))
+    if (item?.type === 'message') {
+      for (const c of item.content ?? []) {
+        if (c?.type === 'refusal') throw new AiError(String(c.refusal))
+        if (c?.type !== 'output_text') continue
+        text += c.text ?? ''
+        for (const a of c.annotations ?? []) if (a?.type === 'url_citation') addSource(sources, a.url, a.title)
+      }
+    }
+  }
+  if (!text) throw new AiError('OpenAI sent back an empty answer.')
+  return { text, sources, queries, searchWidget: null }
+}
+
+/** Claude 4.6 and later get the web search with dynamic filtering; older ones the basic tool. */
+export function anthropicSearchTool(model: string) {
+  const modern = /^claude-(fable|mythos|opus-5|sonnet-5|haiku-5|opus-4-[6-9]|sonnet-4-6)/.test(model)
+  return { type: modern ? 'web_search_20260318' : 'web_search_20250305', name: 'web_search', max_uses: 6 }
+}
+export function anthropicResearchRequest(model: string, system: string, messages: { role: string; content: unknown }[]) {
+  const body: Record<string, unknown> = { model, max_tokens: MAX_TOKENS, system, messages, tools: [anthropicSearchTool(model)] }
+  if (/^claude-(opus|sonnet|haiku|fable)-5/.test(model)) body.output_config = { effort: 'medium' }
+  return body
+}
+export function anthropicResearchReply(content: any[]): Omit<ResearchReply, 'model'> {
+  const cited: WebSource[] = []
+  const seen: WebSource[] = []
+  const queries: string[] = []
+  let text = ''
+  for (const b of content) {
+    if (b?.type === 'server_tool_use' && b.input?.query) queries.push(String(b.input.query))
+    if (b?.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) addSource(seen, r?.url, r?.title)
+    if (b?.type === 'text') {
+      text += b.text ?? ''
+      for (const c of b.citations ?? []) addSource(cited, c?.url, c?.title)
+    }
+  }
+  const sources = [...cited]
+  for (const s of seen) addSource(sources, s.url, s.title)
+  return { text, sources, queries, searchWidget: null }
+}
+
+async function researchOne(cfg: AiConfig, model: string, system: string, text: string, signal: AbortSignal | undefined, retries: number): Promise<Omit<ResearchReply, 'model'>> {
+  const opts = { timeoutMs: RESEARCH_TIMEOUT_MS }
+  switch (cfg.provider) {
+    case 'gemini': return geminiResearchReply(await post(cfg, model, geminiResearchRequest(system, text), signal, retries, opts))
+    case 'openai': return openaiResearchReply(await post(cfg, model, openaiResearchRequest(model, system, text), signal, retries, { ...opts, url: 'https://api.openai.com/v1/responses' }))
+    case 'anthropic': {
+      // A long research turn can pause; send it back to let Claude carry on (a few times at most).
+      const messages: { role: string; content: unknown }[] = [{ role: 'user', content: [{ type: 'text', text }] }]
+      const all: any[] = []
+      for (let i = 0; i < 4; i++) {
+        const data = await post(cfg, model, anthropicResearchRequest(model, system, messages), signal, retries, opts)
+        if (data?.stop_reason === 'refusal') throw new AiError('Claude declined this request.')
+        const content: any[] = data?.content ?? []
+        all.push(...content)
+        if (data?.stop_reason !== 'pause_turn') break
+        messages.push({ role: 'assistant', content })
+      }
+      return anthropicResearchReply(all)
+    }
+  }
+}
+
+/** Asks the model to research [text] on the web; falls back to the next model when one is busy. */
+export async function research(cfg: AiConfig, system: string, text: string, signal?: AbortSignal): Promise<ResearchReply> {
+  const chosen = cfg.model || providerInfo(cfg.provider).defaultModel
+  const order = [chosen, ...fallbackModels(cfg.provider, chosen)].filter((m, i) => i === 0 || !isBusy(cfg.provider, m))
+  let first: AiError | null = null
+  for (const model of order) {
+    try {
+      return { ...(await researchOne(cfg, model, system, text, signal, model === chosen ? 2 : 1)), model }
+    } catch (e) {
+      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status))) throw e
+      busyUntil.set(`${cfg.provider}:${model}`, Date.now() + BUSY_FOR_MS)
+      first ??= e
+    }
+  }
+  throw first!
 }
