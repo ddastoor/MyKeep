@@ -11,7 +11,7 @@ import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gat
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[] } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[]; settingList: Record<string, string> } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -64,6 +64,10 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
     restoreWhenDone: async (b: Note) => {
       p.notesList = p.notesList.map((n) => (n.id === b.id ? { ...n, whenDone: b.whenDone, expiresAt: b.expiresAt, doneAt: b.doneAt, destructAt: b.destructAt } : n))
     },
+    settingList: { theme: 'system', layout: 'grid', hide_previews: 'off' } as Record<string, string>,
+    settings: () => p.settingList,
+    setSetting: async (name: string, value: string) => { p.settingList = { ...p.settingList, [name]: value } },
+    syncNow: async () => 'Synced with Google Drive',
     searchList: [] as SavedSearch[],
     savedSearches: () => p.searchList,
     setSavedSearches: async (list: SavedSearch[]) => { p.searchList = list },
@@ -863,5 +867,24 @@ describe('AI app actions, batch 5', () => {
     expect(listed.searches[0].tag).toBe('Work')
     await undoEffects(fx, port)
     expect(port.searchList).toEqual([])
+  })
+})
+
+describe('AI app actions, batch 6', () => {
+  it('changes allowed settings, refuses others, and undo puts them back', async () => {
+    const port = fakePort([])
+    const fx = emptyEffects()
+    await runTool(call('app_settings', { action: 'change', setting: 'theme', value: 'Dark' }), port, fx)
+    await runTool(call('app_settings', { action: 'change', setting: 'theme', value: 'light' }), port, fx)
+    await runTool(call('app_settings', { action: 'change', setting: 'hide_previews', value: 'on' }), port, fx)
+    expect(port.settingList).toMatchObject({ theme: 'light', hide_previews: 'on' })
+    expect(await runTool(call('app_settings', { action: 'change', setting: 'vault_pin', value: '1234' }), port, fx)).toHaveProperty('error')
+    expect(await runTool(call('app_settings', { action: 'change', setting: 'layout', value: 'masonry' }), port, fx)).toHaveProperty('error')
+    await undoEffects(fx, port)
+    expect(port.settingList).toMatchObject({ theme: 'system', hide_previews: 'off' })
+  })
+  it('syncs now', async () => {
+    const fx = emptyEffects()
+    expect(await runTool(call('sync_now', {}), fakePort([]), fx)).toEqual({ result: 'Synced with Google Drive' })
   })
 })

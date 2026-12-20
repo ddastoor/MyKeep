@@ -109,6 +109,8 @@ export function stepLabel(tool: string): string {
     case 'snooze_reminder': return 'Snoozing…'
     case 'set_cover': return 'Setting the cover…'
     case 'saved_searches': return 'Saved searches…'
+    case 'app_settings': return 'Changing settings…'
+    case 'sync_now': return 'Syncing…'
     default: return 'Working…'
   }
 }

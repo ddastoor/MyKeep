@@ -8,7 +8,7 @@ package com.example.ai
 data class AiAction(val tool: String, val action: String?, val group: String, val preset: String)
 
 object AiActions {
-    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans", "Habits & journal")
+    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans", "Habits & journal", "Settings & sync")
 
     val ALL = listOf(
         AiAction("search_notes", null, "Find & read", "Find my notes about travel and show them"),
@@ -86,6 +86,9 @@ object AiActions {
         AiAction("saved_searches", "list", "Find & read", "List my saved searches"),
         AiAction("saved_searches", "save", "Find & read", "Save a search for notes tagged Work that mention ideas"),
         AiAction("saved_searches", "delete", "Find & read", "Delete my saved search called Old stuff"),
+        AiAction("app_settings", "list", "Settings & sync", "Which app settings can you change for me?"),
+        AiAction("app_settings", "change", "Settings & sync", "Switch to dark mode"),
+        AiAction("sync_now", null, "Settings & sync", "Sync my notes now"),
     )
 
     /** The presets of every action, in list order, each once. */

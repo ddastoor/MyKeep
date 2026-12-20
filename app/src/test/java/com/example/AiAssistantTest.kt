@@ -466,6 +466,22 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 6 - changes allowed settings, refuses others, syncs, and undo puts settings back`() = runBlocking {
+        var settings = mapOf("theme" to "system", "layout" to "grid", "hide_previews" to "off")
+        val sp = RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, loadSettings = { settings }, storeSetting = { k, v -> settings = settings + (k to v) }, sync = { "Synced with Google Drive" })
+        val fx = TurnEffects()
+        AiTools.run(call("app_settings", JSONObject().put("action", "change").put("setting", "theme").put("value", "Dark")), sp, fx)
+        AiTools.run(call("app_settings", JSONObject().put("action", "change").put("setting", "theme").put("value", "light")), sp, fx)
+        AiTools.run(call("app_settings", JSONObject().put("action", "change").put("setting", "hide_previews").put("value", "on")), sp, fx)
+        assertEquals("light", settings["theme"]); assertEquals("on", settings["hide_previews"])
+        assertTrue(AiTools.run(call("app_settings", JSONObject().put("action", "change").put("setting", "vault_pin").put("value", "1234")), sp, fx).has("error"))
+        assertTrue(AiTools.run(call("app_settings", JSONObject().put("action", "change").put("setting", "layout").put("value", "masonry")), sp, fx).has("error"))
+        assertEquals("Synced with Google Drive", AiTools.run(call("sync_now", JSONObject()), sp, TurnEffects()).getString("result"))
+        AiTools.undo(fx, sp)
+        assertEquals("system", settings["theme"]); assertEquals("off", settings["hide_previews"])
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

@@ -1,7 +1,13 @@
 // Binds the AI tools to the web app's store.
 import * as store from '../store'
 import { openOrCreateJournal } from '../insightsStore'
+import { hasValidToken, syncNow } from '../sync/drive'
 import type { NotesPort } from './tools'
+
+const onOff = (b: boolean) => (b ? 'on' : 'off')
+const SETTING_KEYS = {
+  move_checked_to_bottom: 'moveCheckedToBottom', hide_previews: 'hidePreviews', spell_check: 'spellCheck', auto_capitalize: 'autoCapitalize', weekly_backup: 'backupWeekly',
+} as const
 
 export const storePort: NotesPort = {
   notes: () => store.getState().stored,
@@ -27,6 +33,25 @@ export const storePort: NotesPort = {
   restoreWhenDone: (before) => store.restoreWhenDone(before),
   savedSearches: () => store.getState().settings.savedSearches ?? [],
   setSavedSearches: (list) => store.updateSettings({ savedSearches: list }),
+  settings: () => {
+    const x = store.getState().settings
+    return {
+      theme: x.theme, layout: x.layout, auto_archive_months: String(x.autoArchiveMonths),
+      ...Object.fromEntries(Object.entries(SETTING_KEYS).map(([k, v]) => [k, onOff(!!x[v])])),
+    }
+  },
+  setSetting: async (name, value) => {
+    if (name === 'theme') await store.updateSettings({ theme: value as store.Theme })
+    else if (name === 'layout') await store.updateSettings({ layout: value as 'grid' | 'list' })
+    else if (name === 'auto_archive_months') await store.updateSettings({ autoArchiveMonths: Number(value) })
+    else if (name in SETTING_KEYS) await store.updateSettings({ [SETTING_KEYS[name as keyof typeof SETTING_KEYS]]: value === 'on' })
+  },
+  syncNow: async () => {
+    if (!hasValidToken()) return 'Sync needs you to sign in with Google first (Sync screen)'
+    await syncNow()
+    const st = store.getState().sync
+    return st.kind === 'error' ? `Sync failed: ${st.message}` : 'Synced with Google Drive'
+  },
   dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }
 

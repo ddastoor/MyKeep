@@ -74,6 +74,11 @@ interface AiNotesPort {
     suspend fun setCover(noteId: String, coverKey: String?)
     suspend fun savedSearches(): List<com.example.domain.SavedSearch>
     suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>)
+    /** App settings the assistant may change, by the names in [AiTools.SETTINGS], with values as text. */
+    suspend fun settings(): Map<String, String>
+    suspend fun setSetting(name: String, value: String)
+    /** Syncs with Google Drive now; returns a short result ("Synced", or what's wrong). */
+    suspend fun syncNow(): String
     /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
     fun isUnlockedNow(d: NoteWithDetails): Boolean = false
     /** True for a locked note the AI may use: only with "Include locked notes" on (see [IncludeLockedPort]). */
@@ -117,7 +122,9 @@ class TurnEffects {
     val pinToggles = mutableListOf<Pair<String, String>>()
     /** Saved searches as they were before this turn changed them. */
     var searchesBefore: List<com.example.domain.SavedSearch>? = null
-    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null
+    /** Settings as they were before this turn changed them. */
+    val settingsBefore = linkedMapOf<String, String>()
+    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null || settingsBefore.isNotEmpty()
 }
 
 object AiTools {
@@ -135,6 +142,18 @@ object AiTools {
     val WHEN_DONE_ACTIONS = listOf("mark_done", "keep", "archive", "self_destruct")
     val SEARCH_ACTIONS = listOf("list", "save", "delete")
     val COVERS = listOf("none", "image") + Insights.COVER_GRADIENTS.keys
+    val SETTINGS_ACTIONS = listOf("list", "change")
+    /** Settings the assistant may change, with their allowed values; the same on the web. */
+    val SETTINGS: Map<String, List<String>> = linkedMapOf(
+        "theme" to listOf("system", "light", "dark"),
+        "layout" to listOf("grid", "list"),
+        "move_checked_to_bottom" to listOf("on", "off"),
+        "hide_previews" to listOf("on", "off"),
+        "spell_check" to listOf("on", "off"),
+        "auto_capitalize" to listOf("on", "off"),
+        "weekly_backup" to listOf("on", "off"),
+        "auto_archive_months" to listOf("0", "3", "6", "12"),
+    )
     private val WEEKDAYS = listOf("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
     private fun str(description: String? = null) = JSONObject().put("type", "string").apply { description?.let { put("description", it) } }
@@ -275,6 +294,8 @@ object AiTools {
         ToolSpec("snooze_reminder", "Snooze notes' reminders: remind again in some minutes (default 60) or at a time (until).", obj("ids" to ids, "minutes" to JSONObject().put("type", "integer").put("description", "Minutes from now, default 60"), "until" to str("Local time, YYYY-MM-DDTHH:MM"), required = listOf("ids"))),
         ToolSpec("set_cover", "Give a note a cover on its card: image (its first image), a gradient (sunrise, ocean, forest, dusk, slate, sand), or none to remove it.", obj("id" to str(), "cover" to enumOf(COVERS), required = listOf("id", "cover"))),
         ToolSpec("saved_searches", "Saved searches appear first in the filter bar. list: every saved search. save: a new one (name, plus words in query and/or a tag and/or a color). delete: remove one by name. To run one, use search_notes with its query.", obj("action" to enumOf(SEARCH_ACTIONS), "name" to str(), "query" to str(), "tag" to str(), "color" to enumOf(colorKeys), required = listOf("action"))),
+        ToolSpec("app_settings", "list: the app settings you can change and their values. change: set one (setting, value). theme: system, light or dark. layout: grid or list. move_checked_to_bottom, hide_previews (cards show titles only), spell_check, auto_capitalize, weekly_backup (to Google Drive): on or off. auto_archive_months: 0 (off), 3, 6 or 12. Security settings (vault, PIN, app lock, AI key) are only changed by the user.", obj("action" to enumOf(SETTINGS_ACTIONS), "setting" to enumOf(SETTINGS.keys.toList()), "value" to str(), required = listOf("action"))),
+        ToolSpec("sync_now", "Sync notes with Google Drive now.", obj()),
         ToolSpec("pin_in_tag", "Pin a note at the top of one tag's list (pinned true), or unpin it there (false). The note must have the tag.", obj("id" to str(), "tag" to str("The tag, as Parent/Child or just its name"), "pinned" to JSONObject().put("type", "boolean"), required = listOf("id", "tag", "pinned"))),
         ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
         ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
@@ -1040,6 +1061,29 @@ object AiTools {
                     JSONObject().put("cover", cover)
                 }
                 "saved_searches" -> savedSearches(a, port, fx)
+                "app_settings" -> {
+                    val now = port.settings()
+                    when (a.text("action")) {
+                        "list" -> JSONObject().put("settings", JSONObject(now as Map<*, *>)).put("choices", JSONObject(SETTINGS.mapValues { JSONArray(it.value) } as Map<*, *>))
+                        "change" -> {
+                            val name = a.text("setting").orEmpty()
+                            val value = a.text("value")?.trim()?.lowercase().orEmpty()
+                            val allowed = SETTINGS[name] ?: return err("You can't change that setting. Security settings are only changed by the user.")
+                            if (value !in allowed) return err("$name can be ${allowed.joinToString(", ")}")
+                            if (now[name] == value) return JSONObject().put("unchanged", true)
+                            if (name !in fx.settingsBefore) now[name]?.let { fx.settingsBefore[name] = it }
+                            port.setSetting(name, value)
+                            fx.actions += "Set ${name.replace('_', ' ')} to $value"
+                            JSONObject().put(name, value)
+                        }
+                        else -> err("Unknown action")
+                    }
+                }
+                "sync_now" -> {
+                    val result = port.syncNow()
+                    fx.actions += result
+                    JSONObject().put("result", result)
+                }
                 "pin_in_tag" -> {
                     val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
                     val tags = port.tags()
@@ -1227,6 +1271,7 @@ object AiTools {
         fx.templatesCreated.forEach { port.deleteTemplate(it) }
         fx.pinToggles.reversed().forEach { (n, t) -> port.togglePinInTag(n, t) }
         fx.searchesBefore?.let { port.setSavedSearches(it) }
+        fx.settingsBefore.forEach { (name, value) -> port.setSetting(name, value) }
         fx.before.forEach { port.restore(it) }
         fx.created.forEach { id ->
             val d = port.notes().firstOrNull { it.note.id == id }

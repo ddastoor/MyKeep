@@ -28,7 +28,13 @@ class RepositoryAiPort(
     private val markDone: (suspend (String) -> Unit)? = null,
     private val loadSearches: suspend () -> List<com.example.domain.SavedSearch> = { emptyList() },
     private val storeSearches: suspend (List<com.example.domain.SavedSearch>) -> Unit = {},
+    private val loadSettings: suspend () -> Map<String, String> = { emptyMap() },
+    private val storeSetting: suspend (String, String) -> Unit = { _, _ -> },
+    private val sync: suspend () -> String = { "Sync needs you to sign in with Google first (Sync screen)" },
 ) : AiNotesPort {
+    override suspend fun settings() = loadSettings()
+    override suspend fun setSetting(name: String, value: String) = storeSetting(name, value)
+    override suspend fun syncNow() = sync()
     override suspend fun setWhenDone(noteId: String, choice: com.example.domain.WhenDone.Choice, expiresAt: Long?) =
         repository.rawDao.setWhenDone(noteId, choice.storedValue, expiresAt.takeIf { choice != com.example.domain.WhenDone.Choice.KEEP })
     override suspend fun markDone(noteId: String) {
