@@ -77,6 +77,15 @@ object AiActions {
         AiAction("journal_entry", null, "Habits & journal", "Open today's journal entry"),
         AiAction("random_note", null, "Find & read", "Show me a random note to rediscover"),
         AiAction("pin_in_tag", null, "Tags", "Pin my most important Work note at the top of the Work tag"),
+        AiAction("when_done", "mark_done", "Reminders", "Mark my packing list as done"),
+        AiAction("when_done", "keep", "Reminders", "Keep my shopping list when it's done instead of archiving it"),
+        AiAction("when_done", "archive", "Reminders", "Archive my to-do list automatically once everything is ticked"),
+        AiAction("when_done", "self_destruct", "Reminders", "Make my party checklist self-destruct when it's done"),
+        AiAction("snooze_reminder", null, "Reminders", "Snooze my reminders for an hour"),
+        AiAction("set_cover", null, "Organise", "Give my travel note an ocean cover"),
+        AiAction("saved_searches", "list", "Find & read", "List my saved searches"),
+        AiAction("saved_searches", "save", "Find & read", "Save a search for notes tagged Work that mention ideas"),
+        AiAction("saved_searches", "delete", "Find & read", "Delete my saved search called Old stuff"),
     )
 
     /** The presets of every action, in list order, each once. */

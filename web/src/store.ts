@@ -621,6 +621,15 @@ export async function markDone(id: string) {
   await applyWhenDone(n, Date.now())
 }
 
+/** Puts a note's when-done state back as in [before] (used by the assistant's Undo). */
+export async function restoreWhenDone(before: Note) {
+  const cur = state.stored.find((x) => x.id === before.id)
+  if (!cur) return
+  const f = { whenDone: before.whenDone ?? null, expiresAt: before.expiresAt ?? null, doneAt: before.doneAt ?? null, destructAt: before.destructAt ?? null }
+  if (cur.whenDone === f.whenDone && cur.expiresAt === f.expiresAt && cur.doneAt === f.doneAt && cur.destructAt === f.destructAt) return
+  await patchNotes([before.id], () => f)
+}
+
 /** Cancels a countdown; the when-done action is turned off so it doesn't start again. */
 export async function keepNote(id: string) {
   await patchNotes([id], () => ({ whenDone: null, destructAt: null }))

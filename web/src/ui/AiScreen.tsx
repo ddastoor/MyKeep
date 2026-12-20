@@ -616,7 +616,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
   if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}</div>
   const fx = entry.effects
-  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) > 0
+  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) + (fx.templatesCreated?.length ?? 0) + (fx.pinToggles?.length ?? 0) > 0 || !!fx.searchesBefore
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />

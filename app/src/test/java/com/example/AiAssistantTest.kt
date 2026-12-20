@@ -410,6 +410,58 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 5 - when done, mark done, and undo puts it all back`() = runBlocking {
+        val a = repo.createNote(title = "Trip")
+        val fx = TurnEffects()
+        AiTools.run(call("when_done", JSONObject().put("id", a).put("action", "archive").put("ends", "2030-01-02")), port, fx)
+        assertEquals(com.example.domain.WhenDone.ARCHIVE, repo.getNoteOnce(a)!!.note.whenDone)
+        assertNotNull(repo.getNoteOnce(a)!!.note.expiresAt)
+        AiTools.run(call("when_done", JSONObject().put("id", a).put("action", "mark_done")), port, fx)
+        assertTrue(repo.getNoteOnce(a)!!.note.isArchived)
+        AiTools.undo(fx, port)
+        val n = repo.getNoteOnce(a)!!.note
+        assertNull(n.whenDone); assertNull(n.expiresAt); assertNull(n.doneAt); assertFalse(n.isArchived)
+    }
+
+    @Test
+    fun `batch 5 - snoozes reminders and sets covers, never on locked notes`() = runBlocking {
+        val a = repo.createNote(title = "Call")
+        val locked = repo.createNote(title = "Secret", isLocked = true)
+        listOf(a, locked).forEach { id -> repo.updateNote(id) { it.copy(reminderTimeMillis = 5L) } }
+        val p = repo.createNote(title = "Photo")
+        val img = com.example.data.local.AttachmentEntity(noteId = p, type = com.example.data.local.AttachmentType.IMAGE, localPath = "x.png")
+        repo.addAttachment(img)
+        val fx = TurnEffects()
+        val r = AiTools.run(call("snooze_reminder", JSONObject().put("ids", JSONArray(listOf(a, locked))).put("minutes", 30)), port, fx)
+        assertEquals(1, r.getInt("snoozed"))
+        assertTrue(repo.getNoteOnce(a)!!.note.reminderTimeMillis!! > System.currentTimeMillis() + 29 * 60_000)
+        assertEquals(5L, repo.getNoteOnce(locked)!!.note.reminderTimeMillis)
+        AiTools.run(call("set_cover", JSONObject().put("id", p).put("cover", "image")), port, fx)
+        AiTools.run(call("set_cover", JSONObject().put("id", a).put("cover", "ocean")), port, fx)
+        assertEquals("img:${img.id}", repo.getNoteOnce(p)!!.note.coverKey)
+        assertEquals("grad:ocean", repo.getNoteOnce(a)!!.note.coverKey)
+        assertTrue(AiTools.run(call("set_cover", JSONObject().put("id", a).put("cover", "image")), port, TurnEffects()).has("error"))
+        AiTools.undo(fx, port)
+        assertEquals(5L, repo.getNoteOnce(a)!!.note.reminderTimeMillis)
+        assertNull(repo.getNoteOnce(a)!!.note.coverKey)
+        assertNull(repo.getNoteOnce(p)!!.note.coverKey)
+    }
+
+    @Test
+    fun `batch 5 - saves, lists and deletes saved searches, and undo restores them`() = runBlocking {
+        var saved = listOf<com.example.domain.SavedSearch>()
+        val sp = RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, loadSearches = { saved }, storeSearches = { saved = it })
+        val tag = repo.ensureTagPath("Work")!!
+        val fx = TurnEffects()
+        AiTools.run(call("saved_searches", JSONObject().put("action", "save").put("name", "Work ideas").put("query", "idea").put("tag", "Work")), sp, fx)
+        assertEquals(listOf(Triple("Work ideas", "idea", tag.id)), saved.map { Triple(it.name, it.query, it.tagId) })
+        val listed = AiTools.run(call("saved_searches", JSONObject().put("action", "list")), sp, fx)
+        assertEquals("Work", listed.getJSONArray("searches").getJSONObject(0).getString("tag"))
+        AiTools.undo(fx, sp)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

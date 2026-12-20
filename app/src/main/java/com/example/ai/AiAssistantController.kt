@@ -24,7 +24,27 @@ class RepositoryAiPort(
     private val scheduleReminder: suspend (noteId: String, at: Long?) -> Unit,
     /** Whether a private note's key is open now; the vault session by default. */
     private val canOpen: (com.example.data.local.NoteEntity) -> Boolean = { n -> com.example.data.vault.VaultSession.state.value.let { s -> s.keyFor(n) != null || (n.sensitiveKey == null && s.unlocked) } },
+    /** Mark done; the app passes its runner (with notifications), tests use the plain database rule. */
+    private val markDone: (suspend (String) -> Unit)? = null,
+    private val loadSearches: suspend () -> List<com.example.domain.SavedSearch> = { emptyList() },
+    private val storeSearches: suspend (List<com.example.domain.SavedSearch>) -> Unit = {},
 ) : AiNotesPort {
+    override suspend fun setWhenDone(noteId: String, choice: com.example.domain.WhenDone.Choice, expiresAt: Long?) =
+        repository.rawDao.setWhenDone(noteId, choice.storedValue, expiresAt.takeIf { choice != com.example.domain.WhenDone.Choice.KEEP })
+    override suspend fun markDone(noteId: String) {
+        markDone?.let { return it(noteId) }
+        val note = repository.getNoteOnce(noteId)?.note ?: return
+        val now = System.currentTimeMillis()
+        when (val d = com.example.domain.WhenDone.decide(note, now)) {
+            com.example.domain.WhenDone.Decision.Archive -> repository.rawDao.archiveAsDone(noteId, now)
+            is com.example.domain.WhenDone.Decision.StartCountdown -> repository.rawDao.setDone(noteId, now, d.destructAt)
+            else -> repository.rawDao.setDone(noteId, now, null)
+        }
+    }
+    override suspend fun setCover(noteId: String, coverKey: String?) { repository.updateNote(noteId, touch = false) { it.copy(coverKey = coverKey) } }
+    override suspend fun savedSearches() = loadSearches()
+    override suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) = storeSearches(list)
+
     override suspend fun notes(): List<NoteWithDetails> = repository.getAllNotesOnce()
     override suspend fun tags(): List<TagEntity> = repository.getAllTagsOnce()
     override suspend fun ensureTag(path: String): TagEntity? = repository.ensureTagPath(path)

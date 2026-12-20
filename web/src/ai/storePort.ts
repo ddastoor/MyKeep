@@ -22,6 +22,11 @@ export const storePort: NotesPort = {
   deleteTemplate: (id) => store.deleteTemplate(id),
   togglePinInTag: (noteId, tagId) => store.togglePinnedInTag(noteId, tagId),
   journal: async () => { const r = await openOrCreateJournal(); return { id: r.note.id, created: r.created } },
+  setWhenDone: (id, choice, expiresAt) => store.setWhenDone(id, choice, expiresAt),
+  markDone: (id) => store.markDone(id),
+  restoreWhenDone: (before) => store.restoreWhenDone(before),
+  savedSearches: () => store.getState().settings.savedSearches ?? [],
+  setSavedSearches: (list) => store.updateSettings({ savedSearches: list }),
   dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }
 

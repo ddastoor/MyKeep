@@ -392,6 +392,58 @@
       "tool": "pin_in_tag",
       "group": "Tags",
       "preset": "Pin my most important Work note at the top of the Work tag"
+    },
+    {
+      "tool": "when_done",
+      "action": "mark_done",
+      "group": "Reminders",
+      "preset": "Mark my packing list as done"
+    },
+    {
+      "tool": "when_done",
+      "action": "keep",
+      "group": "Reminders",
+      "preset": "Keep my shopping list when it's done instead of archiving it"
+    },
+    {
+      "tool": "when_done",
+      "action": "archive",
+      "group": "Reminders",
+      "preset": "Archive my to-do list automatically once everything is ticked"
+    },
+    {
+      "tool": "when_done",
+      "action": "self_destruct",
+      "group": "Reminders",
+      "preset": "Make my party checklist self-destruct when it's done"
+    },
+    {
+      "tool": "snooze_reminder",
+      "group": "Reminders",
+      "preset": "Snooze my reminders for an hour"
+    },
+    {
+      "tool": "set_cover",
+      "group": "Organise",
+      "preset": "Give my travel note an ocean cover"
+    },
+    {
+      "tool": "saved_searches",
+      "action": "list",
+      "group": "Find & read",
+      "preset": "List my saved searches"
+    },
+    {
+      "tool": "saved_searches",
+      "action": "save",
+      "group": "Find & read",
+      "preset": "Save a search for notes tagged Work that mention ideas"
+    },
+    {
+      "tool": "saved_searches",
+      "action": "delete",
+      "group": "Find & read",
+      "preset": "Delete my saved search called Old stuff"
     }
   ]
 }

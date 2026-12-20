@@ -96,6 +96,10 @@ export function stepLabel(tool: string): string {
     case 'journal_entry': return 'Opening your journal…'
     case 'random_note': return 'Picking a note…'
     case 'pin_in_tag': return 'Pinning…'
+    case 'when_done': return 'Setting when done…'
+    case 'snooze_reminder': return 'Snoozing…'
+    case 'set_cover': return 'Setting the cover…'
+    case 'saved_searches': return 'Saved searches…'
     default: return 'Working…'
   }
 }

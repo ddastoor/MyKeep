@@ -5,11 +5,12 @@ import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, 
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
 import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
+import type { SavedSearch } from '../domain/timeSavers'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[] } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[] } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -53,6 +54,18 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
     togglePinInTag: async (noteId: string, tagId: string) => {
       p.notesList = p.notesList.map((n) => (n.id === noteId ? { ...n, pinnedInTags: (n.pinnedInTags ?? []).includes(tagId) ? n.pinnedInTags.filter((x) => x !== tagId) : [...(n.pinnedInTags ?? []), tagId] } : n))
     },
+    setWhenDone: async (id: string, choice: string, expiresAt: number | null) => {
+      p.notesList = p.notesList.map((n) => (n.id === id ? { ...n, whenDone: choice === 'KEEP' ? null : choice, expiresAt } : n))
+    },
+    markDone: async (id: string) => {
+      p.notesList = p.notesList.map((n) => (n.id === id ? { ...n, doneAt: 1, ...(n.whenDone === 'ARCHIVE' ? { isArchived: true } : {}) } : n))
+    },
+    restoreWhenDone: async (b: Note) => {
+      p.notesList = p.notesList.map((n) => (n.id === b.id ? { ...n, whenDone: b.whenDone, expiresAt: b.expiresAt, doneAt: b.doneAt, destructAt: b.destructAt } : n))
+    },
+    searchList: [] as SavedSearch[],
+    savedSearches: () => p.searchList,
+    setSavedSearches: async (list: SavedSearch[]) => { p.searchList = list },
     journal: async () => { const n = newNote({ title: 'Journal' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true } },
     dailyNote: async () => {
       const d = p.notesList.find((n) => n.title === 'Today')
@@ -709,5 +722,50 @@ describe('AI app actions, batch 4', () => {
     expect(port.notesList[0].pinnedInTags).toEqual(['w'])
     await undoEffects(fx, port)
     expect(port.notesList[0].pinnedInTags).toEqual([])
+  })
+})
+
+describe('AI app actions, batch 5', () => {
+  it('sets what happens when done, marks done, and undo puts it all back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Trip' })])
+    const fx = emptyEffects()
+    await runTool(call('when_done', { id: 'a', action: 'archive', ends: '2030-01-02' }), port, fx)
+    expect(port.notesList[0].whenDone).toBe('ARCHIVE')
+    expect(port.notesList[0].expiresAt).not.toBeNull()
+    await runTool(call('when_done', { id: 'a', action: 'mark_done' }), port, fx)
+    expect(port.notesList[0].isArchived).toBe(true)
+    await undoEffects(fx, port)
+    expect(port.notesList[0]).toMatchObject({ whenDone: null, expiresAt: null, doneAt: null, isArchived: false })
+  })
+  it('snoozes reminders and sets covers, never on locked notes', async () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Call', reminderTimeMillis: 5 }),
+      newNote({ id: 'l', title: 'Secret', isLocked: true, reminderTimeMillis: 5 }),
+      newNote({ id: 'p', title: 'Photo', attachments: [{ id: 'img1', type: 'IMAGE', caption: '', mimeType: 'image/png', durationMs: 0, createdAt: 0, transcript: '' }] }),
+    ])
+    const fx = emptyEffects()
+    const r = await runTool(call('snooze_reminder', { ids: ['a', 'l'], minutes: 30 }), port, fx) as { snoozed: number }
+    expect(r.snoozed).toBe(1)
+    expect(port.notesList[0].reminderTimeMillis).toBeGreaterThan(Date.now() + 29 * 60_000)
+    expect(port.notesList[1].reminderTimeMillis).toBe(5)
+    await runTool(call('set_cover', { id: 'p', cover: 'image' }), port, fx)
+    await runTool(call('set_cover', { id: 'a', cover: 'ocean' }), port, fx)
+    expect(port.notesList[2].coverKey).toBe('img:img1')
+    expect(port.notesList[0].coverKey).toBe('grad:ocean')
+    expect(await runTool(call('set_cover', { id: 'a', cover: 'image' }), port, emptyEffects())).toHaveProperty('error')
+    await undoEffects(fx, port)
+    expect(port.notesList[0].reminderTimeMillis).toBe(5)
+    expect(port.notesList[0].coverKey ?? null).toBeNull()
+    expect(port.notesList[2].coverKey ?? null).toBeNull()
+  })
+  it('saves, lists and deletes saved searches, and undo restores them', async () => {
+    const port = fakePort([], [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }])
+    const fx = emptyEffects()
+    await runTool(call('saved_searches', { action: 'save', name: 'Work ideas', query: 'idea', tag: 'Work' }), port, fx)
+    expect(port.searchList).toMatchObject([{ name: 'Work ideas', query: 'idea', tagId: 'w' }])
+    const listed = await runTool(call('saved_searches', { action: 'list' }), port, fx) as { searches: { tag: string }[] }
+    expect(listed.searches[0].tag).toBe('Work')
+    await undoEffects(fx, port)
+    expect(port.searchList).toEqual([])
   })
 })

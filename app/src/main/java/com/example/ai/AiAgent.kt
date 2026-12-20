@@ -102,6 +102,10 @@ object AiAgent {
         "journal_entry" -> "Opening your journal…"
         "random_note" -> "Picking a note…"
         "pin_in_tag" -> "Pinning…"
+        "when_done" -> "Setting when done…"
+        "snooze_reminder" -> "Snoozing…"
+        "set_cover" -> "Setting the cover…"
+        "saved_searches" -> "Saved searches…"
         else -> "Working…"
     }
 

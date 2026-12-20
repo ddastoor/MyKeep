@@ -8,6 +8,8 @@ import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, t
 import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
 import { dayKey, fullText, habitDays, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine } from '../domain/mergeSuggestions'
+import { COVER_GRADIENTS } from '../domain/insights'
+import type { SavedSearch } from '../domain/timeSavers'
 import type { ToolCall, ToolSpec } from './providers'
 
 /** What the tools need from the app; the web binds it to the store (see storePort.ts). */
@@ -46,6 +48,14 @@ export interface NotesPort {
   journal(): Promise<{ id: string; created: boolean }>
   /** Pins or unpins a note at the top of one tag's list. */
   togglePinInTag(noteId: string, tagId: string): Promise<void>
+  /** What happens when the note is done (KEEP, ARCHIVE or SELF_DESTRUCT), and an optional end date. */
+  setWhenDone(id: string, choice: 'KEEP' | 'ARCHIVE' | 'SELF_DESTRUCT', expiresAt: number | null): Promise<void>
+  /** Mark done now: the note's when-done action runs (archive, countdown, or nothing). */
+  markDone(id: string): Promise<void>
+  /** Puts a note's when-done state (choice, end date, done, countdown) back as in [before]. */
+  restoreWhenDone(before: Note): Promise<void>
+  savedSearches(): SavedSearch[]
+  setSavedSearches(list: SavedSearch[]): Promise<void>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -79,6 +89,8 @@ export interface TurnEffects {
   templatesCreated?: string[]
   /** Pins in tags this turn toggled (Undo toggles them back). */
   pinToggles?: { noteId: string; tagId: string }[]
+  /** Saved searches as they were before this turn changed them. */
+  searchesBefore?: SavedSearch[]
   /** Steps the app can't do yet, for the AI wish list. */
   wishes: string[]
   /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
@@ -96,6 +108,9 @@ export const TRASH_ACTIONS = ['delete_forever', 'empty_trash'] as const
 export const HISTORY_ACTIONS = ['list', 'restore'] as const
 export const TEMPLATE_ACTIONS = ['list', 'use', 'save'] as const
 export const HABIT_ACTIONS = ['list', 'add', 'tick', 'untick'] as const
+export const WHEN_DONE_ACTIONS = ['mark_done', 'keep', 'archive', 'self_destruct'] as const
+export const SEARCH_ACTIONS = ['list', 'save', 'delete'] as const
+export const COVERS = ['none', 'image', ...Object.keys(COVER_GRADIENTS)]
 export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
@@ -320,6 +335,26 @@ export const TOOLS: ToolSpec[] = [
     name: 'pin_in_tag',
     description: 'Pin a note at the top of one tag\'s list (pinned true), or unpin it there (false). The note must have the tag.',
     parameters: { type: 'object', properties: { id: STR, tag: { type: 'string', description: 'The tag, as Parent/Child or just its name' }, pinned: { type: 'boolean' } }, required: ['id', 'tag', 'pinned'] },
+  },
+  {
+    name: 'when_done',
+    description: 'What happens when a note is done (its last item is ticked, its end date passes, or Mark done is used). archive: it moves to Archive. self_destruct: it moves to Trash 24 h later unless the user taps Keep. keep: nothing happens. Optional ends: a date after which it counts as done. mark_done: the note is done now.',
+    parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...WHEN_DONE_ACTIONS] }, ends: { type: 'string', description: 'Optional end date, YYYY-MM-DD or YYYY-MM-DDTHH:MM' } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'snooze_reminder',
+    description: 'Snooze notes\' reminders: remind again in some minutes (default 60) or at a time (until).',
+    parameters: { type: 'object', properties: { ids: IDS, minutes: { type: 'integer', description: 'Minutes from now, default 60' }, until: { type: 'string', description: 'Local time, YYYY-MM-DDTHH:MM' } }, required: ['ids'] },
+  },
+  {
+    name: 'set_cover',
+    description: 'Give a note a cover on its card: image (its first image), a gradient (sunrise, ocean, forest, dusk, slate, sand), or none to remove it.',
+    parameters: { type: 'object', properties: { id: STR, cover: { type: 'string', enum: COVERS } }, required: ['id', 'cover'] },
+  },
+  {
+    name: 'saved_searches',
+    description: 'Saved searches appear first in the filter bar. list: every saved search. save: a new one (name, plus words in query and/or a tag and/or a color). delete: remove one by name. To run one, use search_notes with its query.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...SEARCH_ACTIONS] }, name: STR, query: STR, tag: STR, color: { type: 'string', enum: colorKeys } }, required: ['action'] },
   },
   {
     name: 'journal_entry',
@@ -796,6 +831,96 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         fx.actions.push(`${want ? 'Pinned' : 'Unpinned'} ${quote(n)} ${want ? 'at the top of' : 'in'} ${port.tagPath(tagId).replace(/ › /g, '/')}`)
         return { pinned: want }
       }
+      case 'when_done': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const action = String(a.action ?? '')
+        if (!(WHEN_DONE_ACTIONS as readonly string[]).includes(action)) return { error: 'Unknown action' }
+        if (n.isTrashed) return { error: 'That note is in the trash.' }
+        await remember(fx, n, port)
+        addSource(fx, n.id)
+        if (action === 'mark_done') {
+          if (n.doneAt != null) return { unchanged: true, message: 'It is already done.' }
+          await port.markDone(n.id)
+          const after = port.notes().find((x) => x.id === n.id)
+          fx.actions.push(`Marked ${quote(n)} done${after?.isArchived && !n.isArchived ? ' and archived it' : after?.destructAt ? '. It self-destructs in 24 h unless you tap Keep' : ''}`)
+          return { done: true, archived: !!after?.isArchived, destructAt: after?.destructAt ? localIso(after.destructAt) : null }
+        }
+        const endsText = str(a.ends)?.trim()
+        const ends = endsText ? parseLocalTime(endsText) : null
+        if (endsText && ends == null) return { error: 'ends must be YYYY-MM-DD or YYYY-MM-DDTHH:MM' }
+        const choice = action === 'archive' ? 'ARCHIVE' : action === 'self_destruct' ? 'SELF_DESTRUCT' : 'KEEP'
+        await port.setWhenDone(n.id, choice, choice === 'KEEP' ? null : ends)
+        fx.actions.push(
+          choice === 'KEEP' ? `${quote(n)} stays put when done`
+            : `${quote(n)} ${choice === 'ARCHIVE' ? 'archives' : 'self-destructs'} when done${ends ? ` (ends ${new Date(ends).toLocaleString()})` : ''}`,
+        )
+        return { whenDone: action, ends: ends ? localIso(ends) : null }
+      }
+      case 'snooze_reminder': {
+        const untilText = str(a.until)?.trim()
+        const until = untilText ? parseLocalTime(untilText) : null
+        if (untilText && until == null) return { error: 'until must be YYYY-MM-DDTHH:MM' }
+        const minutes = Math.max(1, Math.round(Number(a.minutes ?? 60)) || 60)
+        const at = until ?? Date.now() + minutes * 60_000
+        const done: Note[] = []
+        for (const id of strs(a.ids)) {
+          const n = readable(port, id)
+          if (typeof n === 'string' || n.isTrashed) continue
+          await remember(fx, n, port)
+          await port.save({ ...n, reminderTimeMillis: at }, 'Reminder snoozed by AI')
+          addSource(fx, n.id)
+          done.push(n)
+        }
+        if (!done.length) return { error: 'None of those notes could be snoozed.' }
+        fx.actions.push(`Snoozed ${done.length === 1 ? quote(done[0]) : `${done.length} reminders`} until ${new Date(at).toLocaleString()}`)
+        return { snoozed: done.length, at: localIso(at) }
+      }
+      case 'set_cover': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const cover = String(a.cover ?? '')
+        if (!COVERS.includes(cover)) return { error: 'Unknown cover' }
+        let key: string | null = null
+        if (cover === 'image') {
+          const img = n.attachments.find((x) => x.type === 'IMAGE' || x.type === 'DRAWING')
+          if (!img) return { error: 'That note has no image. Pick a gradient instead.' }
+          key = `img:${img.id}`
+        } else if (cover !== 'none') key = `grad:${cover}`
+        if ((n.coverKey ?? null) === key) return { unchanged: true }
+        await remember(fx, n, port)
+        await port.save({ ...n, coverKey: key }, 'Cover set by AI')
+        addSource(fx, n.id)
+        fx.actions.push(key ? `Gave ${quote(n)} ${cover === 'image' ? 'its image' : `the ${cover} gradient`} as a cover` : `Removed the cover from ${quote(n)}`)
+        return { cover }
+      }
+      case 'saved_searches': {
+        const list = port.savedSearches()
+        const action = String(a.action ?? '')
+        const shown = (x: SavedSearch) => ({ name: x.name, query: x.query, tag: x.tagId ? port.tagPath(x.tagId).replace(/ › /g, '/') : null, color: x.color })
+        if (action === 'list') return { searches: list.map(shown) }
+        const name = str(a.name)?.trim() ?? ''
+        if (action === 'delete') {
+          const hit = list.find((x) => x.name.toLowerCase() === name.toLowerCase())
+          if (!hit) return { error: 'No saved search has that name. Use list.' }
+          fx.searchesBefore ??= list
+          await port.setSavedSearches(list.filter((x) => x.id !== hit.id))
+          fx.actions.push(`Deleted the saved search “${hit.name}”`)
+          return { deleted: hit.name }
+        }
+        if (action !== 'save') return { error: 'Unknown action' }
+        const query = str(a.query)?.trim() ?? ''
+        const tagText = str(a.tag)?.trim()
+        const [tagId] = tagText ? findTagIds(port, [tagText]) : []
+        if (tagText && !tagId) return { error: 'No tag has that name. Use list_tags.' }
+        const color = str(a.color) && colorKeys.includes(String(a.color)) ? String(a.color) : null
+        if (!query && !tagId && !color) return { error: 'Give some words, a tag or a color to search for.' }
+        const item: SavedSearch = { id: crypto.randomUUID(), name: (name || query || 'My search').slice(0, 60), query, type: 'all', color, tagId: tagId ?? null, date: 'any' }
+        fx.searchesBefore ??= list
+        await port.setSavedSearches([...list, item])
+        fx.actions.push(`Saved the search “${item.name}”`)
+        return { saved: shown(item) }
+      }
       case 'journal_entry': {
         const r = await port.journal()
         if (r.created) fx.created.push(r.id)
@@ -1113,7 +1238,11 @@ export async function undoEffects(fx: TurnEffects, port: NotesPort) {
   for (const id of fx.templatesCreated ?? []) await port.deleteTemplate(id)
   for (const t of [...(fx.pinToggles ?? [])].reverse()) await port.togglePinInTag(t.noteId, t.tagId)
   for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
-  for (const before of fx.before) await port.save(before, 'Undid AI change')
+  if (fx.searchesBefore) await port.setSavedSearches(fx.searchesBefore)
+  for (const before of fx.before) {
+    await port.save(before, 'Undid AI change')
+    await port.restoreWhenDone(before)
+  }
   for (const id of fx.created) {
     const n = port.notes().find((x) => x.id === id)
     if (n && !n.isTrashed) await port.save({ ...n, isTrashed: true, isPinned: false, trashedAt: Date.now() }, 'Undid AI change')
