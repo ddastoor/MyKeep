@@ -173,3 +173,30 @@ describe('integrations', () => {
     expect(text).toContain("today's checklist: Gym.")
   })
 })
+
+describe('backup health check', () => {
+  it('is due monthly once a backup exists', async () => {
+    const r = await import('./reliability')
+    expect(r.isVerifyDue(null, null)).toBe(false)
+    expect(r.isVerifyDue(null, 5)).toBe(true)
+    expect(r.isVerifyDue(1_000, 5, 1_000 + r.VERIFY_EVERY_MS - 1)).toBe(false)
+    expect(r.isVerifyDue(1_000, 5, 1_000 + r.VERIFY_EVERY_MS)).toBe(true)
+  })
+  it('judges a test restore', async () => {
+    const { backupVerdict } = await import('./reliability')
+    expect(backupVerdict({ notes: 12, tags: 3, lockedNotes: 0, hasVault: false, exportedAt: 0 }, 12).ok).toBe(true)
+    expect(backupVerdict({ notes: 0, tags: 0, lockedNotes: 0, hasVault: false, exportedAt: 0 }, 4).ok).toBe(false)
+    expect(backupVerdict({ notes: 4, tags: 0, lockedNotes: 2, hasVault: false, exportedAt: 0 }, 4).message).toContain('no vault key')
+    expect(backupVerdict({ notes: 4, tags: 0, lockedNotes: 0, hasVault: false, exportedAt: 0 }, 40).ok).toBe(false)
+  })
+  it('test-restores a real backup without saving', async () => {
+    const { buildBundle, testRestore } = await import('../sync/bundle')
+    const { newNote } = await import('../model')
+    const a = { ...newNote(), title: 'A' }
+    const b = { ...newNote(), title: 'B', isTrashed: true }
+    const json = JSON.stringify(buildBundle([a, b], [], null, []))
+    const st = testRestore(json)
+    expect(st.notes).toBe(1)
+    expect(() => testRestore('{"hello":1}')).toThrow()
+  })
+})

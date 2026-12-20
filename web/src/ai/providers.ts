@@ -8,6 +8,7 @@
 // unchanged on the next request.
 
 import { staticEffort } from './effort'
+import * as usage from './usage'
 
 export type ProviderId = 'gemini' | 'openai' | 'anthropic'
 
@@ -265,6 +266,9 @@ async function post(cfg: AiConfig, model: string, body: unknown, signal?: AbortS
   let timeouts = 0
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    const capped = usage.capReached()
+    if (capped) throw new AiError(capped, 429)
+    usage.recordRequest()
     // Each request gets its own deadline, so a provider that never answers can't leave the
     // assistant on "Thinking…" forever. Stop still aborts it straight away.
     const ctl = new AbortController()

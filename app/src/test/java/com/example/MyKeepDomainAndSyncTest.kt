@@ -260,6 +260,39 @@ class MyKeepDomainAndSyncTest {
     }
 
     @Test
+    fun `backup test-restore counts notes and the recovery kit travels with the vault key`() = runTest {
+        repository.createNote(title = "One", body = "a")
+        repository.createNote(title = "Two", body = "b")
+        val key = prefsRepo.setVaultPin("2468")
+        val code = prefsRepo.createVaultRecovery(key)
+        val manager = GoogleDriveSyncManager(repository, prefsRepo, FakeGoogleDriveApi())
+        val json = manager.exportLocalBundleJson()
+        val stats = manager.testRestore(json)!!
+        assertEquals(2, stats.notes)
+        assertTrue(com.example.domain.BackupSchedule.verdict(stats, 2).ok)
+        assertEquals(null, manager.testRestore("{not json"))
+
+        // Another device that already has the vault key picks up the kit, and the code opens the vault there.
+        val otherStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            produceFile = { File(tempDir, "other.preferences_pb") }
+        )
+        val otherPrefs = UserPreferencesRepository(otherStore)
+        val otherDb = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            GoogleDriveSyncManager(NotesRepository(otherDb.dao()), otherPrefs, FakeGoogleDriveApi()).mergeRemoteBundleJson(json)
+            assertTrue(otherPrefs.preferencesFlow.first().vaultRecoveryCreatedAt > 0)
+            val recovered = otherPrefs.recoverVault(code, "1357")
+            assertNotNull(recovered)
+            assertTrue(recovered!!.encoded.contentEquals(key.encoded))
+            assertTrue(otherPrefs.verifyVaultPin("1357"))
+            assertEquals(null, otherPrefs.recoverVault(com.example.data.vault.VaultRecovery.newCode(), "1111"))
+        } finally {
+            otherDb.close()
+        }
+    }
+
+    @Test
     fun `notes come back from Drive after the app is reinstalled`() = runTest {
         val fakeApi = FakeGoogleDriveApi()
         val first = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)

@@ -1,3 +1,4 @@
+import { keyOpensFilePicker } from './ui/common'
 import { useEffect, useState } from 'react'
 import * as store from './store'
 import * as drive from './sync/drive'
@@ -327,7 +328,7 @@ export function App() {
             <button type="button" className="icon-btn" aria-label="New drawing note" title="New sketch" onClick={() => setCapture('drawing')}><Icon name="brush" /></button>
             <button type="button" className="icon-btn" aria-label="New voice note" title="New voice note" onClick={() => setCapture('voice')}><Icon name="mic" /></button>
             <button type="button" className="icon-btn capture-camera" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
-            <label className="icon-btn" aria-label="New note with image" title="New note with image" style={{ cursor: 'pointer' }}>
+            <label className="icon-btn" title="New note with image" style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label="New note with image" onKeyDown={keyOpensFilePicker}>
               <Icon name="image" />
               <input type="file" accept="image/*" multiple hidden onChange={async (e) => {
                 const files = [...(e.target.files ?? [])]

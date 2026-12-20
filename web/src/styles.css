@@ -11,8 +11,8 @@
 :root {
   --bg: #FAF7F2; --surface: #FFFDF9; --surface-variant: #F2ECE2; --surface-container: #F6F1E8;
   --outline: #E3DACB; --outline-subtle: #ECE4D8;
-  --ink: #1F1D1A; --ink-2: #5E584E; --ink-muted: #8A8275;
-  --primary: #C2593F; --on-primary: #FFFFFF; --primary-container: #FBE4DD; --on-primary-container: #47180D;
+  --ink: #1F1D1A; --ink-2: #5E584E; --ink-muted: #6F675B;
+  --primary: #A9472F; --on-primary: #FFFFFF; --primary-container: #FBE4DD; --on-primary-container: #47180D;
   --secondary: #3E6B5C; --secondary-container: #DCEEE7; --on-secondary-container: #11352A;
   --tertiary: #B5852A; --tertiary-container: #F8ECD1; --on-tertiary-container: #3F2B04;
   --error: #B3261E; --error-container: #F9DEDC;
@@ -693,3 +693,12 @@ kbd {
 .sync-overview { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-weight: 500; font-size: 14px; }
 .ai-pick-list { max-height: 320px; overflow-y: auto; margin-top: 8px; padding: 0 4px; border: 1px solid var(--outline-subtle); border-radius: 12px; }
 .ai-suggestions { list-style: none; margin: 0; padding: 0; }
+
+/* Vault recovery kit */
+.recovery-code { font: 700 22px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 1px; text-align: center; padding: 14px; border: 2px solid currentColor; border-radius: 8px; word-break: break-all; user-select: all; }
+
+/* AI usage meter */
+.usage-meter { height: 8px; border-radius: 4px; background: var(--outline-variant, #ccc); overflow: hidden; margin: 6px 0 10px; }
+.usage-meter > span { display: block; height: 100%; background: var(--primary, #1a73e8); }
+.usage-meter > span.high { background: #e37400; }
+.usage-meter > span.full { background: var(--error, #d93025); }

@@ -1,0 +1,7 @@
+{
+  "code": "229R-Q357-YB3P-MQMR-TMLQ-Q3BZ",
+  "recoverySalt": "argon2id$v=19$m=19456,t=2,p=1$jRzTe0qZHEeHAwrREpqBYg==",
+  "recoveryWrappedKey": "mkv1:Zndy3S6Kiw5cgdAHNy6Ak5y9ge2tLZelEzRVBUl/XdGHm58sKIV+1R/TY7Px0W6TzM5n9Sab722o7lem",
+  "sealed": "mkv1:1xijROT7kgrjGDpZAoys9MZrYfgNn2/tSfsgn9A075IjOAIrLC3J3zA=",
+  "plain": "Recovered ✓"
+}

@@ -237,7 +237,7 @@ export async function openFloatingNote() {
       input { font-weight: 600; font-size: 17px; border-bottom: 1px solid ${dark ? '#3E3A33' : '#E3DACB'}; }
       textarea { flex: 1; resize: none; }
       .bar { display: flex; gap: 8px; padding: 8px; align-items: center; }
-      button { font: inherit; border: 0; border-radius: 999px; padding: 8px 16px; background: #C2593F; color: #fff; cursor: pointer; }
+      button { font: inherit; border: 0; border-radius: 999px; padding: 8px 16px; background: #A9472F; color: #fff; cursor: pointer; }
       span { flex: 1; font-size: 13px; opacity: .7; }
     </style>
     <input id="t" placeholder="Title" aria-label="Title">

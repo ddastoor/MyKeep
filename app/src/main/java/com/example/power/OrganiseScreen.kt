@@ -672,6 +672,22 @@ private fun CleanupTab(notes: List<NoteWithDetails>, tags: List<TagEntity>, view
     val days by prefs.trashDays.collectAsState()
     var scan by remember { mutableStateOf<List<StorageScan.Item>?>(null) }
     var pdfTag by remember { mutableStateOf<String?>(null) }
+    val zipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) {
+                    val all = viewModel.repository.getAllNotesOnce()
+                    context.contentResolver.openOutputStream(uri)?.use { com.example.connect.export.MarkdownZipExport.write(all, tags, it) }
+                        ?: error("Couldn't write the file")
+                }
+            }
+            r.onSuccess {
+                viewModel.emitMessage("Saved ${it.notes} note${if (it.notes == 1) "" else "s"} and ${it.attachments} attachment${if (it.attachments == 1) "" else "s"}" +
+                    if (it.skippedPrivate > 0) ". ${it.skippedPrivate} locked note${if (it.skippedPrivate == 1) " was" else "s were"} left out." else "")
+            }.onFailure { viewModel.emitMessage(it.message ?: "Export failed") }
+        }
+    }
     val trashed = notes.count { it.note.isTrashed }
     val warned = remember(notes) { prefs.trashWarned().keys.count { id -> notes.any { it.note.id == id && it.note.isTrashed } } }
 
@@ -717,6 +733,11 @@ private fun CleanupTab(notes: List<NoteWithDetails>, tags: List<TagEntity>, view
                     }
                 }
             }
+        }
+
+        SectionCard("Export everything as Markdown") {
+            Hint("Every note as a Markdown file, with its images, drawings, recordings and videos in an attachments folder, in one .zip. Plain files any app can open, so your notes outlive MyKeep. Locked notes are left out.")
+            Button(onClick = { zipLauncher.launch("MyKeep notes.zip") }, modifier = Modifier.testTag("markdown_zip_export")) { Text("Save Markdown .zip") }
         }
 
         SectionCard("Export to PDF") {

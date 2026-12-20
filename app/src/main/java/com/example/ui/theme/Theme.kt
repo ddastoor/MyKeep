@@ -11,7 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
 
-private val EditorialLightColorScheme = lightColorScheme(
+internal val EditorialLightColorScheme = lightColorScheme(
     primary = TerracottaPrimary,
     onPrimary = PaperSurface,
     primaryContainer = TerracottaContainer,
@@ -36,7 +36,7 @@ private val EditorialLightColorScheme = lightColorScheme(
     errorContainer = EditorialErrorContainer,
 )
 
-private val EditorialDarkColorScheme = darkColorScheme(
+internal val EditorialDarkColorScheme = darkColorScheme(
     primary = DarkTerracotta,
     onPrimary = DarkPaperBackground,
     primaryContainer = DarkTerracottaContainer,

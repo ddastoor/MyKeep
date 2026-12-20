@@ -107,6 +107,11 @@ export interface VaultKeyMaterial {
   /** The KDF spec (kdf.ts); named keySalt because it held only a PBKDF2 salt before Argon2id. */
   keySalt: string
   wrappedKey: string
+  /** The vault key wrapped again under the recovery code (see newRecoveryCode), when a kit was made. */
+  recoverySalt?: string | null
+  recoveryWrappedKey?: string | null
+  /** When the recovery kit was made; the newest kit wins when devices sync. */
+  recoveryCreatedAt?: number | null
 }
 
 /** Opens the vault key with the PIN; null when the PIN is wrong. */
@@ -123,10 +128,70 @@ export function vaultNeedsRewrap(material: VaultKeyMaterial): boolean {
   return !kdf.isCurrent(material.keySalt)
 }
 
-/** [key] wrapped under [pin] with the current KDF. */
-export async function wrapVault(key: CryptoKey, pin: string): Promise<VaultKeyMaterial> {
+/** [key] wrapped under [pin] with the current KDF. Keeps the recovery kit of [keep], if any. */
+export async function wrapVault(key: CryptoKey, pin: string, keep?: VaultKeyMaterial | null): Promise<VaultKeyMaterial> {
   const keySalt = newKdfSpec()
-  return { keySalt, wrappedKey: await wrapKey(key, await deriveWrappingKey(pin, keySalt)) }
+  return { ...recoveryPart(keep), keySalt, wrappedKey: await wrapKey(key, await deriveWrappingKey(pin, keySalt)) }
+}
+
+// ---------------- Recovery kit ----------------
+// A printable code that opens the vault when the PIN is forgotten. The vault key is wrapped a
+// second time under a key derived (Argon2id) from the code, exactly like the PIN copy, so the code
+// never leaves the printout. Same alphabet, length and derivation as Android (VaultRecovery.kt).
+
+/** 32 letters and digits without look-alikes (no 0, O, 1, I). */
+export const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+/** 24 characters = 120 random bits, printed in 6 groups of 4. */
+export const RECOVERY_LENGTH = 24
+
+export function hasRecovery(m: VaultKeyMaterial | null | undefined): boolean {
+  return !!(m?.recoverySalt && m.recoveryWrappedKey)
+}
+
+export function recoveryPart(m: VaultKeyMaterial | null | undefined): Pick<VaultKeyMaterial, 'recoverySalt' | 'recoveryWrappedKey' | 'recoveryCreatedAt'> {
+  return hasRecovery(m) ? { recoverySalt: m!.recoverySalt, recoveryWrappedKey: m!.recoveryWrappedKey, recoveryCreatedAt: m!.recoveryCreatedAt ?? 0 } : {}
+}
+
+/** A fresh random recovery code, formatted "ABCD-EFGH-…". */
+export function newRecoveryCode(): string {
+  const out: string[] = []
+  // 256 is a multiple of 32, so taking the low 5 bits of each byte is unbiased.
+  for (const b of crypto.getRandomValues(new Uint8Array(RECOVERY_LENGTH))) out.push(RECOVERY_ALPHABET[b & 31])
+  return formatRecoveryCode(out.join(''))
+}
+
+export function formatRecoveryCode(code: string): string {
+  return code.match(/.{1,4}/g)?.join('-') ?? code
+}
+
+/**
+ * The code as typed, reduced to its 24 characters: case, spaces and dashes don't matter. Null
+ * when it can't be a recovery code.
+ */
+export function normalizeRecoveryCode(input: string): string | null {
+  const s = input.toUpperCase().replace(/[\s-]/g, '')
+  if (s.length !== RECOVERY_LENGTH) return null
+  for (const c of s) if (!RECOVERY_ALPHABET.includes(c)) return null
+  return s
+}
+
+/** [key] wrapped under [code]; merge into the vault material. */
+export async function wrapRecovery(key: CryptoKey, code: string, now = Date.now()): Promise<Pick<VaultKeyMaterial, 'recoverySalt' | 'recoveryWrappedKey' | 'recoveryCreatedAt'>> {
+  const norm = normalizeRecoveryCode(code)
+  if (!norm) throw new Error('Not a recovery code')
+  const recoverySalt = newKdfSpec()
+  return { recoverySalt, recoveryWrappedKey: await wrapKey(key, await deriveWrappingKey(norm, recoverySalt)), recoveryCreatedAt: now }
+}
+
+/** Opens the vault key with the recovery code; null when the code is wrong or no kit exists. */
+export async function openWithRecovery(material: VaultKeyMaterial, code: string): Promise<CryptoKey | null> {
+  const norm = normalizeRecoveryCode(code)
+  if (!norm || !material.recoverySalt || !material.recoveryWrappedKey) return null
+  try {
+    return await unwrapKey(material.recoveryWrappedKey, await deriveWrappingKey(norm, material.recoverySalt))
+  } catch {
+    return null
+  }
 }
 
 export async function createVault(pin: string): Promise<{ material: VaultKeyMaterial; key: CryptoKey }> {
@@ -168,4 +233,11 @@ export function sensitiveNeedsRewrap(stored: string): boolean {
 export async function sha256Hex(input: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)))
   return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** True when [remote] carries a recovery kit made after the one in [local] (or local has none). */
+export function vaultRecoveryIsNewer(remote: VaultKeyMaterial, local: VaultKeyMaterial): boolean {
+  if (!hasRecovery(remote)) return false
+  if (!hasRecovery(local)) return true
+  return (remote.recoveryCreatedAt ?? 0) > (local.recoveryCreatedAt ?? 0)
 }

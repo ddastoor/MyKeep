@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
+import { AiUsageBadge, AiUsageSettings } from './AiUsageMeter'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
 import { journalQuestion, needsCompletion, runTurn, speakable, STARTER_PROMPTS } from '../ai/agent'
 import { resolveLibrary, usePromptLibrary } from '../ai/promptLibrary'
@@ -107,6 +108,7 @@ export function AiScreen() {
     <div data-testid="ai-screen" className="ai-screen">
       <div className="row" style={{ alignItems: 'center', gap: 8 }}>
         <h1 className="page-title" style={{ flex: 1 }}>AI assistant</h1>
+        <AiUsageBadge />
         {ai.unlocked && <button type="button" className="btn tonal" title="AI tools: digest, plan my day, tidy-up, expenses, smart search…" data-testid="ai-tools" onClick={() => setTools(true)}><Icon name="dashboard" size={18} />AI tools</button>}
         {ai.unlocked && <button type="button" className="icon-btn" aria-label="Lock the AI key" title="Lock" data-testid="ai-lock" onClick={() => vault.lock()}><Icon name="lock" /></button>}
         <button type="button" className="icon-btn" aria-label="AI settings" title="AI settings" data-testid="ai-settings" onClick={() => setSettings(true)}><Icon name="settings" /></button>
@@ -244,6 +246,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
           {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`} without use</option>)}
         </select>
       </label>
+      <AiUsageSettings provider={ai.sealed.provider} />
       {ai.prefs.savedPrompts.length > 0 && <>
         <h3 className="section-label">Saved prompts</h3>
         <div className="chips" style={{ flexWrap: 'wrap' }}>

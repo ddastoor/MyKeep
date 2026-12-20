@@ -18,6 +18,7 @@ import java.security.MessageDigest
 import com.example.data.vault.DeviceKeyWrapper
 import com.example.data.vault.Kdf
 import com.example.data.vault.VaultCrypto
+import com.example.data.vault.VaultRecovery
 import java.security.SecureRandom
 import javax.crypto.SecretKey
 
@@ -58,6 +59,12 @@ data class UserPreferences(
     val backupFolder: String = com.example.domain.BackupSchedule.DEFAULT_FOLDER,
     val lastBackupAt: Long = 0L,
     val lastBackupError: String = "",
+    /** When the vault recovery kit was made (0 = none). */
+    val vaultRecoveryCreatedAt: Long = 0L,
+    /** The last check that the newest Drive backup can be restored. */
+    val lastBackupVerifiedAt: Long = 0L,
+    val lastBackupVerifyOk: Boolean = false,
+    val lastBackupVerifyMessage: String = "",
 ) {
     /** The Google account MyKeep is signed in with, when one is known. */
     val signedInEmail: String? get() = driveAccountEmail?.takeIf { it.contains("@") }
@@ -111,6 +118,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val BACKUP_FOLDER = stringPreferencesKey("backup_folder")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val LAST_BACKUP_ERROR = stringPreferencesKey("last_backup_error")
+        val VAULT_RECOVERY_SALT = stringPreferencesKey("vault_recovery_salt")
+        val VAULT_RECOVERY_WRAPPED = stringPreferencesKey("vault_recovery_wrapped_key")
+        val VAULT_RECOVERY_CREATED = longPreferencesKey("vault_recovery_created_at")
+        val BACKUP_VERIFIED_AT = longPreferencesKey("backup_verified_at")
+        val BACKUP_VERIFY_OK = booleanPreferencesKey("backup_verify_ok")
+        val BACKUP_VERIFY_MESSAGE = stringPreferencesKey("backup_verify_message")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -140,6 +153,10 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             backupFolder = prefs[Keys.BACKUP_FOLDER] ?: com.example.domain.BackupSchedule.DEFAULT_FOLDER,
             lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
             lastBackupError = prefs[Keys.LAST_BACKUP_ERROR] ?: "",
+            vaultRecoveryCreatedAt = if (prefs[Keys.VAULT_RECOVERY_WRAPPED] != null) prefs[Keys.VAULT_RECOVERY_CREATED] ?: 0L else 0L,
+            lastBackupVerifiedAt = prefs[Keys.BACKUP_VERIFIED_AT] ?: 0L,
+            lastBackupVerifyOk = prefs[Keys.BACKUP_VERIFY_OK] ?: false,
+            lastBackupVerifyMessage = prefs[Keys.BACKUP_VERIFY_MESSAGE] ?: "",
         )
     }
 
@@ -154,6 +171,63 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             if (at != null) p[Keys.LAST_BACKUP_AT] = at
             p[Keys.LAST_BACKUP_ERROR] = error
         }
+    }
+
+    suspend fun setBackupVerified(at: Long, ok: Boolean, message: String) {
+        dataStore.edit { p ->
+            p[Keys.BACKUP_VERIFIED_AT] = at
+            p[Keys.BACKUP_VERIFY_OK] = ok
+            p[Keys.BACKUP_VERIFY_MESSAGE] = message
+        }
+    }
+
+    /** The recovery kit's wrapped vault key, as synced through Drive. */
+    suspend fun vaultRecoveryMaterial(): VaultRecovery.Material? {
+        val p = dataStore.data.first()
+        val salt = p[Keys.VAULT_RECOVERY_SALT] ?: return null
+        val wrapped = p[Keys.VAULT_RECOVERY_WRAPPED] ?: return null
+        return VaultRecovery.Material(salt, wrapped, p[Keys.VAULT_RECOVERY_CREATED] ?: 0L)
+    }
+
+    /** Keeps [material] unless this device already has a kit made at the same time or later. */
+    suspend fun adoptVaultRecovery(material: VaultRecovery.Material, force: Boolean = false): Boolean {
+        var adopted = false
+        dataStore.edit {
+            val mine = if (it[Keys.VAULT_RECOVERY_WRAPPED] != null) it[Keys.VAULT_RECOVERY_CREATED] ?: 0L else -1L
+            if (force || material.createdAt > mine) {
+                it[Keys.VAULT_RECOVERY_SALT] = material.salt
+                it[Keys.VAULT_RECOVERY_WRAPPED] = material.wrappedKey
+                it[Keys.VAULT_RECOVERY_CREATED] = material.createdAt
+                adopted = true
+            }
+        }
+        return adopted
+    }
+
+    /** Makes a new recovery kit for the open vault [vaultKey] and returns its code (shown once). */
+    suspend fun createVaultRecovery(vaultKey: SecretKey): String {
+        val code = VaultRecovery.newCode()
+        val material = withContext(Dispatchers.Default) { VaultRecovery.wrap(vaultKey, code) }
+        adoptVaultRecovery(material, force = true)
+        return code
+    }
+
+    /**
+     * Opens the vault with the recovery [code] and sets [newPin], wrapping the same vault key under
+     * it (notes are never re-encrypted). Null when the code is wrong or there is no kit.
+     */
+    suspend fun recoverVault(code: String, newPin: String): SecretKey? {
+        val material = vaultRecoveryMaterial() ?: return null
+        val key = withContext(Dispatchers.Default) { VaultRecovery.open(material, code) } ?: return null
+        val spec = VaultCrypto.newKdfSpec()
+        val wrapped = withContext(Dispatchers.Default) { VaultCrypto.wrapKey(key, VaultCrypto.deriveWrappingKey(newPin, spec)) }
+        storePinHash(newPin)
+        dataStore.edit {
+            it[Keys.VAULT_KEY_SALT] = spec
+            it[Keys.VAULT_WRAPPED_KEY] = wrapped
+            // The old fingerprint copy still opens the same key, so it can stay.
+        }
+        return key
     }
 
     suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) {
@@ -467,6 +541,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             it.remove(Keys.VAULT_KEY_SALT)
             it.remove(Keys.VAULT_WRAPPED_KEY)
             it.remove(Keys.VAULT_BIOMETRIC_KEY)
+            it.remove(Keys.VAULT_RECOVERY_SALT)
+            it.remove(Keys.VAULT_RECOVERY_WRAPPED)
+            it.remove(Keys.VAULT_RECOVERY_CREATED)
             it[Keys.BIOMETRIC_ENABLED] = false
         }
     }

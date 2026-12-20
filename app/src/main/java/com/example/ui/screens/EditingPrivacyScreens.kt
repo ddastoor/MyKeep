@@ -623,6 +623,28 @@ private fun SettingsTab(viewModel: MyKeepViewModel) {
     val prefs = home.preferences
     var folder by rememberSaveable(prefs.backupFolder) { mutableStateOf(prefs.backupFolder) }
     var backingUp by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    fun runVerify(token: String) {
+        checking = true
+        scope.launch {
+            val r = runCatching { DriveExtras.verifyWithToken(context, token) }
+            checking = false
+            r.onSuccess { viewModel.emitMessage(it.message) }.onFailure { viewModel.emitMessage(it.message ?: "Couldn't check the backup") }
+        }
+    }
+    val verifyConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val token = context.findHostActivity()?.let { GoogleApiAuth.tokenFromConsent(it, result.data) }
+        if (token.isNullOrBlank()) viewModel.emitMessage("Google Drive access wasn't granted") else runVerify(token)
+    }
+    fun verifyNow() {
+        scope.launch {
+            when (val auth = GoogleApiAuth.request(context, listOf(GoogleScopes.DRIVE_FILE))) {
+                is GoogleAuthResult.Token -> runVerify(auth.accessToken)
+                is GoogleAuthResult.NeedsConsent -> verifyConsent.launch(IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build())
+                is GoogleAuthResult.Failed -> viewModel.emitMessage(auth.message)
+            }
+        }
+    }
     fun runBackup(token: String) {
         backingUp = true
         scope.launch {
@@ -691,6 +713,20 @@ private fun SettingsTab(viewModel: MyKeepViewModel) {
             style = MaterialTheme.typography.bodySmall,
             color = if (prefs.lastBackupError.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
+        )
+    }
+    Text("Backup health check", style = MaterialTheme.typography.titleSmall)
+    ToolsHint("Once a month MyKeep downloads the newest backup and test-restores it, without changing your notes, to make sure it could really bring them back.")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = ::verifyNow, enabled = !checking && prefs.lastBackupAt > 0, modifier = Modifier.testTag("backup_verify")) {
+            Text(if (checking) "Checking…" else "Check backup")
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            if (prefs.lastBackupVerifiedAt > 0) "Last verified ${shortTime(prefs.lastBackupVerifiedAt)}: ${prefs.lastBackupVerifyMessage}" else "Not verified yet",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (prefs.lastBackupVerifiedAt > 0 && !prefs.lastBackupVerifyOk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f).testTag("backup_verify_status"),
         )
     }
     Spacer(Modifier.height(24.dp))

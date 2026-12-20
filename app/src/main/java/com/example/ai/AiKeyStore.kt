@@ -267,7 +267,7 @@ class AiKeyStore(
 
         @Volatile private var instance: AiKeyStore? = null
 
-        fun get(context: Context): AiKeyStore = instance ?: synchronized(this) {
+        fun get(context: Context): AiKeyStore = (instance.also { AiUsage.attach(context) }) ?: synchronized(this) {
             instance ?: AiKeyStore(context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)).also { instance = it }
         }
 

@@ -359,6 +359,8 @@ object AiProviders {
         var timeouts = 0
         // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
         while (true) {
+            AiUsage.capReached()?.let { throw AiException(it, 429) }
+            AiUsage.record()
             // Each request gets its own deadline, so a provider that never answers can't leave the
             // assistant on "Thinking…" forever.
             val res = withTimeoutOrNull(requestTimeoutMs) { http.send("POST", url, headers + ("content-type" to "application/json"), body.toString()) }

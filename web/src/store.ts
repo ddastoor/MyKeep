@@ -42,10 +42,14 @@ export interface Settings {
   backupFolder: string
   lastBackupAt: number | null
   lastBackupError: string
+  /** The monthly backup health check: when it last ran, and what it found. */
+  lastBackupVerifiedAt: number | null
+  lastBackupVerifyOk: boolean
+  lastBackupVerifyMessage: string
 }
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false, savedSearches: [],
-  spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '',
+  spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '', lastBackupVerifiedAt: null, lastBackupVerifyOk: false, lastBackupVerifyMessage: '',
 }
 
 export type SyncStatus =
@@ -931,7 +935,7 @@ async function rewrapVaultIfOld(key: CryptoKey, pin: string) {
   const before = state.vaultMaterial
   if (!before || !vault.vaultNeedsRewrap(before)) return
   try {
-    const material = await vault.wrapVault(key, pin)
+    const material = await vault.wrapVault(key, pin, before)
     if (state.vaultMaterial === before) await setVaultMaterial(material)
   } catch { /* keep the old copy; it still opens */ }
 }
@@ -943,8 +947,29 @@ export async function changeVaultPin(oldPin: string, newPin: string): Promise<bo
   if (!state.vaultMaterial) return false
   const key = await vault.openVault(state.vaultMaterial, oldPin)
   if (!key) return false
-  await setVaultMaterial(await vault.wrapVault(key, newPin))
+  await setVaultMaterial(await vault.wrapVault(key, newPin, state.vaultMaterial))
   set({ vaultKey: key, vaultUnlocked: true })
+  return true
+}
+/**
+ * Makes a new recovery kit for the open vault and returns its code (shown once, for printing).
+ * Any earlier kit stops working here, and on other devices once they sync.
+ */
+export async function createRecoveryKit(): Promise<string | null> {
+  if (!state.vaultMaterial || !state.vaultKey) return null
+  const code = vault.newRecoveryCode()
+  await setVaultMaterial({ ...state.vaultMaterial, ...(await vault.wrapRecovery(state.vaultKey, code)) })
+  return code
+}
+/** Opens the vault with the recovery code and sets [newPin]. False when the code is wrong. */
+export async function recoverVault(code: string, newPin: string): Promise<boolean> {
+  const m = state.vaultMaterial
+  if (!m) return false
+  const key = await vault.openWithRecovery(m, code)
+  if (!key) return false
+  await setVaultMaterial(await vault.wrapVault(key, newPin, m))
+  set({ vaultKey: key, vaultUnlocked: true })
+  await refreshOpened()
   return true
 }
 /** Moves a note into (or out of) the vault. The vault must be unlocked. */

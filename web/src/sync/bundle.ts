@@ -296,3 +296,21 @@ export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Da
     conflicts,
   }
 }
+
+/**
+ * A dry-run restore of a backup into an empty device: parses it and runs the same merge a restore
+ * uses, without saving anything. Throws when the file isn't a MyKeep backup.
+ */
+export function testRestore(json: string): { notes: number; tags: number; lockedNotes: number; hasVault: boolean; exportedAt: number } {
+  const remote = JSON.parse(json) as DriveSyncBundle
+  if (typeof remote !== 'object' || remote == null || !Array.isArray(remote.notes)) throw new Error("This file isn't a MyKeep backup")
+  const m = mergeBundle({ notes: [], tags: [], tombstones: [] }, remote)
+  const live = m.upserted.filter((n) => !n.isTrashed)
+  return {
+    notes: live.length,
+    tags: m.newTags.length,
+    lockedNotes: live.filter((n) => n.isLocked).length,
+    hasVault: !!(remote.vault?.keySalt && remote.vault?.wrappedKey),
+    exportedAt: Number(remote.exportedAt) || 0,
+  }
+}

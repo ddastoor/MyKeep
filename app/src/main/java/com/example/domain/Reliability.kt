@@ -194,4 +194,26 @@ object BackupSchedule {
     /** Names of backup files to delete so that only the newest [keep] stay (others in the folder are left alone). */
     fun toPrune(names: List<String>, keep: Int = KEEP): List<String> =
         names.filter { it.startsWith("MyKeep backup ") && it.endsWith(".json") }.sortedDescending().drop(keep)
+
+    // ---------------- Backup health check (same as web/src/domain/reliability.ts) ----------------
+    /** How often the newest backup is downloaded and test-restored. */
+    const val VERIFY_EVERY_MS = 30L * 86_400_000L
+
+    fun isVerifyDue(lastVerifiedAt: Long, lastBackupAt: Long, now: Long = System.currentTimeMillis()): Boolean =
+        lastBackupAt > 0 && (lastVerifiedAt <= 0 || now - lastVerifiedAt >= VERIFY_EVERY_MS)
+
+    /** What a test restore of a backup found. */
+    data class Stats(val notes: Int, val tags: Int, val lockedNotes: Int, val hasVault: Boolean, val exportedAt: Long)
+
+    data class Verdict(val ok: Boolean, val message: String)
+
+    fun verdict(s: Stats, liveNotesNow: Int): Verdict {
+        val notes = "${s.notes} note${if (s.notes == 1) "" else "s"}"
+        return when {
+            s.notes == 0 && liveNotesNow > 0 -> Verdict(false, "The newest backup has no notes in it. Back up now and check again.")
+            s.lockedNotes > 0 && !s.hasVault -> Verdict(false, "The newest backup has ${s.lockedNotes} locked note${if (s.lockedNotes == 1) "" else "s"} but no vault key, so they couldn't be opened after a restore. Back up now and check again.")
+            liveNotesNow >= 10 && s.notes < liveNotesNow / 2.0 -> Verdict(false, "The newest backup has only $notes, but you have $liveNotesNow now. Back up now and check again.")
+            else -> Verdict(true, "Restore test passed: $notes and ${s.tags} tag${if (s.tags == 1) "" else "s"} can be brought back.")
+        }
+    }
 }

@@ -21,6 +21,7 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.NotesRepository
 import android.accounts.Account
 import com.example.data.preferences.VaultKeyMaterial
+import com.example.data.vault.VaultRecovery
 import com.example.data.vault.hasPlainLockedText
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -102,6 +103,10 @@ data class DriveAttachmentDto(
 data class DriveVaultDto(
     val keySalt: String,
     val wrappedKey: String,
+    /** The vault key wrapped under the recovery kit's code, when a kit was made. */
+    val recoverySalt: String? = null,
+    val recoveryWrappedKey: String? = null,
+    val recoveryCreatedAt: Long? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -548,6 +553,7 @@ class GoogleDriveSyncManager(
     suspend fun exportLocalBundleJson(): String {
         val notes = repository.getAllNotesStoredOnce().filterNot { it.hasPlainLockedText() }
         val vaultKey = preferencesRepository.vaultKeyMaterial()
+        val recovery = preferencesRepository.vaultRecoveryMaterial()
         val tags = repository.getAllTagsOnce()
         val now = System.currentTimeMillis()
         val bundle = DriveSyncBundle(
@@ -563,7 +569,12 @@ class GoogleDriveSyncManager(
                 )
             },
             notes = notes.map { it.toDriveDto() },
-            vault = vaultKey?.let { DriveVaultDto(keySalt = it.salt, wrappedKey = it.wrappedKey) },
+            vault = vaultKey?.let {
+                DriveVaultDto(
+                    keySalt = it.salt, wrappedKey = it.wrappedKey,
+                    recoverySalt = recovery?.salt, recoveryWrappedKey = recovery?.wrappedKey, recoveryCreatedAt = recovery?.createdAt,
+                )
+            },
             deletedNotes = preferencesRepository.syncTombstones()
                 .filter { now - it.value <= TOMBSTONE_TTL_MS }
                 .map { DriveTombstoneDto(it.key, it.value) },
@@ -593,10 +604,32 @@ class GoogleDriveSyncManager(
         n.note.updatedAt, device,
     )
 
+    /**
+     * A dry-run restore of a backup file: parses it as a restore would and counts what it would
+     * bring back, saving nothing. Null when the file isn't a readable MyKeep backup.
+     */
+    fun testRestore(json: String): com.example.domain.BackupSchedule.Stats? {
+        val bundle = runCatching { bundleAdapter.fromJson(json) }.getOrNull() ?: return null
+        val tombs = bundle.deletedNotes.orEmpty().associate { it.id to it.deletedAt }
+        val live = bundle.notes.filter { n -> !n.isTrashed && (tombs[n.id]?.let { it < n.updatedAt } ?: true) }
+        return com.example.domain.BackupSchedule.Stats(
+            notes = live.size,
+            tags = bundle.tags.size,
+            lockedNotes = live.count { it.isLocked },
+            hasVault = bundle.vault != null,
+            exportedAt = bundle.exportedAt,
+        )
+    }
+
     suspend fun mergeRemoteBundleJson(json: String): Int {
         conflictsFound = 0
         val bundle = runCatching { bundleAdapter.fromJson(json) }.getOrNull() ?: return 0
-        bundle.vault?.let { preferencesRepository.adoptVaultKeyMaterial(VaultKeyMaterial(it.keySalt, it.wrappedKey)) }
+        bundle.vault?.let { v ->
+            preferencesRepository.adoptVaultKeyMaterial(VaultKeyMaterial(v.keySalt, v.wrappedKey))
+            if (v.recoverySalt != null && v.recoveryWrappedKey != null) {
+                preferencesRepository.adoptVaultRecovery(VaultRecovery.Material(v.recoverySalt, v.recoveryWrappedKey, v.recoveryCreatedAt ?: 0L))
+            }
+        }
         val now = System.currentTimeMillis()
         val v2 = bundle.schemaVersion >= 2
 

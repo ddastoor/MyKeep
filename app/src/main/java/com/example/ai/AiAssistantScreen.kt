@@ -192,6 +192,7 @@ fun AiAssistantScreen(
             if (state.unlocked) IconButton(onClick = { keys.lock() }, modifier = Modifier.testTag("ai_lock")) { Icon(Icons.Default.Lock, contentDescription = "Lock the AI key") }
             if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
         }
+        if (state.configured) AiUsageLine(Modifier.padding(start = 16.dp, bottom = 4.dp))
         when {
             !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
             !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
@@ -368,6 +369,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                         )
                     }
                 }
+                AiUsageSettingsSection(state.provider)
                 if (state.savedPrompts.isNotEmpty()) {
                     Text("Saved prompts (tap to remove)", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

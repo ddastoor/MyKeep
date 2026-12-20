@@ -1580,6 +1580,20 @@ class MyKeepViewModel(
         }
     }
 
+    /** Makes a new vault recovery kit (the vault must be open) and returns its code to show once. */
+    suspend fun createVaultRecoveryKit(): String? {
+        val key = VaultSession.key ?: run { emitMessage("Unlock the vault first"); return null }
+        return preferencesRepository.createVaultRecovery(key)
+    }
+
+    /** Opens the vault with a recovery kit code and sets [newPin]. False when the code is wrong. */
+    suspend fun recoverVaultWithCode(code: String, newPin: String): Boolean {
+        val key = preferencesRepository.recoverVault(code, newPin) ?: return false
+        openVault(key)
+        emitMessage("Vault opened. Your new PIN is set.")
+        return true
+    }
+
     fun unlockVaultViaBiometric() {
         viewModelScope.launch {
             val key = preferencesRepository.biometricVaultKey()

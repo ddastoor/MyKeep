@@ -864,6 +864,8 @@ fun MyKeepApp(
                                 onLockNow = viewModel::lockVaultSession,
                                 onClearPin = viewModel::clearVaultPin,
                                 onSetBiometricEnabled = viewModel::setBiometricEnabled,
+                                onMakeRecoveryKit = viewModel::createVaultRecoveryKit,
+                                onRecoverVault = viewModel::recoverVaultWithCode,
                             )
                         }
 

@@ -67,9 +67,12 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
     <div
       className={`card${selected ? ' selected' : ''}`}
       style={{ ['--note-bg' as string]: dark ? c.darkBg : c.lightBg, ['--note-border' as string]: dark ? c.darkBorder : c.lightBorder }}
-      role="button"
+      // An article, not a button: it holds its own select button, and buttons can't nest. Enter or
+      // Space opens it, as before.
+      role="article"
       tabIndex={0}
       aria-label={label}
+      aria-keyshortcuts="Enter"
       data-testid="note-card"
       data-note-id={note.id}
       {...drag}

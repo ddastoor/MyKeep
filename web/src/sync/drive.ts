@@ -2,6 +2,7 @@
 // through the same files in the Google Drive appDataFolder.
 import { AUTO_SYNC, retryDelayMs, syncOverview } from '../domain/reliability'
 import * as db from '../db'
+import { recoveryPart, vaultRecoveryIsNewer } from '../vault'
 import * as store from '../store'
 import * as sharedLists from './sharedLists'
 import * as promptLibrary from '../ai/promptLibrary'
@@ -118,7 +119,7 @@ export async function authorize(scopes: string[]): Promise<string> {
 }
 
 /** Calls a Google API with the signed-in token; [name] is used in error messages. */
-export async function googleApi<T>(url: string, init: RequestInit = {}, name = 'Google'): Promise<T> {
+export async function googleApi<T>(url: string, init: RequestInit = {}, name = 'Google', as: 'json' | 'text' = 'json'): Promise<T> {
   if (!hasValidToken()) throw new Error('Google sign-in expired. Sign in again.')
   const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token!.value}`, ...(init.headers ?? {}) } })
   if (!res.ok) {
@@ -129,7 +130,7 @@ export async function googleApi<T>(url: string, init: RequestInit = {}, name = '
     throw new HttpError(res.status, res.status === 401 ? 'Google sign-in expired. Sign in again.' : `${name} error ${res.status}`)
   }
   if (res.status === 204) return undefined as T
-  return res.json() as Promise<T>
+  return (as === 'text' ? res.text() : res.json()) as Promise<T>
 }
 
 export async function signOut() {
@@ -236,6 +237,10 @@ async function doSync() {
         if (m.conflicts.length) store.toast(m.conflicts.length === 1 ? 'A note was changed here and on another device. Open it to compare.' : `${m.conflicts.length} notes were changed here and on another device. Open them to compare.`)
         await store.applyRemote(m.upserted, m.deleted, m.newTags, m.tombstones)
         if (m.vault && !s.vaultMaterial) await store.setVaultMaterial(m.vault)
+        else if (m.vault && s.vaultMaterial && vaultRecoveryIsNewer(m.vault, s.vaultMaterial)) {
+          // A recovery kit made on another device: keep this device's PIN copy, take the newer kit.
+          await store.setVaultMaterial({ ...s.vaultMaterial, ...recoveryPart(m.vault) })
+        }
         sharedLists.mergeFromBundle(remote)
         promptLibrary.mergeFromBundle(remote.promptLibrary)
       }
@@ -284,7 +289,7 @@ async function doSync() {
     failures = 0
     store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
     void sharedLists.syncAll(false, openNoteId())
-    void import('./googleExtras').then((x) => x.backupIfDue())
+    void import('./googleExtras').then(async (x) => { await x.backupIfDue(); await x.verifyBackupIfDue() })
   } catch (e) {
     store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
     if (!hasValidToken()) { store.setConnection({ needsSignIn: !!store.getState().account.email }); return }
