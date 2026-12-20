@@ -40,10 +40,11 @@ export function resolveLibrary(lib: PromptLibraryData): LibraryGroup[] {
   ]
 }
 
-/** Every built-in preset the user hid, with its group. */
+/** Every built-in preset the user hid, with its group; a preset in two groups is listed once. */
 export function hiddenBuiltIns(lib: PromptLibraryData): { group: string; text: string }[] {
   const hidden = new Set(lib.hidden)
-  return PROMPT_LIBRARY.flatMap((g) => g.prompts.filter((p) => hidden.has(p)).map((text) => ({ group: g.group, text })))
+  const seen = new Set<string>()
+  return PROMPT_LIBRARY.flatMap((g) => g.prompts.filter((p) => hidden.has(p) && !seen.has(p) && !!seen.add(p)).map((text) => ({ group: g.group, text })))
 }
 
 /** Reads a library from the sync bundle or storage, dropping anything malformed. */

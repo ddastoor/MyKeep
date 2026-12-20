@@ -73,10 +73,10 @@ object PromptLibrary {
         } + lib.groups.map { LibraryGroup(it.id, it.name, builtIn = false, prompts = own(it.id), hiddenCount = 0) }
     }
 
-    /** Every built-in preset the user hid, as (group name, text). */
+    /** Every built-in preset the user hid, as (group name, text); a preset in two groups is listed once. */
     fun hiddenBuiltIns(lib: PromptLibraryData): List<Pair<String, String>> {
         val hidden = lib.hidden.toSet()
-        return AiAgent.PROMPT_LIBRARY.flatMap { g -> g.prompts.filter { it in hidden }.map { g.name to it } }
+        return AiAgent.PROMPT_LIBRARY.flatMap { g -> g.prompts.filter { it in hidden }.map { g.name to it } }.distinctBy { it.second }
     }
 
     /** Reads a library from the sync bundle or storage, dropping anything malformed. */
