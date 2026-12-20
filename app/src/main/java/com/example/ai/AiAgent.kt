@@ -88,6 +88,12 @@ object AiAgent {
         "split_note" -> "Splitting a note…"
         "move_items" -> "Moving items…"
         "plan_steps" -> "Planning…"
+        "checklist_tools" -> "Tidying a checklist…"
+        "note_tools" -> "Working on notes…"
+        "tag_tools" -> "Changing a tag…"
+        "trash_tools" -> "Emptying the trash…"
+        "note_history" -> "Looking at the history…"
+        "open_screen" -> "Opening…"
         else -> "Working…"
     }
 
@@ -185,6 +191,8 @@ object AiAgent {
             "Break my latest idea note into milestones and a checklist",
             "Turn the pros and cons in my latest note into a scored decision table",
         )),
+        // One preset for every action the assistant can take (AiActions, testdata/ai-actions.json).
+        BuiltInPromptGroup("actions", "Every app action", AiActions.presets()),
     )
 
     /** A library prompt that ends in "…" needs a name or topic: it goes into the box instead of being sent. */

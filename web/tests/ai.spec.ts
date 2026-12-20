@@ -416,3 +416,17 @@ test('Include locked notes is off by default and warns about privacy before turn
   await page.getByTestId('ai-include-locked').click()
   await expect(toggle).not.toBeChecked()
 })
+
+test('prompt library: every app action has a preset, and search finds one', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Done.')])
+  await addKey(page)
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-search').fill('empty my trash')
+  await expect(page.getByTestId('ai-preset')).toHaveCount(1)
+  await page.getByTestId('ai-preset').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Done.')
+  expect(JSON.stringify(sent[0].contents)).toContain('Empty my trash')
+  const names = sent[0].tools[0].functionDeclarations.map((f: any) => f.name)
+  for (const t of ['checklist_tools', 'note_tools', 'tag_tools', 'trash_tools', 'note_history', 'open_screen']) expect(names).toContain(t)
+})

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiActions
 import com.example.ai.AiAgent
 import com.example.ai.AiApproval
 import com.example.ai.AiAssistantController
@@ -63,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.util.Calendar
 import java.util.UUID
 
@@ -287,6 +289,67 @@ class AiAssistantTest {
         assertTrue(repo.getNoteOnce(r.getJSONObject("merged").getString("id"))!!.note.isLocked)
         val pw = AiTools.run(call("split_note", JSONObject().put("id", s).put("parts", JSONArray().put(JSONObject().put("title", "x")).put(JSONObject().put("title", "y")))), open, fx)
         assertTrue(pw.getString("error").contains("own password"))
+    }
+
+    @Test
+    fun `every AI tool and action has an entry and a preset, the same list as testdata`() {
+        fun choices(t: com.example.ai.ToolSpec): List<String>? {
+            val props = t.parameters.getJSONObject("properties")
+            val e = (props.optJSONObject("action") ?: props.optJSONObject("screen"))?.optJSONArray("enum") ?: return null
+            return (0 until e.length()).map { e.getString(it) }
+        }
+        val want = AiTools.TOOLS.flatMap { t -> choices(t)?.map { "${t.name}:$it" } ?: listOf(t.name) }.sorted()
+        val have = AiActions.ALL.map { if (it.action != null) "${it.tool}:${it.action}" else it.tool }.sorted()
+        assertEquals(want, have)
+        AiActions.ALL.forEach { assertTrue(it.preset, it.preset.trim().length > 5 && it.group in AiActions.GROUPS) }
+        val file = listOf("../testdata/ai-actions.json", "testdata/ai-actions.json").map { File(it) }.first { it.exists() }
+        val json = JSONObject(file.readText())
+        val shared = json.getJSONArray("actions").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            .map { com.example.ai.AiAction(it.getString("tool"), it.optString("action").ifEmpty { null }, it.getString("group"), it.getString("preset")) }
+        assertEquals(shared, AiActions.ALL)
+        assertEquals(json.getJSONArray("groups").let { g -> (0 until g.length()).map { g.getString(it) } }, AiActions.GROUPS)
+        assertEquals(AiActions.presets(), AiAgent.PROMPT_LIBRARY.first { it.id == "actions" }.prompts)
+    }
+
+    @Test
+    fun `tidies a checklist, copies and locks notes, renames tags, and undo puts them back`() = runBlocking {
+        val l = repo.createNote(title = "Shop", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("pears", true), ChecklistSnapshotItem("apples", false), ChecklistSnapshotItem("Bread", true)))
+        val fx = TurnEffects()
+        AiTools.run(call("checklist_tools", JSONObject().put("id", l).put("action", "sort_az")), port, fx)
+        assertEquals(listOf("apples", "Bread", "pears"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        AiTools.run(call("checklist_tools", JSONObject().put("id", l).put("action", "delete_checked")), port, fx)
+        assertEquals(listOf("apples"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        val r = AiTools.run(call("note_tools", JSONObject().put("ids", JSONArray(listOf(l))).put("action", "duplicate")), port, fx)
+        val copy = repo.getNoteOnce(r.getJSONArray("created").getJSONObject(0).getString("id"))!!
+        assertEquals("Shop (Copy)", copy.note.title)
+        val tag = repo.ensureTagPath("Proj")!!
+        AiTools.run(call("tag_tools", JSONObject().put("action", "rename").put("tag", "Proj").put("name", "Projects")), port, fx)
+        AiTools.run(call("tag_tools", JSONObject().put("action", "move").put("tag", "Projects").put("parent", "Work")), port, fx)
+        assertEquals("Work/Projects", AiTools.tagPath(tag.id, repo.getAllTagsOnce()))
+        AiTools.run(call("open_screen", JSONObject().put("screen", "trash")), port, fx)
+        assertEquals("trash", fx.screen)
+        AiTools.undo(fx, port)
+        assertEquals(listOf("pears", "apples", "Bread"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        assertEquals("Proj", AiTools.tagPath(tag.id, repo.getAllTagsOnce()))
+        assertTrue(repo.getNoteOnce(copy.note.id)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `deleting a tag or notes for good asks first, and locked notes stay in the trash`() = runBlocking {
+        repo.ensureTagPath("Old")
+        val t = repo.createNote(title = "Gone")
+        val k = repo.createNote(title = "Secret", isLocked = true)
+        repo.updateNoteFlags(listOf(t, k), isTrashed = true)
+        val asked = mutableListOf<AiApproval>()
+        val no = AiTools.run(call("tag_tools", JSONObject().put("action", "delete").put("tag", "Old")), port, TurnEffects()) { asked += it; false }
+        assertTrue(no.getBoolean("declined"))
+        assertEquals(1, repo.getAllTagsOnce().size)
+        val fx = TurnEffects()
+        AiTools.run(call("trash_tools", JSONObject().put("action", "empty_trash")), port, fx) { asked += it; true }
+        assertEquals(listOf("Delete the tag Old?", "Delete 1 note for good?"), asked.map { it.title })
+        assertNull(repo.getNoteOnce(t))
+        assertNotNull(repo.getNoteOnce(k))
+        assertEquals(1, fx.permanent.size)
     }
 
     @Test

@@ -91,6 +91,14 @@ class RepositoryAiPort(
         attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
     }
 
+    override suspend fun deleteForever(ids: List<String>) { ids.forEach { repository.deleteNotePermanently(it) } }
+    override suspend fun updateTag(tagId: String, name: String, parentId: String?) {
+        val t = repository.getAllTagsOnce().firstOrNull { it.id == tagId } ?: return
+        repository.renameOrReparentTag(tagId, name, parentId, t.colorHex)
+    }
+    override suspend fun deleteTag(tagId: String) = repository.deleteTagSafely(tagId)
+    override suspend fun lock(noteId: String): Boolean = repository.updateNoteFlags(listOf(noteId), isLocked = true)
+
     override fun isUnlockedNow(d: NoteWithDetails): Boolean = d.note.isPrivate && canOpen(d.note)
 
     override suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
@@ -134,6 +142,8 @@ class AiAssistantController(
     private val lockNote: suspend (String) -> Boolean = { false },
     /** Shows a message, with an Open button when a note id is given. */
     private val onMessage: (String, String?) -> Unit = { _, _ -> },
+    /** Shows a screen the assistant asked for (see [AiTools.SCREENS]). */
+    private val openScreen: (String) -> Unit = {},
     private val openNote: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -234,7 +244,7 @@ class AiAssistantController(
                     }
                 }
                 _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects), busy = null) }
-                r.effects.open?.let(openNote)
+                r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
             } catch (e: Exception) {
