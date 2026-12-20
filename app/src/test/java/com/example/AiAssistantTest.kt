@@ -1057,6 +1057,26 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `AI settings can change the key and delete it`() {
+        val keys = keyStore()
+        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
+        val controller = AiAssistantController(keys, port, scope) {}
+        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"models":[]}""") }
+        composeRule.setContent {
+            AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
+        }
+        composeRule.onNodeWithTag("ai_settings").performClick()
+        composeRule.onNodeWithTag("ai_change_key").performClick()
+        composeRule.onNodeWithTag("ai_setup").assertExists()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.onNodeWithTag("ai_settings").performClick()
+        composeRule.onNodeWithTag("ai_delete_key").performClick()
+        composeRule.onNodeWithTag("ai_delete_confirm").performClick()
+        composeRule.runOnIdle { assertFalse(keys.state.value.configured) }
+        composeRule.onNodeWithTag("ai_setup").assertExists()
+    }
+
+    @Test
     fun `AI tools show the digest first and saved as a note, titles are approved`() {
         val keys = keyStore()
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")

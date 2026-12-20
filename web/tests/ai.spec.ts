@@ -501,6 +501,7 @@ test('AI settings: changing the thinking effort keeps the dialog working (no fre
   await page.getByTestId('ai-send').click()
   await expect(page.getByTestId('ai-reply')).toContainText('Hi.')
   expect(sent[0].generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'medium' })
+})
 
 test('find notes, select them, summarise into one note, then choose to trash the originals', async ({ page }) => {
   await fresh(page)
@@ -544,4 +545,25 @@ test('find notes, select them, summarise into one note, then choose to trash the
   await settle(page)
   await page.getByTestId('ai-undo').last().click()
   await expect(page.getByTestId('ai-reply').last()).toContainText('Undone')
+})
+
+test('AI settings: Change key replaces the key (paid or free) and Delete key removes it', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [])
+  await addKey(page)
+  await page.getByTestId('ai-settings').click()
+  await page.getByTestId('ai-change-key').click()
+  await expect(page.getByTestId('ai-setup')).toBeVisible()
+  await page.getByTestId('ai-key').fill('AIzaPaidTierKey0987654321')
+  await page.getByTestId('ai-test').click()
+  await expect(page.getByTestId('ai-test-result')).toContainText('The key works')
+  await page.getByTestId('ai-new-password').fill('secret456')
+  await page.getByTestId('ai-new-password2').fill('secret456')
+  await page.getByTestId('ai-save').click()
+  await expect(page.getByTestId('ai-setup')).toHaveCount(0)
+  await page.getByTestId('ai-settings').click()
+  await page.getByTestId('ai-delete-key').click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.getByTestId('ai-setup')).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('mykeep-ai-key-v1'))).toBeNull()
 })
