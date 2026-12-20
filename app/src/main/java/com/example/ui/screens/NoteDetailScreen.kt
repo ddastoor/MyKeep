@@ -1818,24 +1818,55 @@ private fun NoteDetailContent(
 
             // Related notes, things the note mentions and suggested tags
             val insightTags by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+            val linkNote = { title: String ->
+                val link = "[[$title]]"
+                if (mode == NoteInteractionMode.EDIT) {
+                    pushUndoState()
+                    bodyDraft = if (bodyDraft.isBlank()) link else bodyDraft.trimEnd() + "\n" + link
+                } else {
+                    scope.launch {
+                        viewModel.repository.updateNote(noteId) { n -> n.copy(body = if (n.body.isBlank()) link else n.body.trimEnd() + "\n" + link) }
+                    }
+                }
+            }
             com.example.ui.components.NoteInsightsPanel(
                 details = currentDetails,
                 allNotes = allNotes,
                 tags = insightTags,
                 onOpenNote = ::openNoteById,
-                onLinkNote = { title ->
-                    val link = "[[$title]]"
-                    if (mode == NoteInteractionMode.EDIT) {
-                        pushUndoState()
-                        bodyDraft = if (bodyDraft.isBlank()) link else bodyDraft.trimEnd() + "\n" + link
-                    } else {
-                        scope.launch {
-                            viewModel.repository.updateNote(noteId) { n -> n.copy(body = if (n.body.isBlank()) link else n.body.trimEnd() + "\n" + link) }
-                        }
-                    }
-                },
+                onLinkNote = linkNote,
                 onAddTag = { tagId -> scope.launch { viewModel.repository.toggleTagOnNote(noteId, tagId, attach = true) } },
                 modifier = Modifier.padding(top = 8.dp),
+                deepInsights = {
+                    val tagPathOf = { id: String -> com.example.ai.AiTools.tagPath(id, insightTags) }
+                    val editable = !currentDetails.note.isTrashed
+                    com.example.ai.DeepInsightsSection(
+                        keys = viewModel.aiKeys,
+                        details = currentDetails.copy(note = currentDetails.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft), checklistItems = checklistDraft),
+                        allNotes = allNotes,
+                        noteTagPaths = currentDetails.tags.map { tagPathOf(it.id) },
+                        allTagPaths = insightTags.map { tagPathOf(it.id) }.distinct().sorted(),
+                        actions = com.example.ai.DeepInsightsActions(
+                            onOpenNote = ::openNoteById,
+                            onLinkNote = if (editable) linkNote else null,
+                            onAddTag = { path -> scope.launch { viewModel.addTagPathsToNote(noteId, listOf(path)) } },
+                            onSetReminder = { at -> viewModel.setAiReminder(noteId, at) },
+                            onAddTodos = if (!editable) null else { todos ->
+                                pushUndoState()
+                                if (noteTypeDraft == NoteType.CHECKLIST) {
+                                    checklistDraft = checklistDraft + todos.mapIndexed { i, t -> ChecklistItemEntity(noteId = noteId, text = t, sortOrder = checklistDraft.size + i) }
+                                } else {
+                                    bodyDraft = bodyDraft.trimEnd() + (if (bodyDraft.isNotBlank()) "\n\n" else "") + todos.joinToString("\n") { "- [ ] $it" }
+                                }
+                                commitEdits(recordVersion = true, label = "To-dos added by AI")
+                                viewModel.emitMessage("To-dos added. Undo it from History if you change your mind.")
+                            },
+                            onNewChecklist = { todos ->
+                                viewModel.createNoteFromAi("To-dos: ${titleDraft.ifBlank { "note" }}", "", todos, currentDetails.tags.map { it.id })
+                            },
+                        ),
+                    )
+                },
             )
 
             // Footer timestamp

@@ -190,7 +190,7 @@ fun CoverDialog(details: NoteWithDetails, onPick: (String?) -> Unit, onDismiss: 
 
 /**
  * Connections for the open note: related notes (with "Link it"), people, places, dates and other
- * things it mentions, and tags similar notes use.
+ * things it mentions, and tags similar notes use; with an AI key, ✨ Deeper insights on top.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -202,6 +202,8 @@ fun NoteInsightsPanel(
     onLinkNote: ((String) -> Unit)?,
     onAddTag: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    /** ✨ Deeper insights, shown first when the panel is open (only with an AI key). */
+    deepInsights: (@Composable () -> Unit)? = null,
 ) {
     var open by rememberSaveable(details.note.id) { mutableStateOf(false) }
     Surface(
@@ -219,6 +221,7 @@ fun NoteInsightsPanel(
                 Text("Locked and sensitive notes aren't analysed.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
                 return@Column
             }
+            deepInsights?.invoke()
             val me = remember(details) { INote.from(details) }
             val inotes = remember(allNotes) { allNotes.map(INote::from) }
             val related = remember(me, inotes, tags) { Insights.related(me, inotes, tags) }

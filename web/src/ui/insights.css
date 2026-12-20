@@ -60,3 +60,7 @@
 .applock .panel { text-align: center; max-width: 360px; }
 .clip-banner { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .doc-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 var(--sans); max-height: 50vh; overflow: auto; background: var(--surface-container); padding: 10px; border-radius: 8px; }
+
+/* ✨ Deeper insights (AI) inside the Insights panel */
+.deep-insights { border-left: 3px solid var(--primary); padding-left: 10px; }
+.deep-insights .deep-summary { margin: 4px 0 8px; font-style: italic; }

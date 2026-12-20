@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as prefsStore from '../insightsStore'
-import { noteColor, type Note } from '../model'
+import { newChecklistItem, noteColor, type Note } from '../model'
 import {
   DASHBOARD_CARDS, DASHBOARD_LABELS, TILE_SIZE, askGeminiPrompt, askMyKeep, buildGraph, dailySummary, dayKey, extractEntities, fitMap,
   fullText, habitDays, habitGrid, habitStats, isHabit, mapPoints, moveCard, noteStats, noteTitle, project, randomNote, relatedNotes,
@@ -13,6 +13,10 @@ import {
 import { Icon } from './Icon'
 import { Dialog, copyText, formatWhen, go, openNote } from './common'
 import { freshNotes } from './NoteEditor'
+import * as vault from '../ai/keyVault'
+import * as deep from '../ai/deepInsights'
+import { parseLocalTime } from '../ai/tools'
+import { AiUnlock } from './AiScreen'
 import './insights.css'
 
 // ---------------- Ask MyKeep ----------------
@@ -397,8 +401,13 @@ const ENTITY_LABELS: [keyof Entities, string][] = [
   ['people', 'People'], ['places', 'Places'], ['dates', 'Dates'], ['amounts', 'Amounts'], ['emails', 'Emails'], ['phones', 'Phones'], ['links', 'Links'], ['topics', 'Topics'],
 ]
 
-/** Related notes (with "link it"), suggested tags and what the note mentions. */
-export function NoteInsights({ note, onInsertLink }: { note: Note; onInsertLink?: (title: string) => void }) {
+/** Related notes (with "link it"), suggested tags and what the note mentions; ✨ Deeper insights with an AI key. */
+export function NoteInsights({ note, onInsertLink, onPatch }: {
+  note: Note
+  onInsertLink?: (title: string) => void
+  /** Saves a change to the note through the editor, as one version; absent when the note can't be edited. */
+  onPatch?: (patch: Partial<Note>, label: string) => Promise<void>
+}) {
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
   const [open, setOpen] = useState(false)
@@ -410,6 +419,7 @@ export function NoteInsights({ note, onInsertLink }: { note: Note; onInsertLink?
     <details className="insights" data-testid="note-insights" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary><Icon name="hub" size={18} />Insights: related notes, tags and mentions</summary>
       {open && <>
+        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} />
         <div className="insights-sec">
           <strong>Related notes</strong>
           {related.length === 0 ? <p className="muted small">No similar notes found.</p> : (
@@ -443,6 +453,156 @@ export function NoteInsights({ note, onInsertLink }: { note: Note; onInsertLink?
         )}
       </>}
     </details>
+  )
+}
+
+/**
+ * ✨ Deeper insights: only with an AI key, and only when tapped, so opening a note never spends
+ * quota. Shows a one-line summary, notes related in meaning, tags, dates and to-dos, each with a
+ * one-tap action. Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
+ */
+function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void> }) {
+  const ai = vault.useAiState()
+  const notes = store.useNotes()
+  const tags = store.useStore((s) => s.tags)
+  const [result, setResult] = useState<deep.DeepInsights | null>(() => deep.cached(note))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [wantUnlock, setWantUnlock] = useState(false)
+  const [addedTags, setAddedTags] = useState<string[]>([])
+  const [done, setDone] = useState<Set<string>>(new Set())
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => { if (!ai.unlocked) deep.clearCache() }, [ai.unlocked])
+
+  const run = async () => {
+    const cfg = vault.config()
+    if (!cfg) { setWantUnlock(true); return }
+    setWantUnlock(false)
+    setBusy(true)
+    setError('')
+    controller.current = new AbortController()
+    try {
+      const allTags = [...new Set(tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort()
+      const r = await deep.runDeepInsights(cfg, note, notes, note.tagIds.map((t) => store.tagPath(t).replace(/ › /g, '/')), allTags, controller.current.signal)
+      deep.remember(note, r)
+      setResult(r)
+      setAddedTags([])
+      setDone(new Set())
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setError((e as Error).message)
+    } finally {
+      setBusy(false)
+      controller.current = null
+    }
+  }
+  // Unlocking from here carries straight on with the request.
+  useEffect(() => { if (wantUnlock && ai.unlocked) void run() }, [wantUnlock, ai.unlocked]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!ai.sealed) return null
+  const byId = new Map(notes.map((n) => [n.id, n]))
+  const related = result?.related.filter((r) => byId.has(r.noteId)) ?? []
+  const mark = (k: string) => setDone((d) => new Set(d).add(k))
+  const addTag = async (path: string) => {
+    const tag = await store.ensureTagPath(path)
+    if (!tag) return
+    if (onPatch) await onPatch({ tagIds: [...new Set([...note.tagIds, tag.id])] }, 'Tag added by AI')
+    else await store.setNoteTags([note.id], tag.id, true)
+    setAddedTags((a) => [...a, path])
+  }
+  const addTodos = async (todos: string[]) => {
+    if (!onPatch) return
+    if (note.noteType === 'CHECKLIST') {
+      const items = [...note.checklist].sort((a, b) => a.sortOrder - b.sortOrder)
+      await onPatch({ checklist: [...items, ...todos.map((t, i) => newChecklistItem(t, { sortOrder: items.length + i }))] }, 'To-dos added by AI')
+    } else {
+      await onPatch({ body: `${note.body.replace(/\s+$/, '')}${note.body.trim() ? '\n\n' : ''}${todos.map((t) => `- [ ] ${t}`).join('\n')}` }, 'To-dos added by AI')
+    }
+    mark('todos')
+    store.toast('To-dos added. Undo it from History if you change your mind.')
+  }
+  const todosNote = async (todos: string[]) => {
+    const n = await store.createNote({
+      title: `To-dos: ${noteTitle(note)}`, noteType: 'CHECKLIST', tagIds: note.tagIds,
+      checklist: todos.map((t, i) => newChecklistItem(t, { sortOrder: i })),
+    }, 'AI: to-dos')
+    mark('todos')
+    store.toast('Saved as a new checklist', { label: 'Open', run: () => openNote(n.id) })
+  }
+  const setReminder = async (ms: number, key: string) => {
+    if (onPatch) await onPatch({ reminderTimeMillis: ms }, 'Reminder set by AI')
+    else await store.setReminders([note.id], ms)
+    mark(key)
+    store.toast(`Reminder set for ${new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`)
+  }
+
+  return (
+    <div className="insights-sec deep-insights" data-testid="deep-insights">
+      {!result && !busy && (
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button type="button" className="btn tonal" data-testid="deep-insights-run" onClick={() => void run()}><Icon name="sparkle" size={18} />Deeper insights</button>
+          <span className="muted small">Uses your AI key to find notes related in meaning, tags, a summary, dates and to-dos. Locked notes are never sent.</span>
+        </div>
+      )}
+      {wantUnlock && !ai.unlocked && <AiUnlock compact />}
+      {busy && <p role="status" className="small" data-testid="deep-insights-busy"><span className="ai-dots" aria-hidden="true" /> Reading your notes… <button type="button" className="btn text sm" onClick={() => controller.current?.abort()}>Stop</button></p>}
+      {error && <p className="error-text small" role="alert" data-testid="deep-insights-error">{error}</p>}
+      {result && !busy && (
+        <div data-testid="deep-insights-result">
+          <div className="row" style={{ alignItems: 'center', gap: 8 }}>
+            <strong className="row" style={{ flex: 1, gap: 6, alignItems: 'center' }}><Icon name="sparkle" size={16} />Deeper insights</strong>
+            <button type="button" className="btn text sm" data-testid="deep-insights-refresh" onClick={() => void run()}>Refresh</button>
+          </div>
+          {result.summary && <p className="deep-summary" data-testid="deep-summary">{result.summary}</p>}
+          {related.length > 0 && <>
+            <span className="muted small">Related in meaning</span>
+            <ul className="dash-list" data-testid="deep-related">{related.map((r) => {
+              const n = byId.get(r.noteId)!
+              return (
+                <li key={r.noteId}>
+                  <button type="button" className="md-note-link" onClick={() => openNote(n.id)}>{noteTitle(n)}</button>
+                  {r.why && <span className="muted small"> · {r.why}</span>}
+                  {onInsertLink && n.title.trim() && <button type="button" className="btn text sm" onClick={() => onInsertLink(n.title.trim())}>Link it</button>}
+                </li>
+              )
+            })}</ul>
+          </>}
+          {result.tags.length > 0 && <>
+            <span className="muted small">Suggested tags</span>
+            <div className="chips" data-testid="deep-tags">{result.tags.map((t) => {
+              const added = addedTags.includes(t)
+              return <button key={t} type="button" className={`chip${added ? ' selected' : ''}`} disabled={added} onClick={() => void addTag(t)}><Icon name={added ? 'check' : 'add'} size={16} />{t}</button>
+            })}</div>
+          </>}
+          {result.dates.length > 0 && <div data-testid="deep-dates" style={{ marginTop: 6 }}>
+            <span className="muted small">Dates</span>
+            {result.dates.map((d, i) => {
+              const ms = parseLocalTime(d.at)
+              const key = `date${i}`
+              return (
+                <div key={key} className="row small" style={{ gap: 8, alignItems: 'center', margin: '2px 0' }}>
+                  <span style={{ flex: 1 }}><b>{d.what || 'Date'}</b> · {ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : d.at}</span>
+                  {ms && ms > Date.now() && (done.has(key)
+                    ? <span className="muted small">Reminder set</span>
+                    : <button type="button" className="btn text sm" data-testid="deep-set-reminder" onClick={() => void setReminder(ms, key)}><Icon name="alarm" size={16} />Remind me</button>)}
+                </div>
+              )
+            })}
+          </div>}
+          {result.todos.length > 0 && <div data-testid="deep-todos" style={{ marginTop: 6 }}>
+            <span className="muted small">To-dos</span>
+            <ul className="dash-list" style={{ marginTop: 2 }}>{result.todos.map((t) => <li key={t} className="small">{t}</li>)}</ul>
+            {done.has('todos') ? <span className="muted small">Added.</span> : (
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {onPatch && <button type="button" className="btn text sm" data-testid="deep-todos-add" onClick={() => void addTodos(result.todos)}>Add to this note</button>}
+                <button type="button" className="btn text sm" data-testid="deep-todos-new" onClick={() => void todosNote(result.todos)}>New checklist</button>
+              </div>
+            )}
+          </div>}
+          {!result.summary && !related.length && !result.tags.length && !result.dates.length && !result.todos.length && <p className="muted small">The AI found nothing more to add.</p>}
+        </div>
+      )}
+    </div>
   )
 }
 

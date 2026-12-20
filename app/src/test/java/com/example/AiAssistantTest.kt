@@ -287,6 +287,87 @@ class AiAssistantTest {
         assertTrue(AiPresets.buildPrompt(AiPreset.TRANSLATE, "Hindi", emptyList()).contains("into Hindi"))
     }
 
+    // ---------------- Deeper insights ----------------
+
+    @Test
+    fun `deeper insights never send locked notes, map short ids back and drop unknown ones`() = runBlocking {
+        val goa = repo.createNote(title = "Goa trip", body = "Flights on 12 March 2099. Pay the hotel deposit.")
+        val beach = repo.createNote(title = "Beach packing", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Sunscreen", false), ChecklistSnapshotItem("Towel", false)))
+        val locked = repo.createNote(title = "Passport number", body = "X123", isLocked = true)
+        val all = repo.getAllNotesOnce()
+        val me = all.first { it.note.id == goa }
+        val cands = com.example.ai.AiDeepInsights.candidates(me, all)
+        assertEquals(listOf(beach), cands.map { it.note.note.id })
+        val input = com.example.ai.AiDeepInsights.buildInput("Title: Goa trip", cands)
+        assertTrue(input.contains("n1 | Beach packing | Sunscreen Towel"))
+        assertFalse(input.contains(beach))
+        assertFalse(input.contains("Passport"))
+
+        val parsed = com.example.ai.AiDeepInsights.parse(
+            "```json\n{\"summary\":\"A Goa trip.\",\"related\":[{\"id\":\"n1\",\"why\":\"same trip\"},{\"id\":\"n7\"},{\"id\":\"n1\"}],\"tags\":[\"#Travel\",\"goa\"],\"dates\":[{\"what\":\"Flights\",\"at\":\"2099-03-12T09:00\"},{\"what\":\"x\"}],\"todos\":[\"Pay deposit\",{\"text\":\"Pack\"}]}\n```",
+            cands, listOf("Goa"),
+        )!!
+        assertEquals("A Goa trip.", parsed.summary)
+        assertEquals(listOf(beach to "same trip"), parsed.related)
+        assertEquals(listOf("Travel"), parsed.tags)
+        assertEquals(listOf("Flights" to "2099-03-12T09:00"), parsed.dates)
+        assertEquals(listOf("Pay deposit", "Pack"), parsed.todos)
+        assertNull(com.example.ai.AiDeepInsights.parse("no json", cands))
+
+        // A locked note is refused before anything is sent; a normal one is one JSON request.
+        val sent = fakeHttp(geminiText("{\"summary\":\"Trip\",\"related\":[{\"id\":\"n1\",\"why\":\"packing\"}],\"tags\":[],\"dates\":[],\"todos\":[]}"))
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.run(cfg, all.first { it.note.id == locked }, all, emptyList(), emptyList()) }.isFailure)
+        assertEquals(0, sent.size)
+        val r = com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList())
+        assertEquals(listOf(beach to "packing"), r.related)
+        assertEquals(1, sent.size)
+        assertEquals("application/json", sent[0].getJSONObject("generationConfig").getString("responseMimeType"))
+        assertFalse(sent[0].toString().contains("Passport"))
+    }
+
+    @Test
+    fun `the Deeper insights button asks only when tapped and offers one-tap actions`() {
+        val keys = keyStore()
+        val goa = runBlocking { repo.createNote(title = "Goa trip", body = "Flights on 12 March 2099. Pay the hotel deposit.") }
+        val beach = runBlocking { repo.createNote(title = "Beach packing", body = "Sunscreen, towel") }
+        val all = runBlocking { repo.getAllNotesOnce() }
+        val sent = fakeHttp(geminiText(JSONObject()
+            .put("summary", "Plans for a beach trip to Goa.")
+            .put("related", JSONArray().put(JSONObject().put("id", "n1").put("why", "packing for the same trip")))
+            .put("tags", JSONArray().put("Travel"))
+            .put("dates", JSONArray().put(JSONObject().put("what", "Flights").put("at", "2099-03-12T09:00")))
+            .put("todos", JSONArray().put("Pay the hotel deposit")).toString()))
+        val tags = mutableListOf<String>()
+        val reminders = mutableListOf<Long>()
+        val todos = mutableListOf<List<String>>()
+        val actions = com.example.ai.DeepInsightsActions(
+            onOpenNote = {}, onLinkNote = {}, onAddTag = { tags += it }, onSetReminder = { reminders += it },
+            onAddTodos = { todos += it }, onNewChecklist = {},
+        )
+        composeRule.setContent {
+            com.example.ai.DeepInsightsSection(keys, all.first { it.note.id == goa }, all, emptyList(), emptyList(), actions)
+        }
+        // No key: nothing shows.
+        composeRule.onNodeWithTag("deep_insights").assertDoesNotExist()
+        composeRule.runOnIdle { keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345") }
+        composeRule.onNodeWithTag("deep_insights_run").assertExists()
+        assertEquals(0, sent.size)
+        composeRule.onNodeWithTag("deep_insights_run").performClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_summary").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("Plans for a beach trip to Goa.").assertExists()
+        composeRule.onNodeWithTag("deep_related_$beach").assertExists()
+        composeRule.onNodeWithTag("deep_tag_Travel").performClick()
+        composeRule.onNodeWithTag("deep_set_reminder").performClick()
+        composeRule.onNodeWithTag("deep_todos_add").performClick()
+        composeRule.onNodeWithTag("deep_todos_done").assertExists()
+        composeRule.onNodeWithText("Reminder set").assertExists()
+        assertEquals(listOf("Travel"), tags)
+        assertEquals(1, reminders.size)
+        assertEquals(listOf(listOf("Pay the hotel deposit")), todos)
+        assertEquals(1, sent.size)
+    }
+
     // ---------------- Key storage ----------------
 
     @Test

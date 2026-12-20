@@ -152,3 +152,53 @@ test('✨ in a note previews a result and replaces the text', async ({ page }) =
   await expect(page.getByTestId('ai-note-dialog')).toHaveCount(0)
   await expect(page.getByTestId('note-editor')).toContainText('Flights Friday')
 })
+
+test('✨ Deeper insights in a note: unlocks, then shows related-in-meaning notes, tags, dates and to-dos', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Beach packing', 'Sunscreen, towel, hat')
+  await newTextNote(page, 'Goa trip', 'Flights on 12 March 2099. Pay the hotel deposit.')
+  // Without a key the panel has no AI button.
+  await card(page, 'Goa trip').click()
+  await page.getByTestId('note-insights').locator('summary').click()
+  await expect(page.getByTestId('related-notes').or(page.getByText('No similar notes found.'))).toBeVisible()
+  await expect(page.getByTestId('deep-insights')).toHaveCount(0)
+  await page.getByTestId('editor-back').click()
+
+  const sent = await mockGemini(page, [text(JSON.stringify({
+    summary: 'Plans for a beach trip to Goa in March.',
+    related: [{ id: 'n1', why: 'packing for the same trip' }],
+    tags: ['Travel'],
+    dates: [{ what: 'Flights', at: '2099-03-12T09:00' }],
+    todos: ['Pay the hotel deposit'],
+  }))])
+  await addKey(page)
+  await page.getByTestId('ai-lock').click()
+  await page.goto('./#/notes')
+  await card(page, 'Goa trip').click()
+  await page.getByTestId('note-insights').locator('summary').click()
+  // Nothing is sent until the button is pressed; a locked key asks for the password first.
+  await page.getByTestId('deep-insights-run').click()
+  expect(sent).toHaveLength(0)
+  await page.getByTestId('ai-password').fill('secret123')
+  await page.getByTestId('ai-unlock-submit').click()
+  await expect(page.getByTestId('deep-summary')).toHaveText('Plans for a beach trip to Goa in March.')
+  await expect(page.getByTestId('deep-related')).toContainText('Beach packing')
+  await expect(page.getByTestId('deep-related')).toContainText('packing for the same trip')
+  expect(sent).toHaveLength(1)
+  expect(JSON.stringify(sent[0])).toContain('n1 | Beach packing | Sunscreen, towel, hat')
+
+  await page.getByTestId('deep-tags').getByRole('button', { name: 'Travel' }).click()
+  await expect(page.getByTestId('deep-tags').getByRole('button', { name: 'Travel' })).toBeDisabled()
+  await page.getByTestId('deep-set-reminder').click()
+  await expect(page.getByTestId('deep-dates')).toContainText('Reminder set')
+  await page.getByTestId('deep-todos-add').click()
+  await expect(page.getByTestId('deep-todos')).toContainText('Added.')
+  await settle(page)
+  await page.getByTestId('editor-back').click()
+  await expect(card(page, 'Goa trip')).toContainText('Pay the hotel deposit')
+
+  // The note changed since, so the old answer is out of date and the button is offered again.
+  await card(page, 'Goa trip').click()
+  await page.getByTestId('note-insights').locator('summary').click()
+  await expect(page.getByTestId('deep-insights-run')).toBeVisible()
+})

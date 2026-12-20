@@ -788,7 +788,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           )}
           {!focus && !draft.isTrashed && <NoteInsights note={draft} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
             ? { checklist: [...items, newChecklistItem(`[[${t}]]`, { sortOrder: items.length })] }
-            : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined} />}
+            : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined}
+            onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} />}
           <p className="note-stats" data-testid="note-stats">{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.characters} character{stats.characters === 1 ? '' : 's'} · {stats.readingMinutes < 1 ? 'under a minute' : `${stats.readingMinutes} min`} to read</p>
         </div>
 
