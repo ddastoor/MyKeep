@@ -34,7 +34,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.font.FontStyle
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,7 +137,7 @@ fun DeepInsightsSection(
                     Text("Deeper insights", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
                 }
-                r.summary?.let { Text(it, fontStyle = FontStyle.Italic, modifier = Modifier.testTag("deep_summary")) }
+                r.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("deep_summary")) }
                 val byId = allNotes.associateBy { it.note.id }
                 val related = r.related.filter { byId.containsKey(it.first) }
                 if (related.isNotEmpty()) {
