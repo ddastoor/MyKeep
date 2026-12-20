@@ -120,7 +120,7 @@ test('dashboard, habits, journal, stats, graph and map', async ({ page }, info) 
 test('reminder dialog offers follow-ups', async ({ page }) => {
   await fresh(page)
   await seed(page)
-  await page.getByRole('button', { name: 'Home wifi', exact: true }).click()
+  await page.getByRole('article', { name: 'Home wifi', exact: true }).click()
   await page.getByTestId('mode-edit').click()
   await page.getByRole('button', { name: 'Time reminder' }).click()
   await page.getByTestId('follow-up-chips').getByRole('button', { name: 'In 1 week' }).click()
@@ -148,7 +148,7 @@ function tinyPdf(text: string): Buffer {
 test('PDF and document attachments are searchable', async ({ page }, info) => {
   await fresh(page)
   await seed(page)
-  await page.getByRole('button', { name: 'Home wifi', exact: true }).click()
+  await page.getByRole('article', { name: 'Home wifi', exact: true }).click()
   await page.getByTestId('mode-edit').click()
   await page.getByTestId('file-input').setInputFiles([
     { name: 'manual.pdf', mimeType: 'application/pdf', buffer: tinyPdf('Zebra router manual') },
@@ -190,18 +190,18 @@ test('encrypted backup round trip', async ({ page }) => {
 test('covers and custom order', async ({ page }, info) => {
   await fresh(page)
   await seed(page)
-  await page.getByRole('button', { name: 'Goa trip', exact: true }).click()
+  await page.getByRole('article', { name: 'Goa trip', exact: true }).click()
   await page.getByTestId('editor-more').click()
   await page.getByTestId('menu-cover').click()
   await page.getByTestId('cover-ocean').click()
   await page.getByTestId('editor-back').click()
-  await expect(page.getByRole('button', { name: 'Goa trip', exact: true }).getByTestId('card-cover')).toBeVisible()
+  await expect(page.getByRole('article', { name: 'Goa trip', exact: true }).getByTestId('card-cover')).toBeVisible()
   await page.getByTestId('sort-chip').click()
   await page.getByTestId('sort-custom').click()
   const titles = () => page.getByTestId('note-grid').getByTestId('note-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
   const before = await titles()
   const last = before[before.length - 1]!
-  await page.getByRole('button', { name: last, exact: true }).getByRole('button', { name: 'Select note' }).click()
+  await page.getByRole('article', { name: last, exact: true }).getByRole('button', { name: 'Select note' }).click()
   await page.getByTestId('move-earlier').click()
   await expect.poll(async () => (await titles()).indexOf(last)).toBe(before.length - 2)
   await page.getByRole('button', { name: 'Cancel selection' }).click()
