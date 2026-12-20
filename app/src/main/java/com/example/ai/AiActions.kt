@@ -40,6 +40,8 @@ object AiActions {
         AiAction("tag_tools", "rename", "Tags", "Rename my tag …"),
         AiAction("tag_tools", "move", "Tags", "Put my Recipes tag under Home"),
         AiAction("tag_tools", "delete", "Tags", "Delete tags that no note uses"),
+        AiAction("tag_tools", "create", "Tags", "Make a tag Work/Projects/2026"),
+        AiAction("tag_tools", "merge", "Tags", "Merge the tag Recipes into Cooking"),
         AiAction("trash_tools", "delete_forever", "History & trash", "Delete the notes in my trash that are older than a month for good"),
         AiAction("trash_tools", "empty_trash", "History & trash", "Empty my trash"),
         AiAction("note_history", "list", "History & trash", "Show the history of my latest note"),
@@ -95,6 +97,7 @@ object AiActions {
         AiAction("shared_lists", "sync", "Places & sharing", "Sync my shared lists now"),
         AiAction("shared_lists", "stop", "Places & sharing", "Stop sharing my party checklist"),
         AiAction("summarize_notes", null, "Merge & split", "Summarise the selected notes into one note"),
+        AiAction("organize_overview", null, "Tags", "Give me an overview of how my notes and tags are organised"),
     )
 
     /** The presets of every action, in list order, each once. */

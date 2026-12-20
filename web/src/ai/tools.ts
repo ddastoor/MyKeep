@@ -7,7 +7,7 @@
 import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
 import { dayKey, fullText, habitDays, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
-import { combine } from '../domain/mergeSuggestions'
+import { combine, suggest } from '../domain/mergeSuggestions'
 import { COVER_GRADIENTS } from '../domain/insights'
 import type { SavedSearch } from '../domain/timeSavers'
 import type { ToolCall, ToolSpec } from './providers'
@@ -75,6 +75,10 @@ export interface Approval {
   lines: string[]
   /** A plan's button says "Run the doable steps"; other approvals say "Apply". */
   kind?: 'change' | 'plan' | 'question'
+  /** For a plan: which lines can be ticked (steps that can run). */
+  pickable?: boolean[]
+  /** For a plan: which lines the user left ticked (filled in by the card; all ticked when absent). */
+  picked?: boolean[]
   /** Button labels for a question (e.g. "Move them to Trash" / "Keep them"). */
   yes?: string
   no?: string
@@ -103,6 +107,10 @@ export interface TurnEffects {
   templatesCreated?: string[]
   /** Pins in tags this turn toggled (Undo toggles them back). */
   pinToggles?: { noteId: string; tagId: string }[]
+  /** Tags this turn deleted (merged away), with their path, so Undo can make them again. */
+  tagsDeleted?: { tag: Tag; path: string }[]
+  /** Tags this turn made; Undo removes them again when nothing uses them. */
+  tagsCreated?: string[]
   /** Saved searches as they were before this turn changed them. */
   searchesBefore?: SavedSearch[]
   /** Settings as they were before this turn changed them. */
@@ -119,7 +127,7 @@ const colorKeys = NOTE_COLORS.map((c) => c.key)
 export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists'] as const
 export const CHECKLIST_ACTIONS = ['uncheck_all', 'check_all', 'delete_checked', 'checked_to_bottom', 'sort_az'] as const
 export const NOTE_ACTIONS = ['duplicate', 'lock'] as const
-export const TAG_ACTIONS = ['rename', 'move', 'delete'] as const
+export const TAG_ACTIONS = ['create', 'rename', 'move', 'merge', 'delete'] as const
 export const TRASH_ACTIONS = ['delete_forever', 'empty_trash'] as const
 export const HISTORY_ACTIONS = ['list', 'restore'] as const
 export const TEMPLATE_ACTIONS = ['list', 'use', 'save'] as const
@@ -156,10 +164,11 @@ export const TOOLS: ToolSpec[] = [
       properties: {
         query: { type: 'string', description: 'Words to look for. Try synonyms or another language if nothing is found.' },
         tag: { type: 'string', description: 'Only notes with this tag (or its sub-tags)' },
+        untagged: { type: 'boolean', description: 'Only notes without any tag (true) or with at least one (false)' },
         where: { type: 'string', enum: ['notes', 'archive', 'trash', 'all'], description: 'notes = main list (default), archive, trash, or all but trash' },
         has_reminder: { type: 'boolean', description: 'Only notes with (true) or without (false) a time reminder' },
         type: { type: 'string', enum: ['text', 'checklist'] },
-        limit: { type: 'integer', description: 'Most results to return, default 10, at most 25' },
+        limit: { type: 'integer', description: 'Most results to return, default 10, at most 50' },
       },
     },
   },
@@ -211,7 +220,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'tag_notes',
     description: 'Add and/or remove tags on notes. New tags are created.',
-    parameters: { type: 'object', properties: { ids: IDS, add: STRS('Tags to add'), remove: STRS('Tags to remove') }, required: ['ids'] },
+    parameters: { type: 'object', properties: { ids: IDS, add: STRS('Tags to add, as Parent/Child paths'), remove: STRS('Tags to remove'), clear: { type: 'boolean', description: 'Remove every tag first' } }, required: ['ids'] },
   },
   {
     name: 'set_reminder',
@@ -239,6 +248,11 @@ export const TOOLS: ToolSpec[] = [
       },
       required: ['ids'],
     },
+  },
+  {
+    name: 'organize_overview',
+    description: 'An overview for reorganising: the tag tree with note counts, empty tags, tags with similar names, very big tags, untagged notes, and groups of notes that look like duplicates or belong together. Use it before suggesting a reorganisation.',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'summarize_notes',
@@ -328,10 +342,10 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'tag_tools',
-    description: 'rename a tag (name), move it under another tag (parent; empty for the top level), or delete it (notes keep their other tags, sub-tags move up). Deleting asks the user first and can\'t be undone.',
+    description: 'Tags can nest (Parent/Child/Grandchild). create: a tag path (tag), with any missing parents. rename a tag (name). move it under another tag (parent; empty for the top level), with its sub-tags. merge it into another tag (into, made if missing): its notes get that tag and its sub-tags move under it. delete it (notes keep their other tags, sub-tags move up; asks the user first). All can be undone.',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: [...TAG_ACTIONS] }, tag: { type: 'string', description: 'The tag, as Parent/Child or just its name' }, name: { type: 'string', description: 'New name for rename' }, parent: { type: 'string', description: 'For move: the new parent tag, or empty for the top level' } },
+      properties: { action: { type: 'string', enum: [...TAG_ACTIONS] }, tag: { type: 'string', description: 'The tag, as Parent/Child or just its name' }, name: { type: 'string', description: 'New name for rename' }, parent: { type: 'string', description: 'For move: the new parent tag, or empty for the top level' }, into: { type: 'string', description: 'For merge: the tag to merge into' } },
       required: ['action', 'tag'],
     },
   },
@@ -503,7 +517,7 @@ function summary(n: Note, port: NotesPort, words: string[] = []) {
 /** Searches the readable notes; private notes are only counted. */
 export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
   const where = str(args.where) ?? 'notes'
-  const limit = Math.max(1, Math.min(25, Number(args.limit) || 10))
+  const limit = Math.max(1, Math.min(50, Number(args.limit) || 10))
   const all = port.notes()
   const inScope = (n: Note) => where === 'trash' ? n.isTrashed : where === 'archive' ? n.isArchived && !n.isTrashed : where === 'all' ? !n.isTrashed : !n.isArchived && !n.isTrashed
   const scoped = all.filter(inScope)
@@ -518,6 +532,7 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
     wanted.forEach((t) => add(t.id))
     list = list.filter((n) => n.tagIds.some((t) => ids.has(t)))
   }
+  if (typeof args.untagged === 'boolean') list = list.filter((n) => (n.tagIds.length === 0) === args.untagged)
   if (typeof args.has_reminder === 'boolean') list = list.filter((n) => (n.reminderTimeMillis != null) === args.has_reminder)
   if (args.type === 'checklist') list = list.filter((n) => n.noteType === 'CHECKLIST')
   if (args.type === 'text') list = list.filter((n) => n.noteType !== 'CHECKLIST')
@@ -620,6 +635,58 @@ function positions(v: unknown, count: number, taken = new Set<number>()): number
   }
   return out
 }
+/** Runs [make] and records the tags it created, so Undo can remove them again. */
+async function trackTags<T>(fx: TurnEffects, port: NotesPort, make: () => Promise<T>): Promise<T> {
+  const before = new Set(port.tags().map((t) => t.id))
+  const out = await make()
+  const made = port.tags().filter((t) => !before.has(t.id)).map((t) => t.id)
+  if (made.length) (fx.tagsCreated ??= []).push(...made)
+  return out
+}
+/** Deletes a tag, remembering its notes and its path so Undo can bring it back. */
+async function deleteTagUndoably(fx: TurnEffects, port: NotesPort, tag: Tag): Promise<number> {
+  let locked = 0
+  for (const n of port.notes().filter((x) => x.tagIds.includes(tag.id))) {
+    if (hidden(port, n)) { locked++; continue }
+    await remember(fx, n, port)
+  }
+  for (const c of port.tags().filter((t) => t.parentId === tag.id)) rememberTag(fx, c)
+  ;(fx.tagsDeleted ??= []).push({ tag: { ...tag }, path: port.tagPath(tag.id).replace(/ › /g, '/') })
+  await port.deleteTag(tag.id)
+  return locked
+}
+const SIMILAR = (x: string) => x.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '').replace(/(es|s)$/, '')
+function editDistance(x: string, y: string): number {
+  const d = Array.from({ length: x.length + 1 }, (_, i) => [i, ...Array(y.length).fill(0)])
+  for (let j = 1; j <= y.length; j++) d[0][j] = j
+  for (let i = 1; i <= x.length; i++) for (let j = 1; j <= y.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1))
+  return d[x.length][y.length]
+}
+/** What a reorganisation could start from; the same shape on Android. */
+export function organizeOverview(port: NotesPort) {
+  const notes = port.notes().filter((n) => !n.isTrashed && !hidden(port, n) && n.sourceFingerprint !== HABIT_FINGERPRINT)
+  const tags = port.tags()
+  const path = (id: string) => port.tagPath(id).replace(/ › /g, '/')
+  const below = (id: string): Set<string> => { const out = new Set([id]); let grew = true; while (grew) { grew = false; for (const t of tags) if (t.parentId && out.has(t.parentId) && !out.has(t.id)) { out.add(t.id); grew = true } } return out }
+  const tree = tags.map((t) => { const sub = below(t.id); return { tag: path(t.id), notes: notes.filter((n) => n.tagIds.includes(t.id)).length, with_subtags: notes.filter((n) => n.tagIds.some((x) => sub.has(x))).length, subtags: sub.size - 1 } }).sort((x, y) => x.tag.localeCompare(y.tag))
+  const similar: string[][] = []
+  for (let i = 0; i < tags.length; i++) for (let j = i + 1; j < tags.length; j++) {
+    const x = SIMILAR(tags[i].name), y = SIMILAR(tags[j].name)
+    if (x && (x === y || (Math.min(x.length, y.length) >= 5 && editDistance(x, y) <= 1))) similar.push([path(tags[i].id), path(tags[j].id)])
+  }
+  const untagged = notes.filter((n) => !n.isArchived && n.tagIds.length === 0)
+  const groups = suggest(notes.filter((n) => !n.isArchived), tags).slice(0, 10)
+  return {
+    notes: notes.length,
+    tags: tree,
+    empty_tags: tree.filter((t) => t.with_subtags === 0).map((t) => t.tag),
+    similar_tags: similar.slice(0, 20),
+    big_tags: tree.filter((t) => t.notes > 40).map((t) => t.tag),
+    untagged: { count: untagged.length, notes: untagged.slice(0, 40).map((n) => ({ id: n.id, title: title(n), snippet: short(n.body || n.checklist.map((c) => c.text).join(', '), 70) })) },
+    related_groups: groups.map((g) => ({ why: g.reason, ids: g.notes.map((n) => n.id), titles: g.notes.map(title) })),
+  }
+}
+
 function rememberTag(fx: TurnEffects, tag: Tag) {
   fx.tagsBefore ??= []
   if (!fx.tagsBefore.some((t) => t.id === tag.id)) fx.tagsBefore.push({ ...tag })
@@ -690,6 +757,13 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
       case 'tag_tools': {
         const action = String(a.action ?? '')
         const wanted = str(a.tag)?.trim() ?? ''
+        if (action === 'create') {
+          if (!wanted) return { error: 'Give the tag path, e.g. Work/Projects.' }
+          const made = await trackTags(fx, port, () => port.ensureTag(wanted))
+          if (!made) return { error: 'That tag couldn\'t be made.' }
+          fx.actions.push(`Made the tag ${port.tagPath(made.id).replace(/ › /g, '/')}`)
+          return { created: port.tagPath(made.id).replace(/ › /g, '/') }
+        }
         const [tag] = findTagIds(port, [wanted]).map((id) => port.tags().find((t) => t.id === id)!)
         if (!tag) return { error: `No tag called ${wanted}. Use list_tags.` }
         const path = port.tagPath(tag.id).replace(/ › /g, '/')
@@ -705,7 +779,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
           const parentName = str(a.parent)?.trim() ?? ''
           let parentId: string | null = null
           if (parentName) {
-            const p = await port.ensureTag(parentName)
+            const p = await trackTags(fx, port, () => port.ensureTag(parentName))
             if (!p) return { error: 'That parent tag couldn\'t be made.' }
             parentId = p.id
             let cur: Tag | undefined = p
@@ -716,11 +790,33 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
           fx.actions.push(parentName ? `Moved the tag ${path} under ${parentName}` : `Moved the tag ${path} to the top level`)
           return { moved: port.tagPath(tag.id).replace(/ › /g, '/') }
         }
+        if (action === 'merge') {
+          const intoName = str(a.into)?.trim() ?? ''
+          if (!intoName) return { error: 'Give the tag to merge into.' }
+          const [existing] = findTagIds(port, [intoName])
+          const target = existing ? port.tags().find((t) => t.id === existing)! : await trackTags(fx, port, () => port.ensureTag(intoName))
+          if (!target) return { error: 'That tag couldn\'t be made.' }
+          let cur: Tag | undefined = target
+          while (cur) { if (cur.id === tag.id) return { error: 'A tag can\'t merge into itself or its own sub-tag.' }; cur = port.tags().find((t) => t.id === cur!.parentId) }
+          const into = port.tagPath(target.id).replace(/ › /g, '/')
+          const notes = port.notes().filter((n) => n.tagIds.includes(tag.id) && !hidden(port, n))
+          const subs = port.tags().filter((t) => t.parentId === tag.id)
+          if (!(await askWith(confirm, fx, { title: `Merge the tag ${path} into ${into}?`, lines: [`${plural(notes.length, 'note')} get ${into} instead.`, ...(subs.length ? [`${plural(subs.length, 'sub-tag')} move under ${into}.`] : []), `${path} is then removed.`] }))) return DECLINED
+          for (const n of notes) {
+            await remember(fx, n, port)
+            await port.save({ ...n, tagIds: [...new Set(n.tagIds.map((x) => (x === tag.id ? target.id : x)))] }, 'Tags merged by AI')
+          }
+          for (const c of subs) { rememberTag(fx, c); await port.updateTag(c.id, { parentId: target.id }) }
+          const locked = await deleteTagUndoably(fx, port, port.tags().find((t) => t.id === tag.id) ?? tag)
+          if (locked) (fx.permanent ??= []).push(`the tag ${path} on ${plural(locked, 'locked note')}`)
+          fx.actions.push(`Merged the tag ${path} into ${into} (${plural(notes.length, 'note')})`)
+          return { merged: path, into, notes: notes.length }
+        }
         if (action === 'delete') {
           const count = port.notes().filter((n) => n.tagIds.includes(tag.id)).length
-          if (!(await askWith(confirm, { ...fx, planApproved: false }, { title: `Delete the tag ${path}?`, lines: [`${plural(count, 'note')} keep their other tags; sub-tags move up a level.`, 'Undo can\'t bring the tag back.'] }))) return DECLINED
-          await port.deleteTag(tag.id)
-          ;(fx.permanent ??= []).push(`Deleted the tag ${path}`)
+          if (!(await askWith(confirm, { ...fx, planApproved: false }, { title: `Delete the tag ${path}?`, lines: [`${plural(count, 'note')} keep their other tags; sub-tags move up a level.`] }))) return DECLINED
+          const locked = await deleteTagUndoably(fx, port, tag)
+          if (locked) (fx.permanent ??= []).push(`the tag ${path} on ${plural(locked, 'locked note')}`)
           fx.actions.push(`Deleted the tag ${path}`)
           return { deleted: path }
         }
@@ -1095,12 +1191,18 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         const runnable = steps.filter((p) => p.doable || p.workaround)
         const lines = steps.map((p) => p.doable ? `✓ ${p.step}` : `✗ ${p.step}${p.why ? ` (${p.why})` : ''}${p.workaround ? `. Instead: ${p.workaround}` : ''}`)
         if (!runnable.length) return { approved: false, message: 'None of these steps can be done. Tell the user in one plain line what the app can\'t do yet; it is on their AI wish list.', wish_list: cant.map((p) => p.step) }
-        const ok = confirm ? await confirm({ kind: 'plan', title: cant.length ? `I can do ${runnable.length} of ${steps.length} steps` : `Plan: ${plural(steps.length, 'step')}`, lines }) : true
+        const approval: Approval = { kind: 'plan', title: cant.length ? `I can do ${runnable.length} of ${steps.length} steps` : `Plan: ${plural(steps.length, 'step')}`, lines, pickable: steps.map((p) => runnable.includes(p)) }
+        const ok = confirm ? await confirm(approval) : true
         if (!ok) return DECLINED
+        // The card lets the user untick steps; only the ticked ones run.
+        const ticked = runnable.filter((p) => approval.picked?.[steps.indexOf(p)] !== false)
+        const unticked = runnable.filter((p) => !ticked.includes(p))
+        if (!ticked.length) return DECLINED
         fx.planApproved = true
         return {
           approved: true,
-          do_now: runnable.map((p) => (p.doable ? p.step : p.workaround)),
+          do_now: ticked.map((p) => (p.doable ? p.step : p.workaround)),
+          ...(unticked.length ? { user_unticked: unticked.map((p) => p.step), note: 'The user unticked these; don\'t do them.' } : {}),
           ...(cant.length ? { skip: cant.filter((p) => !p.workaround).map((p) => p.step), message: 'Do only do_now. In your reply say in one plain line which steps were skipped and that they are on the AI wish list.' } : {}),
         }
       }
@@ -1137,6 +1239,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         fx.actions.push(`Merged ${notes.length} notes into ${quote(merged)}${keep ? '' : '; the originals are in the trash'}`)
         return { merged: detail(merged, port), originals: keep ? 'kept' : 'moved to trash' }
       }
+      case 'organize_overview': return organizeOverview(port)
       case 'summarize_notes': {
         const ids = [...new Set(strs(a.ids))]
         if (!ids.length) return { error: 'Give the note ids to summarise.' }
@@ -1322,20 +1425,22 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
       case 'tag_notes': {
         const add = strs(a.add)
         const remove = strs(a.remove)
-        const addIds = await tagIds(port, add)
+        const addIds = await trackTags(fx, port, () => tagIds(port, add))
         const removeIds = findTagIds(port, remove)
         const done: string[] = []
         for (const id of strs(a.ids)) {
           const n = readable(port, id)
           if (typeof n === 'string') continue
           await remember(fx, n, port)
-          const tags = [...new Set([...n.tagIds.filter((t) => !removeIds.includes(t)), ...addIds])]
+          const tags = [...new Set([...(a.clear === true ? [] : n.tagIds.filter((t) => !removeIds.includes(t))), ...addIds])]
+          if (tags.length === n.tagIds.length && tags.every((t) => n.tagIds.includes(t))) continue
           await port.save({ ...n, tagIds: tags }, 'Tagged by AI')
           addSource(fx, n.id)
           done.push(quote(n))
         }
-        if (!done.length) return { error: 'None of those notes could be changed.' }
-        fx.actions.push(`${add.length ? `Tagged ${add.join(', ')}` : 'Removed tags'}${add.length && remove.length ? `, removed ${remove.join(', ')}` : ''} on ${done.length === 1 ? done[0] : `${done.length} notes`}`)
+        if (!done.length) return { unchanged: true, message: 'Those notes already had those tags, or couldn\'t be changed.' }
+        const cleared = a.clear === true ? 'Cleared the tags' : ''
+        fx.actions.push(`${[cleared, add.length ? `Tagged ${add.join(', ')}` : '', remove.length && !cleared ? `removed ${remove.join(', ')}` : ''].filter(Boolean).join(', ') || 'Changed tags'} on ${done.length === 1 ? done[0] : `${done.length} notes`}`)
         return { changed: done.length }
       }
       case 'set_reminder': {
@@ -1406,17 +1511,37 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
 
 /** Puts every note this turn touched back the way it was, and trashes the notes it created. */
 export async function undoEffects(fx: TurnEffects, port: NotesPort) {
+  // Tags this turn deleted come back first (with new ids), so notes can get them again.
+  const idMap = new Map<string, string>()
+  for (const d of [...(fx.tagsDeleted ?? [])].reverse()) {
+    const parent = d.tag.parentId ? (idMap.get(d.tag.parentId) ?? d.tag.parentId) : null
+    const back = parent && port.tags().some((t) => t.id === parent)
+      ? await port.ensureTag(`${port.tagPath(parent).replace(/ › /g, '/')}/${d.tag.name}`)
+      : await port.ensureTag(d.path)
+    if (back) idMap.set(d.tag.id, back.id)
+  }
+  const mapId = (id: string) => idMap.get(id) ?? id
   for (const id of fx.templatesCreated ?? []) await port.deleteTemplate(id)
-  for (const t of [...(fx.pinToggles ?? [])].reverse()) await port.togglePinInTag(t.noteId, t.tagId)
-  for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
+  for (const t of [...(fx.pinToggles ?? [])].reverse()) if (port.tags().some((x) => x.id === mapId(t.tagId))) await port.togglePinInTag(t.noteId, mapId(t.tagId))
+  for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId ? mapId(t.parentId) : null })
   if (fx.searchesBefore) await port.setSavedSearches(fx.searchesBefore)
   for (const [name, value] of Object.entries(fx.settingsBefore ?? {})) await port.setSetting(name, value)
   for (const before of fx.before) {
-    await port.save(before, 'Undid AI change')
-    await port.restoreWhenDone(before)
+    const b = idMap.size ? { ...before, tagIds: before.tagIds.map(mapId), pinnedInTags: (before.pinnedInTags ?? []).map(mapId) } : before
+    await port.save(b, 'Undid AI change')
+    await port.restoreWhenDone(b)
   }
   for (const id of fx.created) {
     const n = port.notes().find((x) => x.id === id)
     if (n && !n.isTrashed) await port.save({ ...n, isTrashed: true, isPinned: false, trashedAt: Date.now() }, 'Undid AI change')
+  }
+  // Tags this turn made go again, when nothing uses them any more.
+  let left = [...new Set(fx.tagsCreated ?? [])]
+  while (left.length) {
+    const used = new Set(port.notes().flatMap((n) => n.tagIds))
+    const free = left.filter((id) => port.tags().some((t) => t.id === id) && !port.tags().some((t) => t.parentId === id) && !used.has(id))
+    if (!free.length) break
+    for (const id of free) await port.deleteTag(id)
+    left = left.filter((id) => !free.includes(id))
   }
 }
