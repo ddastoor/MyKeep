@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,11 +61,22 @@ fun CommandRow(c: AppCommand, highlighted: Boolean, onClick: () -> Unit, modifie
             .padding(vertical = 10.dp, horizontal = 8.dp)
             .testTag("command_row_${c.id}"),
     ) {
-        Icon(commandGroupIcon(c.group), contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        // A tinted icon tile and a "· command" pill set commands apart from notes.
+        Surface(shape = RoundedCornerShape(8.dp), color = if (highlighted) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(28.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(commandGroupIcon(c.group), contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        Text(c.group, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(50), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), color = androidx.compose.ui.graphics.Color.Transparent) {
+            Text(
+                if (c.group == "Ask AI") "Ask AI" else "${c.group} · command",
+                maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
         c.shortcut?.let {
             Spacer(Modifier.width(6.dp))
             Surface(

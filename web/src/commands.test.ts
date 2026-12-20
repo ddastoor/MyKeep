@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import catalog from '../../testdata/commands.json'
-import { ALL_COMMANDS, COMMAND_SCREENS, SEARCH_EXAMPLES, SETTING_LABELS, STATIC_COMMANDS, aiCommands, runCommand, searchCommands, type CommandHost } from './commands'
+import { ALL_COMMANDS, commandsFirst, COMMAND_SCREENS, SEARCH_EXAMPLES, SETTING_LABELS, STATIC_COMMANDS, aiCommands, runCommand, searchCommands, type CommandHost } from './commands'
 import { SCREENS, SETTINGS } from './ai/tools'
 import { SHORTCUTS } from './ui/timeSavers'
 import { NAV } from './nav'
@@ -59,5 +59,9 @@ describe('search everywhere: commands (testdata/commands.json)', () => {
     expect(searchCommands('> trash')[0].id).toBe('go_trash')
     expect(searchCommands('packing list beach').some((c) => c.group === 'Ask AI')).toBe(false)
     expect(searchCommands('packing list beach', { ai: true }).some((c) => c.group === 'Ask AI')).toBe(true)
+    // Ctrl+K: commands above notes unless a note's title has the text and no command matches well.
+    expect(commandsFirst('imort', searchCommands('imort'), ['HP all in one info'])).toBe(true)
+    expect(commandsFirst('imort', searchCommands('imort'), ['Imort family recipes'])).toBe(false)
+    expect(commandsFirst('trash', searchCommands('trash'), ['Trash day'])).toBe(true)
   })
 })

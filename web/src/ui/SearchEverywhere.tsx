@@ -25,9 +25,9 @@ interface Row { key: string; section: string; run: () => void; node: (active: bo
 export function CommandRowBody({ c }: { c: AppCommand }) {
   return (
     <>
-      <Icon name={GROUP_ICON[c.group] ?? 'chevron_right'} size={18} />
+      <span className="cmd-icon" aria-hidden="true"><Icon name={GROUP_ICON[c.group] ?? 'chevron_right'} size={16} /></span>
       <span className="grow"><span className="title">{c.title}</span></span>
-      <span className="muted small cmd-group">{c.group}</span>
+      <span className="cmd-group" title="Command">{c.group === 'Ask AI' ? 'Ask AI' : `${c.group} · command`}</span>
       {c.shortcut && <kbd>{shortcutLabel(c.shortcut)}</kbd>}
     </>
   )
@@ -86,7 +86,7 @@ export function useSearchEverywhere({ query, open, ai, onRun, onPick, onClose }:
         <div key={r.key} role="presentation">
           {(i === 0 || rows[i - 1].section !== r.section) && <div className="se-section" role="presentation">{r.section}</div>}
           <button type="button" role="option" id={`se-${i}`} data-index={i} aria-selected={i === sel} data-testid={r.section === 'Commands' ? 'command-row' : r.section === 'Notes' ? 'search-note-row' : undefined}
-            className={`switcher-row${i === sel ? ' on' : ''}`} onClick={r.run} onMouseMove={() => setSel(i)}>
+            className={`switcher-row${r.section === 'Commands' ? ' command-row' : ''}${i === sel ? ' on' : ''}`} onClick={r.run} onMouseMove={() => setSel(i)}>
             {r.node(i === sel)}
           </button>
         </div>
