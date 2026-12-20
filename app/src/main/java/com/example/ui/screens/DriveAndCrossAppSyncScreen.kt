@@ -220,7 +220,7 @@ fun DriveAndCrossAppSyncScreen(
                                         val ts = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(preferences.driveLastSyncedAt))
                                         "Last synced $ts • Reconnect to sync now"
                                     } else {
-                                        "Stores notes privately inside your Google Drive quota (appDataFolder)."
+                                        "Notes are kept in a hidden MyKeep folder in your own Google Drive."
                                     }
                                 }
                             }
@@ -334,7 +334,7 @@ fun DriveAndCrossAppSyncScreen(
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Open Google Cloud Credentials")
+                                    Text("Open Google Cloud credentials")
                                 }
                             }
                         }
@@ -430,10 +430,10 @@ fun DriveAndCrossAppSyncScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                        Text("Cross-App Synchronization Module", style = MaterialTheme.typography.titleMedium)
+                        Text("Calendar and task apps", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "Automatically push MyKeep time reminders to Google Calendar and dispatch actionable checklists to default device task managers.",
+                        "Put MyKeep reminders on your Google Calendar and send checklists to your task app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -445,7 +445,7 @@ fun DriveAndCrossAppSyncScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Auto-sync reminders to Google Calendar", style = MaterialTheme.typography.titleSmall)
-                            Text("Creates & updates CalendarContract events automatically", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Adds and updates events in your calendar automatically", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = preferences.autoSyncCalendar,
@@ -460,8 +460,8 @@ fun DriveAndCrossAppSyncScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Actionable checklists → Task Manager", style = MaterialTheme.typography.titleSmall)
-                            Text("Enable one-tap & reminder dispatch to default task apps", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Send checklists to your task app", style = MaterialTheme.typography.titleSmall)
+                            Text("One tap sends a checklist or reminder to your default task app", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = preferences.autoSyncTasks,
@@ -485,7 +485,7 @@ fun DriveAndCrossAppSyncScreen(
                             .fillMaxWidth()
                             .testTag("sync_all_calendar_button"),
                     ) {
-                        Text(if (hasCalPerms) "Sync All Reminders to Google Calendar Now" else "Grant Calendar Permission & Sync Reminders")
+                        Text(if (hasCalPerms) "Sync reminders to Google Calendar now" else "Allow calendar access and sync reminders")
                     }
                 }
             }
@@ -498,9 +498,9 @@ fun DriveAndCrossAppSyncScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Editorial Theme Posture", style = MaterialTheme.typography.titleMedium)
+                    Text("Theme", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("SYSTEM" to "System", "LIGHT" to "Warm Paper", "DARK" to "Charcoal Ink").forEach { (key, label) ->
+                        listOf("SYSTEM" to "System", "LIGHT" to "Light", "DARK" to "Dark").forEach { (key, label) ->
                             FilterChip(
                                 selected = preferences.themeMode == key,
                                 onClick = { onSetThemeMode(key) },
@@ -545,7 +545,7 @@ fun DriveAndCrossAppSyncScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Recent Sync Activity", style = MaterialTheme.typography.titleMedium)
+                        Text("Recent sync activity", style = MaterialTheme.typography.titleMedium)
                         if (syncLogs.isNotEmpty()) {
                             TextButton(onClick = onClearSyncLogs) { Text("Clear") }
                         }

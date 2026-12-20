@@ -133,7 +133,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -863,7 +865,7 @@ fun HomeScreen(
     if (showBulkColorDialog) {
         MyKeepModalDialog(
             onDismissRequest = { showBulkColorDialog = false },
-            title = { Text("Apply Note Tint") },
+            title = { Text("Apply tint") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoteColorTint.entries.chunked(3).forEach { row ->
@@ -901,7 +903,7 @@ fun HomeScreen(
     if (showBulkTagDialog) {
         MyKeepModalDialog(
             onDismissRequest = { showBulkTagDialog = false },
-            title = { Text("Assign Hierarchical Tag") },
+            title = { Text("Assign a tag") },
             text = {
                 if (uiState.allTags.isEmpty()) {
                     Text("No tags created yet. Create tags from the Hierarchical Tags drawer menu.")
@@ -1238,14 +1240,25 @@ private fun EditorialNoteCard(
     // A sensitive note opens only on its own screen, after its password, so its card is always masked.
     val isMasked = (details.note.isLocked && !vaultUnlocked) || details.note.isSensitive
 
+    // A card sinks a touch while pressed, with the same short ease as the web's cards.
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 120, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "cardPress",
+    )
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = bgColor,
         border = BorderStroke(borderWidth, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
+                interactionSource = press,
+                indication = androidx.compose.material3.ripple(),
                 onClick = onClick,
                 onLongClick = onLongClick,
             )

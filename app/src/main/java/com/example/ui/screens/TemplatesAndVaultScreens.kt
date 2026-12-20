@@ -203,7 +203,7 @@ fun TemplatesScreen(
         var body by remember { mutableStateOf("") }
         MyKeepModalDialog(
             onDismissRequest = { showNewDialog = false },
-            title = { Text("New Custom Template") },
+            title = { Text("New template") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -380,7 +380,7 @@ fun VaultSecurityScreen(
                                     .weight(1f)
                                     .testTag("vault_set_pin_button"),
                             ) {
-                                Text("Set Vault PIN")
+                                Text("Set vault PIN")
                             }
                         } else if (!vaultUnlocked) {
                             Button(
@@ -399,7 +399,7 @@ fun VaultSecurityScreen(
                                     .weight(1f)
                                     .testTag("vault_unlock_button"),
                             ) {
-                                Text("Unlock Vault")
+                                Text("Unlock vault")
                             }
                         } else {
                             OutlinedButton(
@@ -411,7 +411,7 @@ fun VaultSecurityScreen(
                                     .weight(1f)
                                     .testTag("vault_lock_now_button"),
                             ) {
-                                Text("Lock Now")
+                                Text("Lock now")
                             }
                             TextButton(
                                 onClick = {
@@ -433,7 +433,7 @@ fun VaultSecurityScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Fingerprint, contentDescription = null)
-                                Text("Allow Biometric Unlock", style = MaterialTheme.typography.bodyMedium)
+                                Text("Allow biometric unlock", style = MaterialTheme.typography.bodyMedium)
                             }
                             Switch(
                                 checked = preferences.biometricEnabled,
@@ -467,7 +467,7 @@ fun VaultSecurityScreen(
                             ) {
                                 Icon(Icons.Default.Fingerprint, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Unlock with Biometrics")
+                                Text("Unlock with biometrics")
                             }
                         }
                     }

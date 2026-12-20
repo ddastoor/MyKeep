@@ -433,7 +433,7 @@ fun VoiceNoteScreen(
                 }, modifier = Modifier.testTag("voice_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Voice Note & Dictation", style = MaterialTheme.typography.headlineSmall)
+                Text("Voice note and dictation", style = MaterialTheme.typography.headlineSmall)
             }
         }
     ) { innerPadding ->
@@ -608,7 +608,7 @@ fun VoiceNoteScreen(
                     .fillMaxWidth()
                     .testTag("voice_save_button"),
             ) {
-                Text("Attach Voice Note")
+                Text("Attach voice note")
             }
         }
     }

@@ -480,7 +480,9 @@ fun MyKeepApp(
                     NavHost(
                         navController = navController,
                         startDestination = Routes.HOME,
-                        modifier = Modifier.fillMaxSize(),
+                        // Paper behind every screen, so a screen without its own background never shows the
+                        // window's colour (white when the app is dark but the phone is in light mode).
+                        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                     ) {
                         composable(Routes.HOME) {
                           Box(Modifier.fillMaxSize()) {
@@ -1353,7 +1355,7 @@ private fun MyKeepDrawerSheet(
 
             if (flatTagTree.isEmpty()) {
                 NavigationDrawerItem(
-                    label = { Text("Create Hierarchical Tags") },
+                    label = { Text("Create tags") },
                     icon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
                     selected = false,
                     onClick = { onNavigate(Routes.TAGS) },
@@ -1401,7 +1403,7 @@ private fun MyKeepDrawerSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             NavigationDrawerItem(
-                label = { Text("Smart Templates") },
+                label = { Text("Templates") },
                 icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.TEMPLATES) },
@@ -1465,14 +1467,14 @@ private fun MyKeepDrawerSheet(
                 modifier = Modifier.testTag("drawer_shared_lists"),
             )
             NavigationDrawerItem(
-                label = { Text("Google Drive & App Sync") },
+                label = { Text("Google Drive sync") },
                 icon = { Icon(Icons.Default.CloudSync, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.SYNC) },
                 modifier = Modifier.testTag("drawer_sync"),
             )
             NavigationDrawerItem(
-                label = { Text("Connected Apps") },
+                label = { Text("Connected apps") },
                 icon = { Icon(Icons.Default.Hub, contentDescription = null) },
                 selected = false,
                 onClick = { onNavigate(Routes.CONNECT) },

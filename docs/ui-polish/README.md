@@ -17,3 +17,11 @@ Batches 1 to 3 shipped in 1.41.0, 1.42.0 and 1.44.0.
 | ![](./batch1/web_ai_tools_phone.jpg) | ![](./batch1/web_home_phone.jpg) |
 | ![](./batch2/android_archive_empty.jpg) | ![](./batch2/web_archive_empty.jpg) |
 | ![](./batch3/android_tags_header.jpg) | ![](./batch3/android_sync_title.jpg) |
+
+## Batches 4 to 6 (1.48.0)
+
+Dark-mode background fix, sentence-case labels, card press motion.
+
+| Before / after | |
+|---|---|
+| ![](./batch4/android_gemini_dark.jpg) | ![](./batch4/android_sync_wording_dark.jpg) |

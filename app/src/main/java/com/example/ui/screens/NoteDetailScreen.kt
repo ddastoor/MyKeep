@@ -982,7 +982,7 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("menu_capture_tools"),
                             )
                             DropdownMenuItem(
-                                text = { Text("Export to Google Docs / HTML") },
+                                text = { Text("Export to Google Docs or HTML") },
                                 leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
@@ -1070,7 +1070,7 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("menu_toggle_sensitive"),
                             )
                             DropdownMenuItem(
-                                text = { Text("Make a Copy") },
+                                text = { Text("Make a copy") },
                                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
@@ -1928,7 +1928,7 @@ private fun NoteDetailContent(
     if (showColorDialog) {
         MyKeepModalDialog(
             onDismissRequest = { showColorDialog = false },
-            title = { Text("Note Paper Tint") },
+            title = { Text("Note paper tint") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoteColorTint.entries.chunked(3).forEach { row ->
@@ -2401,13 +2401,13 @@ private fun ChecklistSection(
                 ) {
                     AssistChip(
                         onClick = onUncheckAll,
-                        label = { Text("Uncheck All") },
+                        label = { Text("Uncheck all") },
                         leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("checklist_uncheck_all_button"),
                     )
                     AssistChip(
                         onClick = onSortChecked,
-                        label = { Text("Sort Checked") },
+                        label = { Text("Sort checked") },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("checklist_sort_checked_button"),
                     )
@@ -2420,7 +2420,7 @@ private fun ChecklistSection(
                     FilterChip(
                         selected = moveCheckedToBottom,
                         onClick = onToggleMoveCheckedToBottom,
-                        label = { Text("Ticked to Bottom") },
+                        label = { Text("Ticked to bottom") },
                         leadingIcon = if (moveCheckedToBottom) {
                             { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else {
@@ -2431,7 +2431,7 @@ private fun ChecklistSection(
                     if (done > 0) {
                         AssistChip(
                             onClick = onClearChecked,
-                            label = { Text("Clear Checked") },
+                            label = { Text("Clear checked") },
                             leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             modifier = Modifier.testTag("checklist_clear_checked_button"),
                         )
@@ -2698,7 +2698,7 @@ private fun CrossAppActionCard(
                 )
                 AssistChip(
                     onClick = onSetClockAlarm,
-                    label = { Text("Clock Alarm") },
+                    label = { Text("Clock alarm") },
                     leadingIcon = { Icon(Icons.Default.Alarm, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("set_clock_alarm_button"),
                 )
@@ -2879,7 +2879,7 @@ private fun TagPickerDialog(
     var quickPath by remember { mutableStateOf("") }
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Hierarchical Tags") },
+        title = { Text("Tags") },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2943,7 +2943,7 @@ private fun TimeReminderDialog(
     val now = System.currentTimeMillis()
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Schedule Reminder") },
+        title = { Text("Schedule reminder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Choose a quick schedule:", style = MaterialTheme.typography.bodyMedium)
@@ -2975,7 +2975,7 @@ private fun TimeReminderDialog(
         dismissButton = {
             if (currentReminderMillis != null) {
                 TextButton(onClick = { onSaveReminder(null, false) }) {
-                    Text("Clear Reminder", color = MaterialTheme.colorScheme.error)
+                    Text("Clear reminder", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -3005,7 +3005,7 @@ private fun LocationReminderDialog(
 
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Location Arrival Reminder") },
+        title = { Text("Location reminder") },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3114,7 +3114,7 @@ private fun LocationReminderDialog(
                 }
                 if (!hasLocationPermission && enableGeofence) {
                     TextButton(onClick = onRequestLocationPermissions) {
-                        Text("Grant Location & Notification Permissions")
+                        Text("Allow location and notifications")
                     }
                 }
             }
@@ -3137,7 +3137,7 @@ private fun LocationReminderDialog(
                 },
                 modifier = Modifier.testTag("save_location_reminder_button"),
             ) {
-                Text("Save Location")
+                Text("Save location")
             }
         }
     )

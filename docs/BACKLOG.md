@@ -346,3 +346,4 @@ Before/after screenshots for each batch are in `docs/ui-polish/`.
 - 1.41.0: warm surfaces, dark-mode text, switches, AI composer card, card type scale, motion.
 - 1.42.0: empty states (icon, title and one helpful line, word for word the same on both apps), "Private vault" title.
 - 1.44.0: consistent screen headers and names on both apps (Tags, Templates, Google Drive sync); release notes can now carry hand-written notes from `docs/release-notes/<version>.md`.
+- 1.48.0: dark-mode background behind every screen, sentence-case labels, note-card press motion on Android.

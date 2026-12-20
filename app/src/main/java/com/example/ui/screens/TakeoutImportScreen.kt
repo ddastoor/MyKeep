@@ -188,7 +188,7 @@ fun TakeoutImportScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open Google Takeout (Keep Pre-Selected)")
+                        Text("Open Google Takeout (Keep pre-selected)")
                     }
                 }
             }
@@ -287,7 +287,7 @@ fun TakeoutImportScreen(
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                                Text("Takeout Import Complete", style = MaterialTheme.typography.titleMedium)
+                                Text("Takeout import complete", style = MaterialTheme.typography.titleMedium)
                             }
                             Text(
                                 text = "• ${state.summary.importedNotes} notes imported\n" +
@@ -308,9 +308,9 @@ fun TakeoutImportScreen(
                                     onClick = onViewImportedNotes,
                                     modifier = Modifier.testTag("view_imported_notes_button"),
                                 ) {
-                                    Text("View Notes")
+                                    Text("View notes")
                                 }
-                                OutlinedButton(onClick = onResetState) { Text("Import Another") }
+                                OutlinedButton(onClick = onResetState) { Text("Import another") }
                             }
                         }
                     }
@@ -324,7 +324,7 @@ fun TakeoutImportScreen(
                             .testTag("takeout_error_card"),
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Import Issue", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                            Text("Import problem", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                             Text(state.message, style = MaterialTheme.typography.bodyMedium)
                             OutlinedButton(onClick = onResetState) { Text("Dismiss") }
                         }
