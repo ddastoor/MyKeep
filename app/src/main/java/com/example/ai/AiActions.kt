@@ -8,7 +8,7 @@ package com.example.ai
 data class AiAction(val tool: String, val action: String?, val group: String, val preset: String)
 
 object AiActions {
-    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans")
+    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans")
 
     val ALL = listOf(
         AiAction("search_notes", null, "Find & read", "Find my notes about travel and show them"),
@@ -60,6 +60,16 @@ object AiActions {
         AiAction("open_screen", "map", "Go to", "Show my notes on the map"),
         AiAction("open_screen", "stats", "Go to", "Show my note stats"),
         AiAction("open_screen", "shared_lists", "Go to", "Open my shared lists"),
+        AiAction("template_tools", "list", "Templates & repeats", "Which note templates do I have?"),
+        AiAction("template_tools", "use", "Templates & repeats", "Start a new note from my Meeting notes template"),
+        AiAction("template_tools", "save", "Templates & repeats", "Save my latest checklist as a template"),
+        AiAction("repeat_tools", "daily", "Templates & repeats", "Make my daily habits checklist untick itself every day"),
+        AiAction("repeat_tools", "weekly", "Templates & repeats", "Make my weekly chores list untick itself every Monday"),
+        AiAction("repeat_tools", "monthly", "Templates & repeats", "Make my bills checklist untick itself on the 1st of each month"),
+        AiAction("repeat_tools", "off", "Templates & repeats", "Stop my chores list from repeating"),
+        AiAction("repeat_tools", "reset_now", "Checklists", "Untick my repeating checklist now"),
+        AiAction("replace_text", null, "Write & edit", "Replace … with … in all my notes"),
+        AiAction("daily_note", null, "Go to", "Open today's daily note"),
     )
 
     /** The presets of every action, in list order, each once. */

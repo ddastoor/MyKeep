@@ -353,6 +353,36 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 2 - templates, repeats, find and replace, and the daily note`() = runBlocking {
+        val fx = TurnEffects()
+        val w = repo.createNote(title = "Week plan", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Gym", true)))
+        AiTools.run(call("template_tools", JSONObject().put("action", "save").put("id", w).put("name", "Weekly")), port, fx)
+        val r = AiTools.run(call("template_tools", JSONObject().put("action", "use").put("name", "weekly")), port, fx)
+        val made = repo.getNoteOnce(r.getJSONObject("created").getString("id"))!!
+        assertEquals("Gym" to false, made.sortedChecklist.single().let { it.text to it.isChecked })
+        AiTools.run(call("repeat_tools", JSONObject().put("id", w).put("action", "weekly").put("day", "Monday")), port, fx)
+        assertEquals("WEEKLY:2", repo.getNoteOnce(w)!!.note.recurrenceRule)
+        AiTools.run(call("repeat_tools", JSONObject().put("id", w).put("action", "reset_now")), port, fx)
+        assertFalse(repo.getNoteOnce(w)!!.sortedChecklist.single().isChecked)
+        val a = repo.createNote(title = "Call Bob", body = "bob said hi")
+        repo.createNote(title = "Bob secret", isLocked = true)
+        val asked = mutableListOf<AiApproval>()
+        val rep = AiTools.run(call("replace_text", JSONObject().put("find", "bob").put("replace", "Robert")), port, fx) { asked += it; true }
+        assertEquals(1, rep.getInt("notes"))
+        assertEquals("Robert said hi", repo.getNoteOnce(a)!!.note.body)
+        assertTrue(asked.isEmpty())
+        val d1 = AiTools.run(call("daily_note", JSONObject()), port, fx)
+        val d2 = AiTools.run(call("daily_note", JSONObject()), port, fx)
+        assertTrue(d1.getBoolean("created"))
+        assertFalse(d2.getBoolean("created"))
+        AiTools.undo(fx, port)
+        assertEquals("Call Bob", repo.getNoteOnce(a)!!.note.title)
+        assertEquals("bob said hi", repo.getNoteOnce(a)!!.note.body)
+        assertNull(repo.getNoteOnce(w)!!.note.recurrenceRule)
+        assertTrue(port.templates().none { it.name == "Weekly" })
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

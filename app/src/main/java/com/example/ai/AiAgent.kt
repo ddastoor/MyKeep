@@ -94,6 +94,10 @@ object AiAgent {
         "trash_tools" -> "Emptying the trash…"
         "note_history" -> "Looking at the history…"
         "open_screen" -> "Opening…"
+        "template_tools" -> "Using templates…"
+        "repeat_tools" -> "Setting a repeat…"
+        "replace_text" -> "Finding and replacing…"
+        "daily_note" -> "Opening today's daily note…"
         else -> "Working…"
     }
 

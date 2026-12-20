@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteVersion, type Tag } from '../model'
+import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
@@ -9,7 +9,7 @@ import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gat
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]> } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[] } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -46,6 +46,15 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
       p.notesList = p.notesList.map((n) => ({ ...n, tagIds: n.tagIds.filter((x) => x !== id) }))
     },
     versions: async (noteId: string) => p.versionList[noteId] ?? [],
+    templateList: [] as NoteTemplate[],
+    templates: () => p.templateList,
+    saveTemplate: async (t: NoteTemplate) => { p.templateList = [...p.templateList, t] },
+    deleteTemplate: async (id: string) => { p.templateList = p.templateList.filter((t) => t.id !== id) },
+    dailyNote: async () => {
+      const d = p.notesList.find((n) => n.title === 'Today')
+      if (d) return { id: d.id, created: false }
+      const n = newNote({ title: 'Today', noteType: 'CHECKLIST' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true }
+    },
   }
   return p
 }
@@ -623,5 +632,52 @@ describe('every AI action has an entry and a preset (testdata/ai-actions.json)',
     notePresetUse('Empty my trash')
     expect(byUse(groups[0].prompts, (p) => p.text)[0].text).toBe('Empty my trash')
     expect(contextGroups('CHECKLIST')).toContain('Checklists')
+  })
+})
+
+describe('AI app actions, batch 2', () => {
+  it('uses and saves templates, and undo removes what it made', async () => {
+    const port = fakePort([newNote({ id: 'w', title: 'Week plan', body: 'Mon', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gym', { isChecked: true })] })])
+    port.templateList = [{ id: 't', name: 'Meeting notes', description: '', category: 'Work', defaultTitle: 'Meeting', defaultBody: 'Agenda', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'BLUE', isBuiltIn: true }]
+    const fx = emptyEffects()
+    const r = await runTool(call('template_tools', { action: 'use', name: 'meeting' }), port, fx) as { created: { id: string } }
+    expect(port.notesList.find((n) => n.id === r.created.id)!.body).toBe('Agenda')
+    await runTool(call('template_tools', { action: 'save', id: 'w', name: 'Weekly' }), port, fx)
+    expect(JSON.parse(port.templateList[1].defaultChecklistJson)[0]).toMatchObject({ text: 'Gym', isChecked: false })
+    await undoEffects(fx, port)
+    expect(port.templateList).toHaveLength(1)
+  })
+
+  it('sets a weekly repeat, resets now and turns it off', async () => {
+    const port = fakePort([newNote({ id: 'l', title: 'Chores', noteType: 'CHECKLIST', checklist: [newChecklistItem('Bins', { isChecked: true })] })])
+    const fx = emptyEffects()
+    await runTool(call('repeat_tools', { id: 'l', action: 'weekly', day: 'Monday' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBe('WEEKLY:2')
+    expect(fx.actions[0]).toContain('every Monday')
+    await runTool(call('repeat_tools', { id: 'l', action: 'reset_now' }), port, fx)
+    expect(port.notesList[0].checklist[0].isChecked).toBe(false)
+    await runTool(call('repeat_tools', { id: 'l', action: 'off' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBeNull()
+  })
+
+  it('finds and replaces across notes after asking, never in locked notes, and undoes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Call Bob', body: 'bob said hi' }), newNote({ id: 'b', title: 'List', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gift for Bob')] }), newNote({ id: 'k', title: 'Bob secret', isLocked: true })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('replace_text', { find: 'bob', replace: 'Robert' }), port, fx, async (x) => { asked.push(x); return true }) as { notes: number; matches: number }
+    expect(r).toEqual({ notes: 2, matches: 3 })
+    expect(asked[0].title).toContain('in 2 notes')
+    expect(port.notesList.find((n) => n.id === 'a')!.body).toBe('Robert said hi')
+    expect(port.notesList.find((n) => n.id === 'k')!.title).toBe('Bob secret')
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.title).toBe('Call Bob')
+  })
+
+  it('opens today\'s daily note, making it once', async () => {
+    const port = fakePort([])
+    const fx = emptyEffects()
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(true)
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(false)
+    expect(fx.open).toBeTruthy()
   })
 })

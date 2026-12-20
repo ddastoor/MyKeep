@@ -54,6 +54,13 @@ interface AiNotesPort {
     suspend fun deleteTag(tagId: String)
     /** Moves a note into the Private Vault; false when the vault must be unlocked first. */
     suspend fun lock(noteId: String): Boolean
+    suspend fun templates(): List<com.example.data.local.NoteTemplateEntity>
+    suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity)
+    suspend fun deleteTemplate(id: String)
+    /** Today's daily note, made (with yesterday's unticked items) when there's none yet; second is true when it was made. */
+    suspend fun dailyNote(): Pair<String, Boolean>
+    /** Sets or clears (null) how a checklist repeats. */
+    suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?)
     /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
     fun isUnlockedNow(d: NoteWithDetails): Boolean = false
     /** True for a locked note the AI may use: only with "Include locked notes" on (see [IncludeLockedPort]). */
@@ -91,6 +98,8 @@ class TurnEffects {
     val tagsBefore = mutableListOf<TagEntity>()
     /** Things this turn did that Undo can't take back (deletions). */
     val permanent = mutableListOf<String>()
+    /** Templates this turn saved (Undo deletes them). */
+    val templatesCreated = mutableListOf<String>()
     val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty()
 }
 
@@ -103,6 +112,9 @@ object AiTools {
     val TAG_ACTIONS = listOf("rename", "move", "delete")
     val TRASH_ACTIONS = listOf("delete_forever", "empty_trash")
     val HISTORY_ACTIONS = listOf("list", "restore")
+    val TEMPLATE_ACTIONS = listOf("list", "use", "save")
+    val REPEAT_ACTIONS = listOf("daily", "weekly", "monthly", "off", "reset_now")
+    private val WEEKDAYS = listOf("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
     private fun str(description: String? = null) = JSONObject().put("type", "string").apply { description?.let { put("description", it) } }
     private fun strs(description: String) = JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", description)
@@ -230,6 +242,13 @@ object AiTools {
             "note_history", "list: a note's saved versions (newest first, numbered from 1). restore: put the note back to one of them (version number from list).",
             obj("id" to str(), "action" to enumOf(HISTORY_ACTIONS), "version" to JSONObject().put("type", "integer").put("description", "For restore: the number from list"), required = listOf("id", "action")),
         ),
+        ToolSpec("template_tools", "list: the note templates. use: make a new note from a template (name). save: save a note (id) as a new template (name).", obj("action" to enumOf(TEMPLATE_ACTIONS), "name" to str("Template name"), "id" to str("For save: the note id"), required = listOf("action"))),
+        ToolSpec("repeat_tools", "A repeating checklist unticks itself on a schedule. daily, weekly (day: a weekday name) or monthly (day: 1-31) sets it; off stops it; reset_now unticks everything now.", obj("id" to str(), "action" to enumOf(REPEAT_ACTIONS), "day" to str("Weekday name for weekly, or day of the month for monthly"), required = listOf("id", "action"))),
+        ToolSpec(
+            "replace_text", "Find and replace words across notes (titles, text and list items). Asks the user first when more than one note changes.",
+            obj("find" to str(), "replace" to str("The new words; empty removes them"), "ids" to strs("Only these notes; all notes when left out"), "match_case" to JSONObject().put("type", "boolean"), required = listOf("find", "replace")),
+        ),
+        ToolSpec("daily_note", "Open today's daily note, making it (with yesterday's unticked items) when there is none yet.", obj()),
         ToolSpec("open_screen", "Show one of the app's screens, when the user asks to go to it.", obj("screen" to enumOf(SCREENS), required = listOf("screen"))),
         ToolSpec("show_notes", "Show notes to the user as tappable cards under your reply. Use it whenever the user asks to find, list or see notes.", obj("ids" to ids, required = listOf("ids"))),
         ToolSpec("open_note", "Open a note on screen for the user, when they ask to open or go to it.", obj("id" to str(), required = listOf("id"))),
@@ -735,6 +754,108 @@ object AiTools {
         }
     }
 
+    private suspend fun templateTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val list = port.templates()
+        fun find(name: String) = list.firstOrNull { it.name.equals(name, true) } ?: list.firstOrNull { it.name.lowercase().contains(name.lowercase()) }
+        return when (a.text("action")) {
+            "list" -> JSONObject().put("templates", JSONArray(list.map { t ->
+                JSONObject().put("name", t.name).put("type", if (t.defaultNoteType == NoteType.CHECKLIST) "checklist" else "text").apply { if (t.description.isNotBlank()) put("description", t.description) }
+            }))
+            "use" -> {
+                val t = find(a.text("name")?.trim().orEmpty()) ?: return err("No template has that name. Use list first.")
+                val items = runCatching { JSONArray(t.defaultChecklistJson).let { j -> (0 until j.length()).map { j.getJSONObject(it) } } }.getOrDefault(emptyList())
+                val id = port.createWith(t.defaultTitle, t.defaultBody, t.defaultNoteType, items.map { ChecklistSnapshotItem(it.optString("text"), it.optBoolean("isChecked"), it.optInt("indentLevel")) }, emptyList(), t.defaultColorKey, "From template: ${t.name} (AI)")
+                fx.created += id
+                fx.source(id)
+                val n = fresh(port, id)
+                fx.actions += "Made “${n?.let { title(it) } ?: t.defaultTitle}” from the ${t.name} template"
+                JSONObject().put("created", n?.let { summary(it, port.tags()) } ?: JSONObject().put("id", id))
+            }
+            "save" -> {
+                val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+                if (d.note.isPrivate) return err("A locked note can't become a template: templates aren't locked.")
+                val name = a.text("name")?.trim().orEmpty().ifEmpty { title(d) }
+                val t = com.example.data.local.NoteTemplateEntity(
+                    name = name, description = "Saved by the AI assistant", category = "Custom", defaultTitle = d.note.title, defaultBody = d.note.body, defaultNoteType = d.note.noteType,
+                    defaultChecklistJson = JSONArray(d.sortedChecklist.map { JSONObject().put("text", it.text).put("isChecked", false).put("indentLevel", it.indentLevel) }).toString(),
+                    defaultColorKey = d.note.colorKey,
+                )
+                port.saveTemplate(t)
+                fx.templatesCreated += t.id
+                fx.actions += "Saved ${quote(d)} as the template $name"
+                JSONObject().put("saved", name)
+            }
+            else -> err("Unknown action")
+        }
+    }
+
+    private suspend fun repeatTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+        val action = a.text("action").orEmpty()
+        val day = a.text("day")?.trim()?.lowercase().orEmpty()
+        remember(fx, d, port, content = true)
+        val what = when (action) {
+            "reset_now" -> {
+                port.saveContent(d, d.note.title, com.example.domain.Recurrence.uncheckMarkdownTasks(d.note.body), d.note.noteType, d.sortedChecklist.map { it.copy(isChecked = false) }, d.note.colorKey, "Repeat reset by AI")
+                "Unticked everything in ${quote(d)}"
+            }
+            "off" -> { port.setRepeat(d.note.id, null); "${quote(d)} no longer repeats" }
+            "daily" -> { port.setRepeat(d.note.id, com.example.domain.Recurrence.Daily); "${quote(d)} now unticks itself every day" }
+            "weekly" -> {
+                val i = if (day.length >= 3) WEEKDAYS.indexOfFirst { it.startsWith(day.take(3)) } else -1
+                if (i < 0) return err("For weekly, give day as a weekday name.")
+                port.setRepeat(d.note.id, com.example.domain.Recurrence.Weekly(i + 1))
+                "${quote(d)} now unticks itself every ${WEEKDAYS[i].replaceFirstChar { it.uppercase() }}"
+            }
+            "monthly" -> {
+                val n = day.toIntOrNull()?.takeIf { it in 1..31 } ?: return err("For monthly, give day as 1 to 31.")
+                port.setRepeat(d.note.id, com.example.domain.Recurrence.Monthly(n))
+                "${quote(d)} now unticks itself on day $n of each month"
+            }
+            else -> return err("Unknown action")
+        }
+        fx.source(d.note.id)
+        fx.actions += what
+        return JSONObject().put("done", true).put("repeats", fresh(port, d.note.id)?.note?.recurrenceRule ?: JSONObject.NULL)
+    }
+
+    private suspend fun replaceText(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val find = a.text("find").orEmpty()
+        if (find.isBlank()) return err("Give the words to find.")
+        val replacement = a.text("replace").orEmpty()
+        val re = if (a.optBoolean("match_case", false)) Regex(Regex.escape(find)) else Regex(Regex.escape(find), RegexOption.IGNORE_CASE)
+        val only = a.strings("ids")
+        data class Change(val d: NoteWithDetails, val title: String, val body: String, val items: List<ChecklistItemEntity>, val count: Int)
+        val changes = port.notes().filter { !it.note.isTrashed && !hidden(port, it) && (only.isEmpty() || it.note.id in only) }.mapNotNull { d ->
+            var count = 0
+            fun sub(t: String) = re.replace(t) { count++; replacement }
+            val c = Change(d, sub(d.note.title), sub(d.note.body), d.sortedChecklist.map { it.copy(text = sub(it.text)) }, 0)
+            if (count > 0) c.copy(count = count) else null
+        }
+        if (changes.isEmpty()) return err("No note contains “$find”.")
+        val total = changes.sumOf { it.count }
+        if (changes.size > 1 && !ask(confirm, fx, AiApproval(
+                "Replace “$find” with “$replacement” in ${plural(changes.size, "note")}?",
+                changes.take(6).map { "${quote(it.d)} · ${if (it.count == 1) "1 match" else "${it.count} matches"}" } + (if (changes.size > 6) listOf("…and ${changes.size - 6} more") else emptyList()),
+            ))) return DECLINED
+        for (c in changes) {
+            remember(fx, c.d, port, content = true)
+            port.saveContent(c.d, c.title, c.body, c.d.note.noteType, c.items, c.d.note.colorKey, "Replaced “$find” by AI")
+            fx.source(c.d.note.id)
+        }
+        fx.actions += "Replaced “$find” with “$replacement” ${if (total == 1) "once" else "$total times"} in ${if (changes.size == 1) quote(changes[0].d) else plural(changes.size, "note")}"
+        return JSONObject().put("notes", changes.size).put("matches", total)
+    }
+
+    private suspend fun dailyNote(port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val (id, created) = port.dailyNote()
+        if (created) fx.created += id
+        fx.open = id
+        fx.source(id)
+        if (created) fresh(port, id)?.let { fx.actions += "Started today's daily note ${quote(it)}" }
+        return JSONObject().put("id", id).put("created", created)
+    }
+
     /** Runs one tool call; the result goes back to the model. Errors come back as { error }. */
     suspend fun run(call: ToolCall, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm? = null): JSONObject {
         val a = call.args
@@ -746,6 +867,10 @@ object AiTools {
                 "tag_tools" -> tagTools(a, port, fx, confirm)
                 "trash_tools" -> trashTools(a, port, fx, confirm)
                 "note_history" -> noteHistory(a, port, fx)
+                "template_tools" -> templateTools(a, port, fx)
+                "repeat_tools" -> repeatTools(a, port, fx)
+                "replace_text" -> replaceText(a, port, fx, confirm)
+                "daily_note" -> dailyNote(port, fx)
                 "open_screen" -> a.text("screen").takeIf { it in SCREENS }?.let { fx.screen = it; JSONObject().put("opened", it) } ?: err("Unknown screen")
                 "merge_notes" -> mergeNotes(a, port, fx, confirm)
                 "split_note" -> splitNote(a, port, fx, confirm)
@@ -908,6 +1033,7 @@ object AiTools {
     suspend fun undo(fx: TurnEffects, port: AiNotesPort) {
         val tags = port.tags()
         fx.tagsBefore.forEach { t -> if (tags.any { it.id == t.id }) port.updateTag(t.id, t.name, t.parentId) }
+        fx.templatesCreated.forEach { port.deleteTemplate(it) }
         fx.before.forEach { port.restore(it) }
         fx.created.forEach { id ->
             val d = port.notes().firstOrNull { it.note.id == id }

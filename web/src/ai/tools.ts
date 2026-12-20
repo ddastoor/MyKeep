@@ -4,7 +4,8 @@
 // Private notes (vault-locked or with their own password) are never searchable, readable or
 // changeable here: the model doesn't even learn their titles. Every change is recorded so the
 // whole turn can be undone with one tap.
-import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteVersion, type Tag } from '../model'
+import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
+import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
 import { fullText, tokenize } from '../domain/insights'
 import { combine } from '../domain/mergeSuggestions'
 import type { ToolCall, ToolSpec } from './providers'
@@ -36,6 +37,11 @@ export interface NotesPort {
   deleteTag(id: string): Promise<void>
   /** A note's saved versions, newest first. */
   versions(noteId: string): Promise<NoteVersion[]>
+  templates(): NoteTemplate[]
+  saveTemplate(t: NoteTemplate): Promise<void>
+  deleteTemplate(id: string): Promise<void>
+  /** Today's daily note, made (with yesterday's unticked items) when there's none yet. */
+  dailyNote(): Promise<{ id: string; created: boolean }>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -65,6 +71,8 @@ export interface TurnEffects {
   tagsBefore?: Tag[]
   /** Things this turn did that Undo can't take back (deletions). */
   permanent?: string[]
+  /** Templates this turn saved (Undo deletes them). */
+  templatesCreated?: string[]
   /** Steps the app can't do yet, for the AI wish list. */
   wishes: string[]
   /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
@@ -80,6 +88,9 @@ export const NOTE_ACTIONS = ['duplicate', 'lock'] as const
 export const TAG_ACTIONS = ['rename', 'move', 'delete'] as const
 export const TRASH_ACTIONS = ['delete_forever', 'empty_trash'] as const
 export const HISTORY_ACTIONS = ['list', 'restore'] as const
+export const TEMPLATE_ACTIONS = ['list', 'use', 'save'] as const
+export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
 const STRS = (description: string) => ({ type: 'array' as const, items: { type: 'string' as const }, description })
 const IDS = STRS('Note ids from search_notes or get_note results')
@@ -268,6 +279,30 @@ export const TOOLS: ToolSpec[] = [
     name: 'note_history',
     description: 'list: a note\'s saved versions (newest first, numbered from 1). restore: put the note back to one of them (version number from list).',
     parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...HISTORY_ACTIONS] }, version: { type: 'integer', description: 'For restore: the number from list' } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'template_tools',
+    description: 'list: the note templates. use: make a new note from a template (name). save: save a note (id) as a new template (name).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...TEMPLATE_ACTIONS] }, name: { type: 'string', description: 'Template name' }, id: { type: 'string', description: 'For save: the note id' } }, required: ['action'] },
+  },
+  {
+    name: 'repeat_tools',
+    description: 'A repeating checklist unticks itself on a schedule. daily, weekly (day: a weekday name) or monthly (day: 1-31) sets it; off stops it; reset_now unticks everything now.',
+    parameters: { type: 'object', properties: { id: STR, action: { type: 'string', enum: [...REPEAT_ACTIONS] }, day: { type: 'string', description: 'Weekday name for weekly, or day of the month for monthly' } }, required: ['id', 'action'] },
+  },
+  {
+    name: 'replace_text',
+    description: 'Find and replace words across notes (titles, text and list items). Asks the user first when more than one note changes.',
+    parameters: {
+      type: 'object',
+      properties: { find: STR, replace: { type: 'string', description: 'The new words; empty removes them' }, ids: { ...IDS, description: 'Only these notes; all notes when left out' }, match_case: { type: 'boolean' } },
+      required: ['find', 'replace'],
+    },
+  },
+  {
+    name: 'daily_note',
+    description: 'Open today\'s daily note, making it (with yesterday\'s unticked items) when there is none yet.',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'open_screen',
@@ -599,6 +634,109 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         fx.actions.push(`Put ${quote(n)} back to the version from ${new Date(v.savedAt).toLocaleString()}`)
         return { restored: detail(next, port) }
       }
+      case 'template_tools': {
+        const list = port.templates()
+        const find = (name: string) => list.find((t) => t.name.toLowerCase() === name.toLowerCase()) ?? list.find((t) => t.name.toLowerCase().includes(name.toLowerCase()))
+        if (a.action === 'list') return { templates: list.map((t) => ({ name: t.name, description: t.description || undefined, type: t.defaultNoteType === 'CHECKLIST' ? 'checklist' : 'text' })) }
+        if (a.action === 'use') {
+          const t = find(str(a.name)?.trim() ?? '')
+          if (!t) return { error: 'No template has that name. Use list first.' }
+          let items: { text: string; isChecked: boolean; indentLevel?: number }[] = []
+          try { items = JSON.parse(t.defaultChecklistJson) } catch { /* none */ }
+          const n = await port.create({
+            title: t.defaultTitle, body: t.defaultBody, noteType: t.defaultNoteType, colorKey: t.defaultColorKey,
+            checklist: items.map((it, i) => newChecklistItem(it.text, { isChecked: it.isChecked, indentLevel: it.indentLevel ?? 0, sortOrder: i })),
+          }, `From template: ${t.name} (AI)`)
+          fx.created.push(n.id)
+          addSource(fx, n.id)
+          fx.actions.push(`Made ${quote(n)} from the ${t.name} template`)
+          return { created: summary(n, port) }
+        }
+        if (a.action === 'save') {
+          const n = readable(port, a.id)
+          if (typeof n === 'string') return { error: n }
+          if (isPrivate(n)) return { error: 'A locked note can\'t become a template: templates aren\'t locked.' }
+          const name = str(a.name)?.trim() || title(n)
+          const t: NoteTemplate = {
+            id: crypto.randomUUID(), name, description: 'Saved by the AI assistant', category: 'Custom', defaultTitle: n.title, defaultBody: n.body, defaultNoteType: n.noteType,
+            defaultChecklistJson: JSON.stringify(sortedChecklist(n).map((c) => ({ text: c.text, isChecked: false, indentLevel: c.indentLevel }))), defaultColorKey: n.colorKey, isBuiltIn: false,
+          }
+          await port.saveTemplate(t)
+          ;(fx.templatesCreated ??= []).push(t.id)
+          fx.actions.push(`Saved ${quote(n)} as the template ${name}`)
+          return { saved: name }
+        }
+        return { error: 'Unknown action' }
+      }
+      case 'repeat_tools': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const action = String(a.action ?? '')
+        const day = str(a.day)?.trim().toLowerCase() ?? ''
+        let next: Note
+        let what: string
+        if (action === 'reset_now') {
+          next = { ...n, checklist: n.checklist.map((c) => ({ ...c, isChecked: false })), body: uncheckMarkdownTasks(n.body) }
+          what = `Unticked everything in ${quote(n)}`
+        } else if (action === 'off') {
+          next = { ...n, recurrenceRule: null, nextResetAt: null }
+          what = `${quote(n)} no longer repeats`
+        } else {
+          let r: Recurrence
+          if (action === 'daily') r = { kind: 'DAILY' }
+          else if (action === 'weekly') {
+            const i = WEEKDAYS.findIndex((w) => w.startsWith(day.slice(0, 3)) && day.length >= 3)
+            if (i < 0) return { error: 'For weekly, give day as a weekday name.' }
+            r = { kind: 'WEEKLY', dayOfWeek: i + 1 }
+          } else if (action === 'monthly') {
+            const d = parseInt(day, 10)
+            if (!(d >= 1 && d <= 31)) return { error: 'For monthly, give day as 1 to 31.' }
+            r = { kind: 'MONTHLY', dayOfMonth: d }
+          } else return { error: 'Unknown action' }
+          next = { ...n, recurrenceRule: encodeRecurrence(r), nextResetAt: nextResetAfter(r, Date.now()) }
+          what = `${quote(n)} now unticks itself ${action === 'daily' ? 'every day' : action === 'weekly' ? `every ${WEEKDAYS[(r as { dayOfWeek: number }).dayOfWeek - 1].replace(/^./, (c) => c.toUpperCase())}` : `on day ${(r as { dayOfMonth: number }).dayOfMonth} of each month`}`
+        }
+        await remember(fx, n, port, true)
+        await port.save(next, 'Repeat changed by AI')
+        addSource(fx, n.id)
+        fx.actions.push(what)
+        return { done: true, repeats: next.recurrenceRule }
+      }
+      case 'replace_text': {
+        const find = str(a.find) ?? ''
+        if (!find.trim()) return { error: 'Give the words to find.' }
+        const replacement = str(a.replace) ?? ''
+        const flags = a.match_case === true ? 'g' : 'gi'
+        const re = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags)
+        const only = strs(a.ids)
+        const targets = port.notes().filter((n) => !n.isTrashed && !hidden(port, n) && (!only.length || only.includes(n.id)))
+        const changes: { n: Note; next: Note; count: number }[] = []
+        for (const n of targets) {
+          let count = 0
+          const sub = (t: string) => t.replace(re, () => { count++; return replacement })
+          const next = { ...n, title: sub(n.title), body: sub(n.body), checklist: n.checklist.map((c) => ({ ...c, text: sub(c.text) })) }
+          if (count) changes.push({ n, next, count })
+        }
+        if (!changes.length) return { error: `No note contains “${find}”.` }
+        const total = changes.reduce((x, c) => x + c.count, 0)
+        if (changes.length > 1 && !(await askWith(confirm, fx, { title: `Replace “${find}” with “${replacement}” in ${plural(changes.length, 'note')}?`, lines: [...changes.slice(0, 6).map((c) => `${quote(c.n)} · ${c.count === 1 ? '1 match' : `${c.count} matches`}`), ...(changes.length > 6 ? [`…and ${changes.length - 6} more`] : [])] }))) return DECLINED
+        for (const c of changes) {
+          await remember(fx, c.n, port, true)
+          await port.save(c.next, `Replaced “${find}” by AI`)
+          addSource(fx, c.n.id)
+        }
+        fx.actions.push(`Replaced “${find}” with “${replacement}” ${total === 1 ? 'once' : `${total} times`} in ${changes.length === 1 ? quote(changes[0].n) : plural(changes.length, 'note')}`)
+        return { notes: changes.length, matches: total }
+      }
+      case 'daily_note': {
+        const r = await port.dailyNote()
+        if (r.created) fx.created.push(r.id)
+        fx.open = r.id
+        addSource(fx, r.id)
+        const n = port.notes().find((x) => x.id === r.id)
+        if (r.created && n) fx.actions.push(`Started today's daily note ${quote(n)}`)
+        return { id: r.id, created: r.created }
+      }
       case 'open_screen': {
         const screen = String(a.screen ?? '')
         if (!(SCREENS as readonly string[]).includes(screen)) return { error: 'Unknown screen' }
@@ -889,6 +1027,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
 
 /** Puts every note this turn touched back the way it was, and trashes the notes it created. */
 export async function undoEffects(fx: TurnEffects, port: NotesPort) {
+  for (const id of fx.templatesCreated ?? []) await port.deleteTemplate(id)
   for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId })
   for (const before of fx.before) await port.save(before, 'Undid AI change')
   for (const id of fx.created) {

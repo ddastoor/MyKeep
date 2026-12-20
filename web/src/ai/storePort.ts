@@ -16,6 +16,10 @@ export const storePort: NotesPort = {
   updateTag: (id, patch) => store.updateTag(id, patch),
   deleteTag: (id) => store.deleteTag(id),
   versions: (noteId) => store.versionsFor(noteId),
+  templates: () => store.getState().templates,
+  saveTemplate: (t) => store.saveTemplate(t),
+  deleteTemplate: (id) => store.deleteTemplate(id),
+  dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }
 
 /**

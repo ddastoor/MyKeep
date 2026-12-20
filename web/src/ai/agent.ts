@@ -88,6 +88,10 @@ export function stepLabel(tool: string): string {
     case 'trash_tools': return 'Emptying the trash…'
     case 'note_history': return 'Looking at the history…'
     case 'open_screen': return 'Opening…'
+    case 'template_tools': return 'Using templates…'
+    case 'repeat_tools': return 'Setting a repeat…'
+    case 'replace_text': return 'Finding and replacing…'
+    case 'daily_note': return 'Opening today\'s daily note…'
     default: return 'Working…'
   }
 }

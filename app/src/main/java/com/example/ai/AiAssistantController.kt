@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -98,6 +99,23 @@ class RepositoryAiPort(
     }
     override suspend fun deleteTag(tagId: String) = repository.deleteTagSafely(tagId)
     override suspend fun lock(noteId: String): Boolean = repository.updateNoteFlags(listOf(noteId), isLocked = true)
+
+    override suspend fun templates() = repository.templatesFlow.first()
+    override suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity) = repository.saveCustomTemplate(t)
+    override suspend fun deleteTemplate(id: String) = repository.deleteTemplate(id)
+    override suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?) = repository.setRecurrence(noteId, recurrence)
+    override suspend fun dailyNote(): Pair<String, Boolean> {
+        val now = System.currentTimeMillis()
+        val all = repository.getAllNotesOnce()
+        com.example.domain.DailyNote.findToday(all, now)?.let { return it.note.id to false }
+        val carried = com.example.domain.DailyNote.carryOver(com.example.domain.DailyNote.previous(all, now), "")
+        val id = repository.createNote(
+            title = com.example.domain.DailyNote.title(now), noteType = NoteType.CHECKLIST,
+            checklistItems = carried.map { ChecklistSnapshotItem(it.text, false, it.indentLevel) },
+            sourceFingerprint = com.example.domain.DailyNote.key(now),
+        )
+        return id to true
+    }
 
     override fun isUnlockedNow(d: NoteWithDetails): Boolean = d.note.isPrivate && canOpen(d.note)
 
