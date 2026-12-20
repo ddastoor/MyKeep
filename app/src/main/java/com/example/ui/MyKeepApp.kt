@@ -109,7 +109,6 @@ import com.example.ui.components.QuickSwitcherDialog
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Computer
-import com.example.gemini.GeminiBridgeScreen
 import com.example.ui.screens.NoteDetailScreen
 import com.example.ui.screens.TakeoutImportScreen
 import com.example.ui.screens.TemplatesScreen
@@ -146,7 +145,6 @@ object Routes {
     const val VOICE = "voice/{noteId}"
     const val TIMELINE = "timeline"
     const val SHARED_LISTS = "shared_lists"
-    const val GEMINI = "gemini"
     const val AI = "ai"
     const val CAPTURE = "capture"
     const val ORGANISE = "organise?tab={tab}"
@@ -362,15 +360,6 @@ fun MyKeepApp(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.geminiImportRequests.collect {
-            navController.currentBackStackEntryFlow.first()
-            if (navController.currentDestination?.route != Routes.GEMINI) {
-                navController.navigate(Routes.GEMINI) { launchSingleTop = true }
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             val result = snackbarHostState.showSnackbar(
                 message = event.message,
@@ -418,23 +407,8 @@ fun MyKeepApp(
                 viewModel.sendClip(text)
             }
             Routes.ACTION_FLOATING_NOTE -> com.example.insights.FloatingNoteActivity.launch(context)
-            else -> {
-                if (route == Routes.GEMINI) viewModel.openGeminiFromMenu()
-                navController.navigate(route)
-            }
+            else -> navController.navigate(route)
         }
-    }
-
-    fun askGeminiWith(prompt: String) {
-        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("Ask MyKeep", prompt))
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, prompt)
-        try {
-            context.startActivity(Intent(send).setPackage("com.google.android.apps.bard").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (_: android.content.ActivityNotFoundException) {
-            runCatching { context.startActivity(Intent.createChooser(send, "Ask Gemini").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        }
-        viewModel.emitMessage("Copied the question and passages for Gemini")
     }
 
     fun createAndOpen(type: String, title: String = "") {
@@ -596,10 +570,6 @@ fun MyKeepApp(
                                 onBulkDuplicate = viewModel::bulkDuplicateSelected,
                                 onBulkTrash = viewModel::bulkTrashSelected,
                                 onBulkMerge = viewModel::mergeSelected,
-                                onBulkAskGemini = {
-                                    viewModel.startGeminiBridge(useSelection = true)
-                                    navigateMain(Routes.GEMINI)
-                                },
                                 onEmptyTrash = viewModel::emptyTrash,
                                 onRestoreNote = viewModel::restoreFromTrash,
                                 onDeletePermanently = viewModel::deletePermanently,
@@ -688,7 +658,6 @@ fun MyKeepApp(
                                 notes = allNotes,
                                 onBack = { navController.popBackStack() },
                                 onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
-                                onAskGemini = ::askGeminiWith,
                             )
                         }
                         composable(Routes.DASHBOARD) {
@@ -874,13 +843,6 @@ fun MyKeepApp(
                                     unlocked = vaultSession.unlocked,
                                     unlock = viewModel::verifyAndUnlockVault,
                                 ),
-                            )
-                        }
-                        composable(Routes.GEMINI) {
-                            GeminiBridgeScreen(
-                                viewModel = viewModel,
-                                hasVaultPin = homeState.preferences.hasVaultPin,
-                                onBack = { navController.popBackStack() },
                             )
                         }
                         composable(
@@ -1109,15 +1071,6 @@ fun MyKeepApp(
                                 icon = { Icon(if (aiKeyState.configured) Icons.Default.AutoAwesome else Icons.Default.Key, contentDescription = if (aiKeyState.configured) "AI assistant" else "Add an AI key") },
                                 label = { Text(if (aiKeyState.configured) "AI" else "AI key") },
                                 modifier = Modifier.testTag("rail_ai"),
-                            )
-                            NavigationRailItem(
-                                selected = false,
-                                onClick = {
-                                    viewModel.openGeminiFromMenu()
-                                    navController.navigate(Routes.GEMINI)
-                                },
-                                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Ask Gemini") },
-                                label = { Text("Gemini") },
                             )
                             NavigationRailItem(
                                 selected = false,
@@ -1489,13 +1442,6 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.AI) },
                 modifier = Modifier.testTag("drawer_ai"),
-            )
-            NavigationDrawerItem(
-                label = { Text("Ask Gemini") },
-                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                selected = false,
-                onClick = { onNavigate(Routes.GEMINI) },
-                modifier = Modifier.testTag("drawer_gemini"),
             )
             NavigationDrawerItem(
                 label = { Text("Duplicates & merges") },

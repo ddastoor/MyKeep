@@ -123,7 +123,7 @@ const GO: Record<string, string> = {
   go_dashboard: 'dashboard', go_habits: 'habits', go_graph: 'graph', go_map: 'map', go_stats: 'stats',
   go_shared_lists: 'shared', go_recent: 'recent', go_import: 'import', go_organise: 'organise',
   go_board: 'organise/board', go_week: 'organise/week', go_packing: 'organise/packing', go_cleanup: 'organise/cleanup',
-  go_color_rules: 'organise/colors', go_expiry: 'expiry', go_ai: 'ai', go_gemini: 'gemini', go_ask: 'ask',
+  go_color_rules: 'organise/colors', go_expiry: 'expiry', go_ai: 'ai', go_ask: 'ask',
   go_settings: 'settings', find_replace: 'replace', activity: 'activity',
 }
 /** The web screen each "Go to" command opens (exported for the screen coverage test). */

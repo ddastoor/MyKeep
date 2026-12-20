@@ -468,19 +468,6 @@ code.inline { font-family: var(--mono); font-size: 13px; padding: 1px 6px; borde
   background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--ink); font-weight: 600; }
 .destruct-banner span { flex: 1; min-width: 0; }
 
-/* Ask Gemini */
-.gemini-tasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
-.gemini-task { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 12px; cursor: pointer; }
-.gemini-task.selected { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
-.gemini-task input { margin-top: 3px; }
-.gemini-task > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.gemini-change { display: block; cursor: pointer; }
-.gemini-diff { margin-top: 6px; }
-.gemini-before, .gemini-after { margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; max-height: 240px; overflow: auto; }
-.gemini-before { background: color-mix(in srgb, var(--error) 10%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--error) 50%, transparent); }
-.gemini-after { background: color-mix(in srgb, var(--primary) 12%, transparent); }
-.gemini-task input, .gemini-change input, [data-testid="gemini-include-private"] { accent-color: var(--primary); }
-
 /* ---------- Time savers ---------- */
 .switcher-list { display: flex; flex-direction: column; gap: 2px; max-height: min(52vh, 420px); overflow-y: auto; margin: 10px 0 6px; }
 .switcher-row {

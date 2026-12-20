@@ -120,7 +120,6 @@ fun AskMyKeepScreen(
     notes: List<NoteWithDetails>,
     onBack: () -> Unit,
     onOpenNote: (String) -> Unit,
-    onAskGemini: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val inotes = remember(notes) { notes.toINotes() }
@@ -172,16 +171,6 @@ fun AskMyKeepScreen(
                                 s.passages.forEach { Text("“${it.text}”", style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                             }
                         }
-                    }
-                    item {
-                        OutlinedButton(onClick = { onAskGemini(Insights.askGeminiPrompt(result)) }, modifier = Modifier.testTag("ask_gemini")) {
-                            Text("Ask Gemini with these notes")
-                        }
-                        Text(
-                            "Copies the question and only these passages, then opens Gemini to write a fuller answer.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }

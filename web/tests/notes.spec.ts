@@ -403,52 +403,6 @@ test('a new note identical to an existing one is not saved', async ({ page }) =>
   await expect(card(page, 'Wifi password')).toHaveCount(2)
 })
 
-test('Ask Gemini: copy the prompt, paste the answer, review, apply and undo', async ({ page }) => {
-  await newTextNote(page, 'Shopping', 'milk and eggs')
-  await newTextNote(page, 'Old plan', 'done already')
-  await page.goto('./#/gemini')
-  await expect(page.getByTestId('gemini-note-count')).toHaveText('2 notes')
-  await page.getByTestId('gemini-task-organize').click()
-  await page.getByTestId('gemini-copy').click()
-  await expect(page.locator('.toast', { hasText: 'Copied' })).toBeVisible()
-  const prompt = await page.evaluate(() => navigator.clipboard.readText())
-  expect(prompt).toContain('You are helping me with notes from my notes app, MyKeep.')
-  const id = (title: string) => new RegExp(`=== note (\\w+) ===\\ntitle: ${title}`).exec(prompt)![1]
-  // Pasting MyKeep's own prompt back is caught.
-  await page.getByTestId('gemini-reply').fill(prompt)
-  await page.getByTestId('gemini-review-button').click()
-  await expect(page.getByTestId('gemini-error')).toContainText("not Gemini's answer")
-  const answer = 'Here you go.\n```mykeep\n' + JSON.stringify({
-    mykeep: 1, summary: 'Tagged and tidied',
-    update: [{ id: id('Shopping'), title: 'Groceries', addTags: ['Home/Errands'] }],
-    create: [{ title: 'To-dos', items: [{ text: 'Buy milk', done: false }] }],
-    archive: [id('Old plan')],
-  }) + '\n```'
-  await page.getByTestId('gemini-reply').fill(answer)
-  await page.getByTestId('gemini-review-button').click()
-  await expect(page.getByTestId('gemini-review')).toContainText('Gemini: Tagged and tidied')
-  await expect(page.getByTestId('gemini-change')).toHaveCount(3)
-  await page.getByTestId('gemini-apply').click()
-  await expect(page.locator('.toast', { hasText: 'Applied 3 changes from Gemini' })).toBeVisible()
-  await expect(card(page, 'Groceries')).toHaveCount(1)
-  await expect(card(page, 'To-dos')).toHaveCount(1)
-  await expect(card(page, 'Old plan')).toHaveCount(0)
-  await page.locator('.toast', { hasText: 'Applied 3' }).getByRole('button', { name: 'Undo' }).click()
-  await expect(card(page, 'Shopping')).toHaveCount(1)
-  await expect(card(page, 'Old plan')).toHaveCount(1)
-  await expect(card(page, 'To-dos')).toHaveCount(0)
-  await expect(card(page, 'Groceries')).toHaveCount(0)
-})
-
-test('Ask Gemini from a bulk selection sends only the selected notes', async ({ page }) => {
-  await newTextNote(page, 'Alpha', 'one')
-  await newTextNote(page, 'Beta', 'two')
-  await card(page, 'Alpha').getByRole('button', { name: 'Select note' }).click()
-  await page.getByRole('button', { name: 'More bulk actions' }).click()
-  await page.getByTestId('bulk-gemini').click()
-  await expect(page.getByTestId('gemini-note-count')).toHaveText('1 note selected')
-})
-
 test('scan a document: pages from the webcam go into the note, cleaned up like a scan', async ({ page }) => {
   await newTextNote(page, 'Lease', 'signed copy')
   await card(page, 'Lease').click()

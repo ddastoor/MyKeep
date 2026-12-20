@@ -11,7 +11,6 @@ import { Toasts, VersionChip, closeNote, go, openNote, useMediaQuery, useMenu, u
 import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
-import { GeminiScreen } from './ui/GeminiScreen'
 import { AiScreen } from './ui/AiScreen'
 import { useAiState } from './ai/keyVault'
 import { SharedListsScreen } from './ui/SharedLists'
@@ -327,7 +326,6 @@ export function App() {
           {view === 'templates' && <TemplatesScreen dark={dark} />}
           {view === 'timeline' && <TimelineScreen dark={dark} />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
-          {view === 'gemini' && <GeminiScreen />}
           {view === 'ai' && <AiScreen />}
           {view === 'shared' && <SharedListsScreen />}
           {view === 'organise' && <OrganiseScreen dark={dark} />}

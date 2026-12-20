@@ -44,10 +44,6 @@ class InsightsTest {
         assertEquals("car", Insights.ask(askNotes, "when does the insurance renew").sources[0].noteId)
         assertEquals("shop", Insights.ask(askNotes, "milk").sources[0].noteId)
         assertTrue(Insights.ask(askNotes, "what is the").sources.isEmpty())
-        val p = Insights.askGeminiPrompt(Insights.ask(askNotes, "router password"))
-        assertTrue(p.contains("Question: router password"))
-        assertTrue(p.contains("[1] Home wifi"))
-        assertTrue(p.contains("- The router password is blue-falcon-42."))
     }
 
     @Test fun relatedAndTags() {
