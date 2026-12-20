@@ -310,13 +310,13 @@ fun HierarchicalTagsScreen(
                                     },
                                     modifier = Modifier.testTag("add_child_tag_${node.tag.name}"),
                                 ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Add sub-tag under ${node.tag.name}")
+                                    Icon(Icons.Default.Add, contentDescription = "Add sub-tag under ${node.tag.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 IconButton(
                                     onClick = { editingTag = node.tag },
                                     modifier = Modifier.testTag("edit_tag_${node.tag.name}"),
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit tag ${node.tag.name}")
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit tag ${node.tag.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 IconButton(
                                     onClick = { onDeleteTag(node.tag.id) },
@@ -325,7 +325,8 @@ fun HierarchicalTagsScreen(
                                     Icon(
                                         Icons.Default.Delete,
                                         contentDescription = "Delete tag ${node.tag.name}",
-                                        tint = MaterialTheme.colorScheme.error,
+                                        // Quiet like the other row actions; a red bin on every row shouted.
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }

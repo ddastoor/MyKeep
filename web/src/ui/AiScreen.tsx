@@ -108,7 +108,7 @@ export function AiScreen() {
   if (!ai.sealed) return <AiSetup />
   return (
     <div data-testid="ai-screen" className="ai-screen">
-      <div className="row" style={{ alignItems: 'center', gap: 8 }}>
+      <div className="row ai-head" style={{ alignItems: 'center', gap: 8 }}>
         <h1 className="page-title" style={{ flex: 1 }}>AI assistant</h1>
         <AiUsageBadge />
         {ai.unlocked && <button type="button" className="btn tonal" title="AI tools: digest, plan my day, tidy-up, expenses, smart search…" data-testid="ai-tools" onClick={() => setTools(true)}><Icon name="dashboard" size={18} />AI tools</button>}

@@ -335,3 +335,10 @@ Notes:
   (https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project=mykeep-518207) and the
   `https://www.googleapis.com/auth/calendar.readonly` scope on the OAuth consent screen
   (https://console.cloud.google.com/auth/scopes?project=mykeep-518207). Drive API is already enabled for sync.
+
+## UI polish pass on both apps
+
+Requested by DD on 2026-12-20. Status: **in progress**, shipped in small batches (1.41.0 is the first).
+Timeless look, 1:1 between phone and web. Android refines through the theme (warm surface-container
+ladder, themed switch, default content colour); the web through `web/src/polish.css`, loaded after
+`styles.css`. The web visual tour now covers the AI screens (`web/tests/visualAi.spec.ts`).

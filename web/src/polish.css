@@ -1,0 +1,87 @@
+/*
+ * UI polish layer (2026-12). Loaded after styles.css, so these rules refine the base styles without
+ * rewriting them. Keep it calm and timeless: one easing curve, short durations, no bounce.
+ */
+:root {
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+}
+
+/* ---------- Motion: quiet, consistent feedback on every control ---------- */
+.btn, .icon-btn, .chip, .rail-item .pill, .ai-preset, .ai-source, .tag-row, .template-card {
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .chip:active { transform: scale(0.97); }
+.card { transition: box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease); }
+.card:active { transform: scale(0.99); }
+.dialog { animation-duration: var(--dur); animation-timing-function: var(--ease); }
+.dialog-wrap, .editor-wrap { animation-duration: var(--dur); }
+
+/* Links styled as buttons stay buttons: no underline. */
+a.btn { text-decoration: none; }
+
+/* ---------- Note cards: previews use the card's own type scale ---------- */
+/* The Markdown preview used the full reading size (16px, 24px headings), so a text note looked
+   louder than a checklist beside it. Cards now share one 14px scale, like Android's card body. */
+.card .card-body .md { font-size: 14px; line-height: 1.55; }
+.card .card-body .md .md-h { margin: 6px 0 2px; line-height: 1.3; }
+.card .card-body .md .md-h1 { font-size: 17px; }
+.card .card-body .md .md-h2 { font-size: 16px; }
+.card .card-body .md .md-h3, .card .card-body .md .md-h4, .card .card-body .md .md-h5, .card .card-body .md .md-h6 { font-size: 15px; }
+.card .card-body .md pre { font-size: 12px; padding: 8px 10px; }
+.card .card-body .md .md-table { font-size: 13px; }
+
+/* ---------- Panels and section labels ---------- */
+/* Panels in a grid got both the grid gap and their own bottom margin (32px between cards). */
+.panels > .panel { margin: 0; }
+/* A section label inside a panel is a label, not a serif heading. */
+.panel h3.section-label, .dialog h3.section-label {
+  font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--ink-muted);
+  margin: 18px 0 6px;
+}
+
+/* ---------- Empty states ---------- */
+.empty h2 { font-size: 22px; letter-spacing: -0.01em; }
+.empty p { max-width: 36ch; margin: 0 auto 16px; line-height: 1.55; }
+
+/* ---------- AI assistant ---------- */
+.ai-screen { margin: 0 auto; }
+/* The header wraps its actions below the title on narrow screens instead of breaking the title. */
+.ai-head { flex-wrap: wrap; row-gap: 4px; }
+.ai-head .page-title { flex: 1 0 auto; min-width: max-content; }
+/* The composer is one card: the message on top, its tools in a row beneath, Send on the right. */
+.ai-input {
+  flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 8px 8px 8px; margin-bottom: 8px;
+  background: var(--surface); border: 1px solid var(--outline); border-radius: 24px; box-shadow: var(--shadow);
+}
+.ai-input:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--outline)); }
+.ai-input textarea {
+  order: -1; flex: 1 1 100%; width: 100%; border: none; background: transparent; box-shadow: none;
+  padding: 8px 10px 4px; min-height: 44px; outline: none;
+}
+.ai-input textarea:focus, .ai-input textarea:focus-visible { outline: none; }
+.ai-input .btn.primary { margin-left: auto; }
+.ai-bubble { line-height: 1.55; }
+.ai-bubble.ai { box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent); }
+
+/* AI tool and preset tiles: the icon sits in a soft tinted badge above the name. */
+.ai-preset { gap: 4px; padding: 12px 14px; border-radius: 14px; }
+.ai-preset b { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-weight: 600; }
+.ai-preset b .icon {
+  width: 30px; height: 30px; padding: 7px; border-radius: 10px; box-sizing: border-box;
+  background: var(--secondary-container); color: var(--on-secondary-container);
+}
+.ai-preset:hover b .icon, .ai-preset.selected b .icon { background: var(--surface); }
+.ai-preset span { line-height: 1.4; }
+.ai-result { background: var(--bg); }
+
+@media (max-width: 520px) {
+  .ai-head .page-title { flex-basis: 100%; }
+  .ai-head { justify-content: flex-end; }
+  .ai-input { gap: 2px; }
+  .ai-input .icon-btn { width: 36px; height: 36px; min-width: 36px; }
+  .ai-input .ai-presets-btn { padding: 0 10px; }
+  .ai-input .btn.primary { padding: 8px 16px; }
+}

@@ -8,6 +8,7 @@ import { startReminders } from './reminders'
 import { startPower } from './power'
 import { listenForExtensionClips, startExpiryWatcher } from './ui/capture'
 import './styles.css'
+import './polish.css'
 
 createRoot(document.getElementById('root')!).render(<App />)
 listenForExtensionClips()

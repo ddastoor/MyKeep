@@ -199,6 +199,7 @@ test("daily note: t opens today's list with yesterday's unticked items, and reus
   const texts = await page.locator('.cl-item textarea').evaluateAll((els) => els.map((e) => (e as HTMLTextAreaElement).value))
   expect(texts).toEqual(['Call the bank', 'Pay rent'])
   await page.getByTestId('editor-back').click()
+  await expect(page.getByTestId('note-editor')).toHaveCount(0)
   await page.keyboard.press('t')
   await expect(page.getByTestId('note-editor')).toBeVisible()
   await page.keyboard.press('Escape')
