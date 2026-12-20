@@ -493,6 +493,11 @@
       "action": "stop",
       "group": "Places & sharing",
       "preset": "Stop sharing my party checklist"
+    },
+    {
+      "tool": "summarize_notes",
+      "group": "Merge & split",
+      "preset": "Summarise the selected notes into one note"
     }
   ]
 }

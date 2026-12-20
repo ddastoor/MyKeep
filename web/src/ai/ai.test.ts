@@ -921,3 +921,27 @@ describe('AI app actions, batch 7', () => {
     expect(fx.permanent).toHaveLength(1)
   })
 })
+
+describe('summarise selected notes', () => {
+  it('writes one note from several, asks about the originals, and undo puts everything back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Paris ideas', body: 'Louvre', tagIds: ['t1'] }), newNote({ id: 'b', title: 'Paris food', body: 'Crêpes', tagIds: ['t2'] })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('summarize_notes', { ids: ['a', 'b'], title: 'Paris summary', text: 'Louvre and crêpes' }), port, fx, async (x) => { asked.push(x); return true }) as { originals: string }
+    expect(asked[0]).toMatchObject({ kind: 'question', yes: 'Move them to Trash', no: 'Keep them' })
+    expect(r.originals).toBe('moved to trash')
+    const made = port.notesList.find((n) => n.title === 'Paris summary')!
+    expect(made.body).toBe('Louvre and crêpes')
+    expect(made.tagIds.sort()).toEqual(['t1', 't2'])
+    expect(port.notesList.filter((n) => n.isTrashed).map((n) => n.id).sort()).toEqual(['a', 'b'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.title === 'Paris summary')!.isTrashed).toBe(true)
+  })
+  it('keeps the originals when the user says so, and the prompt names the selection', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' })])
+    await runTool(call('summarize_notes', { ids: ['a', 'b'], title: 'S', text: 'x' }), port, emptyEffects(), async () => false)
+    expect(port.notesList.some((n) => n.isTrashed)).toBe(false)
+    expect(systemPrompt(0, undefined, [{ noteId: 'a', title: 'A' }, { noteId: 'b', title: 'B' }])).toContain('selected these 2 notes')
+  })
+})

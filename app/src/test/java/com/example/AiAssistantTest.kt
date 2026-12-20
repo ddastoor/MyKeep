@@ -517,6 +517,29 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `summarises selected notes into one, asks about the originals, and undo puts everything back`() = runBlocking {
+        val t1 = repo.ensureTagPath("Trips")!!
+        val a = repo.createNote(title = "Paris ideas", body = "Louvre", tagIds = listOf(t1.id))
+        val b = repo.createNote(title = "Paris food", body = "Crêpes")
+        val fx = TurnEffects()
+        val asked = mutableListOf<com.example.ai.AiApproval>()
+        val r = AiTools.run(call("summarize_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "Paris summary").put("text", "Louvre and crêpes")), port, fx) { asked += it; true }
+        assertTrue(asked.single().question); assertEquals("Move them to Trash", asked.single().yes)
+        assertEquals("moved to trash", r.getString("originals"))
+        val made = repo.getAllNotesOnce().first { it.note.title == "Paris summary" }
+        assertEquals("Louvre and crêpes", made.note.body)
+        assertEquals(listOf(t1.id), made.tags.map { it.id })
+        assertTrue(repo.getNoteOnce(a)!!.note.isTrashed && repo.getNoteOnce(b)!!.note.isTrashed)
+        AiTools.undo(fx, port)
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(repo.getNoteOnce(made.note.id)!!.note.isTrashed)
+        val kept = TurnEffects()
+        AiTools.run(call("summarize_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "S").put("text", "x")), port, kept) { false }
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(com.example.ai.AiAgent.systemPrompt(0, null, listOf(com.example.ai.AiAgent.Context(a, "Paris ideas"), com.example.ai.AiAgent.Context(b, "Paris food"))).contains("selected these 2 notes"))
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

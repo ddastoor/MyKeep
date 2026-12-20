@@ -35,13 +35,21 @@ interface Chat {
   history: AiMessage[]; entries: ChatEntry[]; busy: string | null; pending?: Pending | null
   /** "Include locked notes": off by default, for this chat only. */
   includeLocked?: boolean
+  /** Notes ticked under replies; the next message acts on them ("summarise these"). */
+  selected?: string[]
 }
 let chat: Chat = { history: [], entries: [], busy: null }
 const chatListeners = new Set<() => void>()
 let nextId = 1
 function setChat(patch: Partial<Chat>) { chat = { ...chat, ...patch }; chatListeners.forEach((l) => l()) }
 function useChat(): Chat { return useSyncExternalStore((l) => { chatListeners.add(l); return () => chatListeners.delete(l) }, () => chat) }
-export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null, includeLocked: false }) }
+export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null, includeLocked: false, selected: [] }) }
+function toggleSelected(ids: string[], on: boolean) {
+  const cur = chat.selected ?? []
+  setChat({ selected: on ? [...cur, ...ids.filter((id) => !cur.includes(id))] : cur.filter((id) => !ids.includes(id)) })
+}
+/** Quick follow-ups offered while notes are selected; the same on Android. */
+export const SELECTION_PROMPTS = ['Summarise these into one note', 'Merge these into one note', 'Make one checklist from these']
 /** Answers the approval card, if one is showing. */
 function answer(ok: boolean) {
   const p = chat.pending
@@ -81,12 +89,14 @@ export async function blobToAiImage(blob: Blob): Promise<AiImage> {
 async function send(text: string, images: AiImage[], context: { noteId: string; title: string } | null) {
   const cfg = vault.config()
   if (!cfg || chat.busy) return
-  const userEntry: ChatEntry = { id: nextId++, kind: 'user', text, images: images.length }
-  setChat({ entries: [...chat.entries, userEntry], busy: 'Thinking…' })
+  const picked = (chat.selected ?? []).map((id) => store.getState().stored.find((n) => n.id === id)).filter((n): n is NonNullable<typeof n> => !!n)
+  const selected = picked.map((n) => ({ noteId: n.id, title: isPrivate(n) ? '' : n.title.trim() }))
+  const userEntry: ChatEntry = { id: nextId++, kind: 'user', text: selected.length ? `${text} · ${selected.length} selected note${selected.length > 1 ? 's' : ''}` : text, images: images.length }
+  setChat({ entries: [...chat.entries, userEntry], busy: 'Thinking…', selected: [] })
   controller = new AbortController()
   try {
     const r = await runTurn(cfg, chat.history, text, chat.includeLocked ? storePortWithLocked : storePort, {
-      images, signal: controller.signal, context: context ?? undefined,
+      images, signal: controller.signal, context: context ?? undefined, selected,
       onStep: (label) => setChat({ busy: label }),
       confirm: askApproval,
     })
@@ -392,6 +402,13 @@ function AiChat() {
 
   return (
     <div className="ai-chat" data-testid="ai-chat">
+      {(c.selected?.length ?? 0) > 0 && (
+        <div className="chips" style={{ flexWrap: 'wrap' }} data-testid="ai-selection">
+          <span className="chip selected">{c.selected!.length} note{c.selected!.length > 1 ? 's' : ''} selected
+            <button type="button" className="icon-btn sm" aria-label="Clear the selection" data-testid="ai-selection-clear" onClick={() => setChat({ selected: [] })}><Icon name="close" size={16} /></button></span>
+          {SELECTION_PROMPTS.map((p) => <button key={p} type="button" className="chip" disabled={!!c.busy} onClick={() => submit(p)}>{p}</button>)}
+        </div>
+      )}
       {context && <div className="chips"><span className="chip selected">About: {context.title}<button type="button" className="icon-btn sm" aria-label="Stop using this note" onClick={() => setContext(null)}><Icon name="close" size={16} /></button></span></div>}
       {!c.entries.length && (
         <div className="panel" style={{ marginTop: 8 }}>
@@ -676,7 +693,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
       {entry.answeredBy && <p className="muted small" style={{ margin: '4px 0' }} data-testid="ai-answered-by">Answered by {entry.answeredBy} because {entry.busyModel ?? 'your model'} was busy.</p>}
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
       {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}
-      {fx.sources.length > 0 && <div className="ai-sources">{fx.sources.slice(0, 12).map((id) => <SourceCard key={id} id={id} />)}</div>}
+      {fx.sources.length > 0 && <Sources ids={fx.sources.slice(0, 12)} />}
       {changed && (
         <div style={{ marginTop: 6 }}>
           {entry.undone ? <span className="muted">Undone</span> : (
@@ -721,14 +738,15 @@ function IncludeLockedToggle({ on, provider }: { on: boolean; provider: string }
 function ApprovalCard({ pending }: { pending: Pending }) {
   const a = pending.approval
   const plan = a.kind === 'plan'
+  const question = a.kind === 'question'
   return (
     <div className="ai-bubble ai" role="group" aria-label={a.title} data-testid="ai-approval">
       <b>{a.title}</b>
       {a.lines.length > 0 && <ul className="ai-actions">{a.lines.map((l, i) => <li key={i}>{plan ? l : `• ${l}`}</li>)}</ul>}
-      {!plan && <p className="muted small" style={{ margin: '4px 0' }}>You can undo it afterwards.</p>}
+      <p className="muted small" style={{ margin: '4px 0' }}>{question ? 'Either way, Undo puts everything back.' : plan ? '' : 'You can undo it afterwards.'}</p>
       <div className="row" style={{ gap: 8, marginTop: 6 }}>
-        <button type="button" className="btn primary" onClick={() => answer(true)} data-testid="ai-approve">{plan ? 'Run the doable steps' : 'Apply'}</button>
-        <button type="button" className="btn text" onClick={() => answer(false)} data-testid="ai-decline">Cancel</button>
+        <button type="button" className={`btn ${question ? 'tonal' : 'primary'}`} onClick={() => answer(true)} data-testid="ai-approve">{a.yes ?? (plan ? 'Run the doable steps' : 'Apply')}</button>
+        <button type="button" className={question ? 'btn primary' : 'btn text'} onClick={() => answer(false)} data-testid="ai-decline">{a.no ?? 'Cancel'}</button>
       </div>
     </div>
   )
@@ -753,16 +771,38 @@ function WishList() {
   )
 }
 
-function SourceCard({ id }: { id: string }) {
+/** Notes under a reply. Each can be ticked, so the next message can act on them. */
+function Sources({ ids }: { ids: string[] }) {
+  const c = useChat()
+  const shown = store.useStore((s) => ids.filter((id) => { const n = s.stored.find((x) => x.id === id); return n && !isPrivate(n) }).join(','))
+  const list = shown ? shown.split(',') : []
+  const sel = c.selected ?? []
+  const all = list.length > 0 && list.every((id) => sel.includes(id))
+  return (
+    <>
+      <div className="ai-sources">{list.map((id) => <SourceCard key={id} id={id} selected={sel.includes(id)} />)}</div>
+      {list.length > 1 && (
+        <button type="button" className="btn text" data-testid="ai-select-all" onClick={() => toggleSelected(list, !all)}>
+          <Icon name={all ? 'close' : 'check'} size={18} />{all ? 'Clear selection' : `Select all ${list.length}`}
+        </button>
+      )}
+    </>
+  )
+}
+
+function SourceCard({ id, selected }: { id: string; selected: boolean }) {
   const n = store.useStore((s) => s.stored.find((x) => x.id === id))
   if (!n || isPrivate(n)) return null
   const items = sortedChecklist(n)
   const preview = n.noteType === 'CHECKLIST' ? items.slice(0, 3).map((c) => `${c.isChecked ? '☑' : '☐'} ${c.text}`).join('  ') : n.body.replace(/\s+/g, ' ').slice(0, 90)
   return (
-    <button type="button" className="ai-source" onClick={() => openNote(id)} data-testid="ai-source">
-      <b>{n.title.trim() || 'Untitled'}</b>
-      <span className="muted">{n.isTrashed ? 'In trash · ' : n.isArchived ? 'Archived · ' : ''}{preview}</span>
-    </button>
+    <div className={`ai-source-row${selected ? ' selected' : ''}`}>
+      <input type="checkbox" checked={selected} aria-label={`Select ${n.title.trim() || 'Untitled'}`} data-testid="ai-select" onChange={(e) => toggleSelected([id], e.target.checked)} />
+      <button type="button" className="ai-source" onClick={() => openNote(id)} data-testid="ai-source">
+        <b>{n.title.trim() || 'Untitled'}</b>
+        <span className="muted">{n.isTrashed ? 'In trash · ' : n.isArchived ? 'Archived · ' : ''}{preview}</span>
+      </button>
+    </div>
   )
 }
 

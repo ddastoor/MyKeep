@@ -74,7 +74,10 @@ export interface Approval {
   title: string
   lines: string[]
   /** A plan's button says "Run the doable steps"; other approvals say "Apply". */
-  kind?: 'change' | 'plan'
+  kind?: 'change' | 'plan' | 'question'
+  /** Button labels for a question (e.g. "Move them to Trash" / "Keep them"). */
+  yes?: string
+  no?: string
 }
 /** Asks the user; resolves true to go ahead. Without one, changes go ahead (tests, scripts). */
 export type Confirm = (a: Approval) => Promise<boolean>
@@ -235,6 +238,19 @@ export const TOOLS: ToolSpec[] = [
         keep_originals: { type: 'boolean', description: 'Keep the original notes instead of moving them to the trash' },
       },
       required: ['ids'],
+    },
+  },
+  {
+    name: 'summarize_notes',
+    description: 'Write one new note that summarises or combines several notes in your own words (read them with get_note first). Tags and images of the originals come along. Then the app asks the user whether to keep the originals or move them to the trash; pass originals keep or trash only when the user already said which.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ids: IDS, title: STR, text: { type: 'string', description: 'The summary you wrote (Markdown is fine)' },
+        items: STRS('Optional checklist items, for a summary that is a list'),
+        originals: { type: 'string', enum: ['ask', 'keep', 'trash'], description: 'Default ask' },
+      },
+      required: ['ids', 'title', 'text'],
     },
   },
   {
@@ -1120,6 +1136,42 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         if (!keep) for (const n of notes) await trashOriginal(fx, n, port, 'Merged by AI')
         fx.actions.push(`Merged ${notes.length} notes into ${quote(merged)}${keep ? '' : '; the originals are in the trash'}`)
         return { merged: detail(merged, port), originals: keep ? 'kept' : 'moved to trash' }
+      }
+      case 'summarize_notes': {
+        const ids = [...new Set(strs(a.ids))]
+        if (!ids.length) return { error: 'Give the note ids to summarise.' }
+        const notes: Note[] = []
+        for (const id of ids) {
+          const n = readable(port, id)
+          if (typeof n === 'string') return { error: `${id}: ${n}` }
+          notes.push(n)
+        }
+        if (notes.some((n) => n.sensitiveKey)) return { error: 'Notes with their own password can\'t be summarised into a new note.' }
+        notes.sort(byCreated)
+        const t = str(a.title)?.trim() || 'Summary'
+        const items = strs(a.items).map((x) => x.trim()).filter(Boolean)
+        const text = str(a.text) ?? ''
+        if (!text.trim() && !items.length) return { error: 'Write the summary in text (or items).' }
+        const attachments = await port.copyAttachments(notes.flatMap((n) => n.attachments).sort(byCreated))
+        const made = await port.create({
+          title: t, body: text, noteType: items.length ? 'CHECKLIST' : 'TEXT', tagIds: [...new Set(notes.flatMap((n) => n.tagIds))],
+          checklist: items.map((x, i) => newChecklistItem(x, { sortOrder: i })), attachments, isLocked: notes.some((n) => n.isLocked),
+        }, `Summary of ${plural(notes.length, 'note')} by AI`)
+        fx.created.push(made.id)
+        addSource(fx, made.id)
+        fx.actions.push(`Wrote ${quote(made)} from ${plural(notes.length, 'note')}`)
+        const want = str(a.originals) ?? 'ask'
+        const live = notes.filter((n) => !n.isTrashed)
+        let trash = want === 'trash'
+        if (want === 'ask' && live.length && confirm) {
+          trash = await confirm({
+            title: `Keep the ${live.length === 1 ? 'original note' : `${live.length} original notes`}?`,
+            lines: live.map(quote), kind: 'question', yes: 'Move them to Trash', no: 'Keep them',
+          })
+        }
+        if (trash) for (const n of live) await trashOriginal(fx, n, port, 'Summarised by AI')
+        if (trash && live.length) fx.actions.push(`Moved ${plural(live.length, 'original')} to the trash`)
+        return { created: detail(made, port), originals: trash ? 'moved to trash' : 'kept' }
       }
       case 'split_note': {
         const n = readable(port, a.id)

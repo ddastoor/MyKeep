@@ -99,7 +99,15 @@ class IncludeLockedPort(private val inner: AiNotesPort) : AiNotesPort by inner {
 }
 
 /** A change the user approves before it happens (merge, split, move), or a plan. */
-data class AiApproval(val title: String, val lines: List<String>, val plan: Boolean = false)
+data class AiApproval(
+    val title: String,
+    val lines: List<String>,
+    val plan: Boolean = false,
+    /** A question rather than a change: [yes] and [no] label the buttons (e.g. "Move them to Trash" / "Keep them"). */
+    val question: Boolean = false,
+    val yes: String? = null,
+    val no: String? = null,
+)
 
 /** Asks the user; true goes ahead. Without one, changes go ahead (tests). */
 typealias AiConfirm = suspend (AiApproval) -> Boolean
@@ -308,6 +316,7 @@ object AiTools {
         ToolSpec("sync_now", "Sync notes with Google Drive now.", obj()),
         ToolSpec("place_reminder", "A location reminder on a note. set: a place label (place) and/or a street address, and optional lat/lng and radius_m (default 150). With coordinates the phone alerts on arrival. remove: take the place off the note.", obj("id" to str(), "action" to enumOf(PLACE_ACTIONS), "place" to str(), "address" to str(), "lat" to JSONObject().put("type", "number"), "lng" to JSONObject().put("type", "number"), "radius_m" to JSONObject().put("type", "integer"), required = listOf("id", "action"))),
         ToolSpec("shared_lists", "Live shared checklists. list: lists shared on this device and with whom. sync: sync one (id) or all now. stop: stop sharing a list on every device (asks the user first; the note stays). Starting to share with someone is done by the user from the note, because Google emails them.", obj("action" to enumOf(SHARED_ACTIONS), "id" to str(), required = listOf("action"))),
+        ToolSpec("summarize_notes", "Write one new note that summarises or combines several notes in your own words (read them with get_note first). Tags and images of the originals come along. Then the app asks the user whether to keep the originals or move them to the trash; pass originals keep or trash only when the user already said which.", obj("ids" to ids, "title" to str(), "text" to str("The summary you wrote (Markdown is fine)"), "items" to strs("Optional checklist items, for a summary that is a list"), "originals" to enumOf(listOf("ask", "keep", "trash"), "Default ask"), required = listOf("ids", "title", "text"))),
         ToolSpec("pin_in_tag", "Pin a note at the top of one tag's list (pinned true), or unpin it there (false). The note must have the tag.", obj("id" to str(), "tag" to str("The tag, as Parent/Child or just its name"), "pinned" to JSONObject().put("type", "boolean"), required = listOf("id", "tag", "pinned"))),
         ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
         ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
@@ -593,6 +602,37 @@ object AiTools {
         val merged = fresh(port, id)
         fx.actions += "Merged ${notes.size} notes into “${merged?.let { title(it) } ?: t}”" + if (keep) "" else "; the originals are in the trash"
         return JSONObject().put("merged", merged?.let { detail(it, port.tags()) } ?: JSONObject().put("id", id)).put("originals", if (keep) "kept" else "moved to trash")
+    }
+
+    private suspend fun summarizeNotes(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val ids = a.strings("ids").distinct()
+        if (ids.isEmpty()) return err("Give the note ids to summarise.")
+        val notes = mutableListOf<NoteWithDetails>()
+        for (id in ids) notes += readable(port, id) as? NoteWithDetails ?: return err("$id: ${readable(port, id)}")
+        if (notes.any { it.note.isSensitive }) return err("Notes with their own password can't be summarised into a new note.")
+        notes.sortBy { it.note.createdAt }
+        val t = a.text("title")?.trim().orEmpty().ifEmpty { "Summary" }
+        val items = a.strings("items").map { it.trim() }.filter { it.isNotEmpty() }
+        val text = a.text("text").orEmpty()
+        if (text.isBlank() && items.isEmpty()) return err("Write the summary in text (or items).")
+        val tagIds = notes.flatMap { d -> d.tags.map { it.id } }.distinct()
+        val id = port.createWith(t, text, if (items.isEmpty()) NoteType.TEXT else NoteType.CHECKLIST, items.map { ChecklistSnapshotItem(it, false, 0) }, tagIds, "DEFAULT", "Summary of ${plural(notes.size, "note")} by AI", locked = notes.any { it.note.isLocked })
+        port.copyAttachments(notes.flatMap { it.attachments }.sortedBy { it.createdAt }, id)
+        fx.created += id
+        fx.source(id)
+        fx.actions += "Wrote “${fresh(port, id)?.let { title(it) } ?: t}” from ${plural(notes.size, "note")}"
+        val want = a.text("originals") ?: "ask"
+        val live = notes.filter { !it.note.isTrashed }
+        var trash = want == "trash"
+        if (want == "ask" && live.isNotEmpty() && confirm != null) {
+            trash = confirm(AiApproval(
+                "Keep the ${if (live.size == 1) "original note" else "${live.size} original notes"}?", live.map { quote(it) },
+                question = true, yes = "Move them to Trash", no = "Keep them",
+            ))
+        }
+        if (trash) live.forEach { trashOriginal(fx, it, port) }
+        if (trash && live.isNotEmpty()) fx.actions += "Moved ${plural(live.size, "original")} to the trash"
+        return JSONObject().put("created", fresh(port, id)?.let { detail(it, port.tags()) } ?: JSONObject().put("id", id)).put("originals", if (trash) "moved to trash" else "kept")
     }
 
     private suspend fun splitNote(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
@@ -1152,6 +1192,7 @@ object AiTools {
                         else -> err("Unknown action")
                     }
                 }
+                "summarize_notes" -> summarizeNotes(a, port, fx, confirm)
                 "place_reminder" -> placeReminder(a, port, fx)
                 "shared_lists" -> sharedListsTool(a, port, fx, confirm)
                 "sync_now" -> {

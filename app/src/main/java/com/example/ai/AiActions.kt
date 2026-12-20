@@ -94,6 +94,7 @@ object AiActions {
         AiAction("shared_lists", "list", "Places & sharing", "Which of my lists are shared, and with whom?"),
         AiAction("shared_lists", "sync", "Places & sharing", "Sync my shared lists now"),
         AiAction("shared_lists", "stop", "Places & sharing", "Stop sharing my party checklist"),
+        AiAction("summarize_notes", null, "Merge & split", "Summarise the selected notes into one note"),
     )
 
     /** The presets of every action, in list order, each once. */

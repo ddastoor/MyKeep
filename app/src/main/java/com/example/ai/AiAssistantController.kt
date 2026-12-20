@@ -205,6 +205,8 @@ data class ChatState(
     val pending: PendingApproval? = null,
     /** "Include locked notes": off by default, for this chat only. */
     val includeLocked: Boolean = false,
+    /** Notes ticked under replies; the next message acts on them ("summarise these"). */
+    val selected: List<String> = emptyList(),
 )
 
 /**
@@ -288,6 +290,12 @@ class AiAssistantController(
 
     fun setIncludeLocked(on: Boolean) = _state.update { it.copy(includeLocked = on) }
 
+    /** Ticks or unticks notes under replies, for the next message. */
+    fun setSelected(ids: List<String>, on: Boolean) = _state.update { s ->
+        s.copy(selected = if (on) s.selected + ids.filterNot { it in s.selected } else s.selected - ids.toSet())
+    }
+    fun clearSelected() = _state.update { it.copy(selected = emptyList()) }
+
     /** Answers the approval card, if one is showing. */
     fun answer(ok: Boolean) {
         val p = _state.value.pending ?: return
@@ -305,10 +313,15 @@ class AiAssistantController(
         val cfg = keys.config() ?: return
         if (_state.value.busy != null) return
         val q = text.trim().ifEmpty { if (images.isNotEmpty()) "Read this image and save what matters as a note." else return }
-        _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
+        val selectedIds = _state.value.selected
+        val shown = if (selectedIds.isEmpty()) q else "$q · ${selectedIds.size} selected note${if (selectedIds.size > 1) "s" else ""}"
+        _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, shown, images.size), busy = "Thinking…", selected = emptyList()) }
         job = scope.launch {
             try {
-                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
+                val all = if (selectedIds.isEmpty()) emptyList() else port.notes()
+                val selected = selectedIds.mapNotNull { id -> all.firstOrNull { it.note.id == id } }
+                    .map { AiAgent.Context(it.note.id, if (it.note.isPrivate) "" else it.note.title.trim()) }
+                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval, selected = selected) { step -> _state.update { it.copy(busy = step) } }
                 keys.addWishes(r.effects.wishes, q)
                 // Keep the conversation short enough to stay cheap: the last 30 messages.
                 val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }

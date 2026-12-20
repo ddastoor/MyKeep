@@ -480,3 +480,47 @@ test('prompt library: every app action has a preset, and search finds one', asyn
   const names = sent[0].tools[0].functionDeclarations.map((f: any) => f.name)
   for (const t of ['checklist_tools', 'note_tools', 'tag_tools', 'trash_tools', 'note_history', 'open_screen']) expect(names).toContain(t)
 })
+
+test('find notes, select them, summarise into one note, then choose to trash the originals', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Paris ideas', 'Louvre on Monday')
+  await newTextNote(page, 'Paris food', 'Try the crêpes')
+  let round = 0
+  let ids: string[] = []
+  let system = ''
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = req.postDataJSON()
+    round++
+    if (round === 1) { await route.fulfill({ json: fn('search_notes', { query: 'Paris' }) }); return }
+    if (round === 2) {
+      ids = body.contents.flatMap((c: any) => c.parts).find((p: any) => p.functionResponse).functionResponse.response.result.notes.map((n: any) => n.id)
+      await route.fulfill({ json: fn('show_notes', { ids }) })
+      return
+    }
+    if (round === 3) { await route.fulfill({ json: text('Here are your Paris notes.') }); return }
+    if (round === 4) {
+      system = JSON.stringify(body.systemInstruction ?? body.system_instruction ?? '')
+      await route.fulfill({ json: fn('summarize_notes', { ids, title: 'Paris summary', text: 'See the Louvre on Monday and try the crêpes.' }) })
+      return
+    }
+    await route.fulfill({ json: text('Done: one summary note.') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Show me notes about Paris')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-source')).toHaveCount(2)
+  await page.getByTestId('ai-select-all').click()
+  await expect(page.getByTestId('ai-selection')).toContainText('2 notes selected')
+  await page.getByTestId('ai-selection').getByRole('button', { name: 'Summarise these into one note' }).click()
+  await expect(page.getByTestId('ai-approval')).toContainText('Keep the 2 original notes?')
+  expect(system).toContain('selected these 2 notes')
+  await expect(page.getByTestId('ai-selection')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Move them to Trash' }).click()
+  await expect(page.getByTestId('ai-reply').last()).toContainText('Wrote “Paris summary” from 2 notes')
+  await expect(page.getByTestId('ai-reply').last()).toContainText('Moved 2 originals to the trash')
+  await settle(page)
+  await page.getByTestId('ai-undo').last().click()
+  await expect(page.getByTestId('ai-reply').last()).toContainText('Undone')
+})
