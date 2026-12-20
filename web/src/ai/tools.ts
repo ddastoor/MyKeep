@@ -61,6 +61,12 @@ export interface NotesPort {
   setSetting(name: string, value: string): Promise<void>
   /** Syncs with Google Drive now; returns a short result ("Synced", or what's wrong). */
   syncNow(): Promise<string>
+  /** Live shared lists: the note, who it's shared with, and whether this account started it. */
+  sharedLists(): { noteId: string; sharedWith: string; isOwner: boolean }[]
+  /** Stops a live shared list on every device; the note and the Drive file stay. */
+  stopSharing(noteId: string): Promise<void>
+  /** Syncs one shared list (or all with no id); returns a short result. */
+  syncShared(noteId: string | null): Promise<string>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -130,6 +136,8 @@ export const SETTINGS: Record<string, string[]> = {
   weekly_backup: ['on', 'off'],
   auto_archive_months: ['0', '3', '6', '12'],
 }
+export const PLACE_ACTIONS = ['set', 'remove'] as const
+export const SHARED_ACTIONS = ['list', 'sync', 'stop'] as const
 export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
@@ -384,6 +392,20 @@ export const TOOLS: ToolSpec[] = [
     name: 'sync_now',
     description: 'Sync notes with Google Drive now.',
     parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'place_reminder',
+    description: 'A location reminder on a note. set: a place label (place) and/or a street address, and optional lat/lng and radius_m (default 150). With coordinates the phone alerts on arrival. remove: take the place off the note.',
+    parameters: {
+      type: 'object',
+      properties: { id: STR, action: { type: 'string', enum: [...PLACE_ACTIONS] }, place: STR, address: STR, lat: { type: 'number' }, lng: { type: 'number' }, radius_m: { type: 'integer' } },
+      required: ['id', 'action'],
+    },
+  },
+  {
+    name: 'shared_lists',
+    description: 'Live shared checklists. list: lists shared on this device and with whom. sync: sync one (id) or all now. stop: stop sharing a list on every device (asks the user first; the note stays). Starting to share with someone is done by the user from the note, because Google emails them.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...SHARED_ACTIONS] }, id: STR }, required: ['action'] },
   },
   {
     name: 'journal_entry',
@@ -969,6 +991,54 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         const result = await port.syncNow()
         fx.actions.push(result)
         return { result }
+      }
+      case 'place_reminder': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        const clear = { locationName: null, locationAddress: null, locationLat: null, locationLng: null, isGeofenceActive: false }
+        if (a.action === 'remove') {
+          if (!n.locationName && !n.locationAddress && n.locationLat == null) return { unchanged: true }
+          await remember(fx, n, port)
+          await port.save({ ...n, ...clear }, 'Place removed by AI')
+          addSource(fx, n.id)
+          fx.actions.push(`Removed the place from ${quote(n)}`)
+          return { removed: true }
+        }
+        if (a.action !== 'set') return { error: 'Unknown action' }
+        const place = str(a.place)?.trim() || null
+        const address = str(a.address)?.trim() || null
+        const lat = typeof a.lat === 'number' && Math.abs(a.lat) <= 90 ? a.lat : null
+        const lng = typeof a.lng === 'number' && Math.abs(a.lng) <= 180 ? a.lng : null
+        if (!place && !address && (lat == null || lng == null)) return { error: 'Give a place, an address or coordinates.' }
+        const radius = Math.min(5000, Math.max(50, Math.round(Number(a.radius_m ?? n.locationRadiusMeters ?? 150)) || 150))
+        const geo = lat != null && lng != null
+        await remember(fx, n, port)
+        await port.save({ ...n, locationName: place, locationAddress: address, locationLat: geo ? lat : null, locationLng: geo ? lng : null, locationRadiusMeters: radius, isGeofenceActive: geo }, 'Place set by AI')
+        addSource(fx, n.id)
+        fx.actions.push(`Added the place ${place ?? address ?? `${lat}, ${lng}`} to ${quote(n)}`)
+        return { place, address, lat: geo ? lat : null, lng: geo ? lng : null, radius_m: radius, arrivalAlert: geo }
+      }
+      case 'shared_lists': {
+        const links = port.sharedLists()
+        const label = (id: string) => { const n = port.notes().find((x) => x.id === id); return n ? title(n) : 'A list' }
+        if (a.action === 'list') return { lists: links.map((l) => ({ id: l.noteId, title: label(l.noteId), sharedWith: l.sharedWith, startedHere: l.isOwner })) }
+        const id = str(a.id)?.trim() || null
+        if (id && !links.some((l) => l.noteId === id)) return { error: 'That note isn\'t a shared list. Use list.' }
+        if (a.action === 'sync') {
+          const result = await port.syncShared(id)
+          fx.actions.push(result)
+          return { result }
+        }
+        if (a.action !== 'stop') return { error: 'Unknown action' }
+        if (!id) return { error: 'Give the id of the list to stop sharing.' }
+        const link = links.find((l) => l.noteId === id)!
+        const ok = confirm ? await confirm({ title: `Stop sharing “${label(id)}”?`, lines: [link.sharedWith ? `It stops updating for ${link.sharedWith}.` : 'It stops updating on other devices.', 'The note stays here. Undo can\'t restart sharing.'] }) : true
+        if (!ok) return DECLINED
+        await port.stopSharing(id)
+        addSource(fx, id)
+        ;(fx.permanent ??= []).push(`stopped sharing “${label(id)}”`)
+        fx.actions.push(`Stopped sharing “${label(id)}”`)
+        return { stopped: true }
       }
       case 'journal_entry': {
         const r = await port.journal()
