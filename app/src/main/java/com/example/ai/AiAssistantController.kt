@@ -31,7 +31,20 @@ class RepositoryAiPort(
     private val loadSettings: suspend () -> Map<String, String> = { emptyMap() },
     private val storeSetting: suspend (String, String) -> Unit = { _, _ -> },
     private val sync: suspend () -> String = { "Sync needs you to sign in with Google first (Sync screen)" },
+    /** After a note's place changes: the app registers or removes its arrival alert. */
+    private val placeChanged: suspend (String) -> Unit = {},
+    private val stopShare: suspend (String) -> Unit = { id -> repository.rawDao.deleteSharedChecklist(id) },
+    private val syncShare: suspend (String?) -> String = { "Shared lists need you to sign in with Google first (Shared lists screen)" },
 ) : AiNotesPort {
+    override suspend fun setPlace(noteId: String, name: String?, address: String?, lat: Double?, lng: Double?, radiusMeters: Float) {
+        repository.updateNote(noteId) {
+            it.copy(locationName = name, locationAddress = address, locationLat = lat, locationLng = lng, locationRadiusMeters = radiusMeters, isGeofenceActive = false)
+        }
+        placeChanged(noteId)
+    }
+    override suspend fun sharedLists() = repository.rawDao.getSharedChecklists().map { Triple(it.noteId, it.sharedWith, it.isOwner) }
+    override suspend fun stopSharing(noteId: String) = stopShare(noteId)
+    override suspend fun syncShared(noteId: String?) = syncShare(noteId)
     override suspend fun settings() = loadSettings()
     override suspend fun setSetting(name: String, value: String) = storeSetting(name, value)
     override suspend fun syncNow() = sync()
@@ -106,6 +119,12 @@ class RepositoryAiPort(
         // Attachments moved to another note come back here.
         before.attachments.filter { a -> current.attachments.none { it.id == a.id } }.forEach { repository.addAttachment(it.copy(noteId = before.note.id)) }
         if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
+        val b = before.note
+        val c = current.note
+        if (b.locationLat != c.locationLat || b.locationLng != c.locationLng || b.locationRadiusMeters != c.locationRadiusMeters) {
+            repository.updateNote(b.id, touch = false) { it.copy(isGeofenceActive = false) }
+            placeChanged(b.id)
+        }
     }
 
     override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String, locked: Boolean): String {
@@ -186,6 +205,8 @@ data class ChatState(
     val pending: PendingApproval? = null,
     /** "Include locked notes": off by default, for this chat only. */
     val includeLocked: Boolean = false,
+    /** Notes ticked under replies; the next message acts on them ("summarise these"). */
+    val selected: List<String> = emptyList(),
 )
 
 /**
@@ -269,6 +290,12 @@ class AiAssistantController(
 
     fun setIncludeLocked(on: Boolean) = _state.update { it.copy(includeLocked = on) }
 
+    /** Ticks or unticks notes under replies, for the next message. */
+    fun setSelected(ids: List<String>, on: Boolean) = _state.update { s ->
+        s.copy(selected = if (on) s.selected + ids.filterNot { it in s.selected } else s.selected - ids.toSet())
+    }
+    fun clearSelected() = _state.update { it.copy(selected = emptyList()) }
+
     /** Answers the approval card, if one is showing. */
     fun answer(ok: Boolean) {
         val p = _state.value.pending ?: return
@@ -286,10 +313,15 @@ class AiAssistantController(
         val cfg = keys.config() ?: return
         if (_state.value.busy != null) return
         val q = text.trim().ifEmpty { if (images.isNotEmpty()) "Read this image and save what matters as a note." else return }
-        _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
+        val selectedIds = _state.value.selected
+        val shown = if (selectedIds.isEmpty()) q else "$q · ${selectedIds.size} selected note${if (selectedIds.size > 1) "s" else ""}"
+        _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, shown, images.size), busy = "Thinking…", selected = emptyList()) }
         job = scope.launch {
             try {
-                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
+                val all = if (selectedIds.isEmpty()) emptyList() else port.notes()
+                val selected = selectedIds.mapNotNull { id -> all.firstOrNull { it.note.id == id } }
+                    .map { AiAgent.Context(it.note.id, if (it.note.isPrivate) "" else it.note.title.trim()) }
+                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval, selected = selected) { step -> _state.update { it.copy(busy = step) } }
                 keys.addWishes(r.effects.wishes, q)
                 // Keep the conversation short enough to stay cheap: the last 30 messages.
                 val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }

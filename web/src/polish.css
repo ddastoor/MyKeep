@@ -91,3 +91,27 @@ a.btn { text-decoration: none; }
   display: grid; place-items: center; width: 88px; height: 88px; border-radius: 50%; margin-bottom: 16px;
   background: var(--secondary-container); color: var(--on-secondary-container);
 }
+
+/* Long previews end softly after about ten lines, like the phone's cards. Line-clamp alone did not
+   stop Markdown previews (their lines are blocks), so one very tall card unbalanced the whole grid. */
+.card .card-body { max-height: 15.5em; }
+.card .card-body:has(.md) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 13em, transparent 15.5em);
+  mask-image: linear-gradient(to bottom, #000 13em, transparent 15.5em);
+}
+
+/* The top bar stays one bar tall whatever is inside it. Something taller in the bar once stretched it
+   to the whole window, so its frosted background washed out the page and the search sat mid-screen. */
+.topbar { max-height: calc(var(--topbar-h) + 12px); }
+
+/* On wide screens a sync problem says what it is next to its icon, and the whole pill is the fix. */
+.icon-btn.sync-state.with-label {
+  width: auto; padding: 0 14px 0 10px; gap: 6px; display: inline-flex; align-items: center;
+  background: color-mix(in srgb, var(--error) 10%, transparent); font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.icon-btn.sync-state.with-label:hover { background: color-mix(in srgb, var(--error) 16%, transparent); }
+
+/* Opening the app: a calm, centred wordmark while notes load. */
+.app-loading { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; align-content: center; gap: 10px; color: var(--ink-2); }
+.app-loading .brand-name { font-size: 28px; color: var(--ink); }
+.app-loading .ai-dots { margin: 0; }

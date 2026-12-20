@@ -32,6 +32,9 @@ function set(patch: Partial<State>, persist = true) {
   if (persist) { void db.kvSet('sharedLists', state.links); void db.kvSet('stoppedSharedLists', state.stopped) }
 }
 export const getSharedState = () => state
+/** Every live shared list on this device. */
+export function sharedLinks(): SharedLink[] { return Object.values(state.links) }
+
 export function useSharedLists(): State {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l) }, () => state)
 }

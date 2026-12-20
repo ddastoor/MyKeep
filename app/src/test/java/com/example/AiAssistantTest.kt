@@ -482,6 +482,64 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 7 - sets and removes a place, and undo puts it back`() = runBlocking {
+        val changed = mutableListOf<String>()
+        val pp = RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, placeChanged = { changed += it })
+        val a = repo.createNote(title = "Groceries")
+        val locked = repo.createNote(title = "Secret", isLocked = true)
+        val fx = TurnEffects()
+        AiTools.run(call("place_reminder", JSONObject().put("id", a).put("action", "set").put("place", "Trader Joe's").put("lat", 37.77).put("lng", -122.41).put("radius_m", 200)), pp, fx)
+        val n = repo.getNoteOnce(a)!!.note
+        assertEquals("Trader Joe's", n.locationName); assertEquals(37.77, n.locationLat!!, 0.0001); assertEquals(200f, n.locationRadiusMeters)
+        assertTrue(AiTools.run(call("place_reminder", JSONObject().put("id", locked).put("action", "set").put("place", "Bank")), pp, fx).has("error"))
+        AiTools.undo(fx, pp)
+        assertNull(repo.getNoteOnce(a)!!.note.locationName); assertNull(repo.getNoteOnce(a)!!.note.locationLat)
+        assertEquals(listOf(a, a), changed)
+    }
+
+    @Test
+    fun `batch 7 - lists and syncs shared lists, and stopping always asks first`() = runBlocking {
+        val a = repo.createNote(title = "Groceries", noteType = com.example.data.local.NoteType.CHECKLIST)
+        db.dao().upsertSharedChecklist(com.example.data.local.SharedChecklistEntity(noteId = a, driveFileId = "f1", isOwner = true, sharedWith = "sam@example.com"))
+        val sp = RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, syncShare = { "Synced shared lists" })
+        val fx = TurnEffects()
+        val listed = AiTools.run(call("shared_lists", JSONObject().put("action", "list")), sp, fx)
+        assertEquals("Groceries", listed.getJSONArray("lists").getJSONObject(0).getString("title"))
+        assertEquals("Synced shared lists", AiTools.run(call("shared_lists", JSONObject().put("action", "sync")), sp, fx).getString("result"))
+        fx.planApproved = true
+        var asked = 0
+        val r = AiTools.run(call("shared_lists", JSONObject().put("action", "stop").put("id", a)), sp, fx) { asked++; false }
+        assertEquals(1, asked); assertTrue(r.optBoolean("declined"))
+        assertEquals(1, sp.sharedLists().size)
+        AiTools.run(call("shared_lists", JSONObject().put("action", "stop").put("id", a)), sp, fx) { true }
+        assertTrue(sp.sharedLists().isEmpty())
+        assertEquals(1, fx.permanent.size)
+    }
+
+    @Test
+    fun `summarises selected notes into one, asks about the originals, and undo puts everything back`() = runBlocking {
+        val t1 = repo.ensureTagPath("Trips")!!
+        val a = repo.createNote(title = "Paris ideas", body = "Louvre", tagIds = listOf(t1.id))
+        val b = repo.createNote(title = "Paris food", body = "Crêpes")
+        val fx = TurnEffects()
+        val asked = mutableListOf<com.example.ai.AiApproval>()
+        val r = AiTools.run(call("summarize_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "Paris summary").put("text", "Louvre and crêpes")), port, fx) { asked += it; true }
+        assertTrue(asked.single().question); assertEquals("Move them to Trash", asked.single().yes)
+        assertEquals("moved to trash", r.getString("originals"))
+        val made = repo.getAllNotesOnce().first { it.note.title == "Paris summary" }
+        assertEquals("Louvre and crêpes", made.note.body)
+        assertEquals(listOf(t1.id), made.tags.map { it.id })
+        assertTrue(repo.getNoteOnce(a)!!.note.isTrashed && repo.getNoteOnce(b)!!.note.isTrashed)
+        AiTools.undo(fx, port)
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(repo.getNoteOnce(made.note.id)!!.note.isTrashed)
+        val kept = TurnEffects()
+        AiTools.run(call("summarize_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "S").put("text", "x")), port, kept) { false }
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(com.example.ai.AiAgent.systemPrompt(0, null, listOf(com.example.ai.AiAgent.Context(a, "Paris ideas"), com.example.ai.AiAgent.Context(b, "Paris food"))).contains("selected these 2 notes"))
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

@@ -7,7 +7,7 @@ import { TOOLS, emptyEffects, localIso, runTool, type Confirm, type NotesPort, t
 /** At most this many model calls per user message, so a confused model can't loop forever. */
 export const MAX_ROUNDS = 8
 
-export function systemPrompt(now = Date.now(), context?: { noteId: string; title: string }): string {
+export function systemPrompt(now = Date.now(), context?: { noteId: string; title: string }, selected: { noteId: string; title: string }[] = []): string {
   const d = new Date(now)
   const weekday = d.toLocaleDateString('en-US', { weekday: 'long' })
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'
@@ -24,10 +24,12 @@ export function systemPrompt(now = Date.now(), context?: { noteId: string; title
     '- Locked notes are private and hidden from you. If asked about them, say they are locked.',
     '- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn\'t. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what\'s missing in one plain line, never "unsupported function".',
     '- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don\'t ask first in words. If the user says no, stop and say nothing changed.',
+    '- To summarise or combine several notes into one new note in your own words, read them with get_note, then call summarize_notes; it asks the user whether to keep the originals, so don\'t ask in words.',
     '- Ask before moving more than 3 notes to the trash or replacing a note\'s whole text, unless the user clearly asked for exactly that.',
     '- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.',
     '- If the user asks something that isn\'t about their notes, just answer it.',
     ...(context ? ['', `The user opened you from the note "${context.title}" (id ${context.noteId}); "this note" means that one.`] : []),
+    ...(selected.length ? ['', `For this message the user selected ${selected.length === 1 ? 'this note' : `these ${selected.length} notes`}: ${selected.map((x) => `"${x.title || 'Untitled'}" (id ${x.noteId})`).join(', ')}. "These", "them", "the selected notes" and "all this" mean exactly these notes.`] : []),
   ].join('\n')
 }
 
@@ -45,9 +47,9 @@ export interface TurnResult {
 /** Runs one user message through the model and the tools. */
 export async function runTurn(
   cfg: AiConfig, history: AiMessage[], text: string, port: NotesPort,
-  opts: { images?: AiImage[]; signal?: AbortSignal; onStep?: (label: string) => void; context?: { noteId: string; title: string }; now?: number; confirm?: Confirm } = {},
+  opts: { images?: AiImage[]; signal?: AbortSignal; onStep?: (label: string) => void; context?: { noteId: string; title: string }; now?: number; confirm?: Confirm; selected?: { noteId: string; title: string }[] } = {},
 ): Promise<TurnResult> {
-  const system = systemPrompt(opts.now ?? Date.now(), opts.context)
+  const system = systemPrompt(opts.now ?? Date.now(), opts.context, opts.selected)
   const added: AiMessage[] = [{ role: 'user', text, ...(opts.images?.length ? { images: opts.images } : {}) }]
   const fx = emptyEffects()
   let answeredBy: string | undefined
@@ -111,6 +113,9 @@ export function stepLabel(tool: string): string {
     case 'saved_searches': return 'Saved searches…'
     case 'app_settings': return 'Changing settings…'
     case 'sync_now': return 'Syncing…'
+    case 'place_reminder': return 'Setting the place…'
+    case 'shared_lists': return 'Checking shared lists…'
+    case 'summarize_notes': return 'Writing the summary…'
     default: return 'Working…'
   }
 }

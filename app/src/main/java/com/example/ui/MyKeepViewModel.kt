@@ -518,7 +518,9 @@ class MyKeepViewModel(
             if (filter.includeSubTags) NotesRepository.collectDescendantTagIds(rootId, tags) else setOf(rootId)
         }
 
-        val parsedSearch = com.example.domain.Insights.parseSearch(filter.searchQuery)
+        // "> theme" searches commands only (search everywhere), so it filters no notes.
+        val searchText = if (com.example.ui.AppCommands.commandsOnly(filter.searchQuery)) "" else filter.searchQuery
+        val parsedSearch = com.example.domain.Insights.parseSearch(searchText)
         val sectionFiltered = if (parsedSearch.everywhere && !parsedSearch.isEmpty) notes else when (filter.section) {
             NavSection.NOTES -> notes.filter { !it.note.isTrashed && !it.note.isArchived }
             NavSection.REMINDERS -> notes.filter {
@@ -528,7 +530,7 @@ class MyKeepViewModel(
             NavSection.TRASH -> notes.filter { it.note.isTrashed }
         }
 
-        val query = filter.searchQuery.trim().lowercase()
+        val query = searchText.trim().lowercase()
         val filtered = sectionFiltered.filter { details ->
             val tagMatch = matchingTagIds == null || details.tags.any { it.id in matchingTagIds }
             val colorMatch = filter.colorFilter == null || details.note.colorKey == filter.colorFilter
@@ -1676,6 +1678,16 @@ class MyKeepViewModel(
         loadSearches = { preferencesRepository.preferencesFlow.first().savedSearches },
         storeSearches = { list -> preferencesRepository.setSavedSearches(list) },
         loadSettings = { aiSettings() },
+        placeChanged = { id -> refreshArrivalAlert(id) },
+        stopShare = { id ->
+            sharedListSync.getShared(id)?.let { preferencesRepository.addStoppedSharedList(it.driveFileId) }
+            sharedListSync.stopSharing(id)
+        },
+        syncShare = { id ->
+            syncSharedLists(id)
+            val failed = _sharedListErrors.value.filterKeys { id == null || it == id }.values.firstOrNull()
+            if (failed != null) "Sync failed: $failed" else if (id != null) "Synced the shared list" else "Synced shared lists"
+        },
         storeSetting = { name, value -> setAiSetting(name, value) },
         sync = {
             when (val status = driveSyncManager.syncWithGoogleDrive()) {
@@ -1685,6 +1697,19 @@ class MyKeepViewModel(
             }
         },
     )
+
+    /** Registers the arrival alert for a note's place when it has coordinates, or removes it. */
+    private suspend fun refreshArrivalAlert(noteId: String) {
+        val n = repository.getNoteOnce(noteId)?.note ?: return
+        val lat = n.locationLat
+        val lng = n.locationLng
+        if (lat == null || lng == null) { locationManager.removeArrivalGeofence(noteId); return }
+        val ok = locationManager.registerArrivalGeofence(
+            noteId = noteId, noteTitle = n.title.ifBlank { "Location Note" },
+            placeName = (n.locationName ?: n.locationAddress).orEmpty(), latitude = lat, longitude = lng, radiusMeters = n.locationRadiusMeters,
+        ).isSuccess
+        if (ok) repository.updateNote(noteId, touch = false) { it.copy(isGeofenceActive = true) }
+    }
 
     /** The settings the assistant may change (see [com.example.ai.AiTools.SETTINGS]), as text. */
     private suspend fun aiSettings(): Map<String, String> {
@@ -1697,6 +1722,17 @@ class MyKeepViewModel(
             "weekly_backup" to onOff(p.backupWeekly), "auto_archive_months" to p.autoArchiveMonths.toString(),
         )
     }
+
+    /** Changes one setting from the search bar ("Theme: Dark"), by its AI settings name and value. */
+    fun applySetting(name: String, value: String) {
+        viewModelScope.launch {
+            setAiSetting(name, value)
+            emitMessage("Setting changed")
+        }
+    }
+
+    /** Opens the assistant with [prompt] typed in, ready to send (search bar "Ask AI" rows). */
+    fun openAiWith(prompt: String) = aiAssistant.setContext(null, prompt)
 
     private suspend fun setAiSetting(name: String, value: String) {
         val on = value == "on"

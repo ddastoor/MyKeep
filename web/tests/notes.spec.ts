@@ -134,9 +134,9 @@ test('tags: nested tags filter notes', async ({ page }) => {
 test('archive, trash, restore, delete forever, search, color', async ({ page }) => {
   await newTextNote(page, 'Alpha', 'first')
   await newTextNote(page, 'Beta', 'second')
-  await page.getByLabel('Search your notes').fill('second')
+  await page.getByLabel('Search notes and commands').fill('second')
   await expect(page.getByTestId('note-card')).toHaveCount(1)
-  await page.getByLabel('Search your notes').fill('')
+  await page.getByLabel('Search notes and commands').fill('')
   await card(page, 'Alpha').getByRole('button', { name: 'Select note' }).click()
   await page.getByRole('button', { name: 'Color selected' }).click()
   await page.getByRole('radio', { name: 'Sage Mist' }).click()

@@ -13,7 +13,8 @@
     "Go to",
     "Plans",
     "Habits & journal",
-    "Settings & sync"
+    "Settings & sync",
+    "Places & sharing"
   ],
   "actions": [
     {
@@ -462,6 +463,41 @@
       "tool": "sync_now",
       "group": "Settings & sync",
       "preset": "Sync my notes now"
+    },
+    {
+      "tool": "place_reminder",
+      "action": "set",
+      "group": "Places & sharing",
+      "preset": "Remind me of my grocery list when I get to the supermarket"
+    },
+    {
+      "tool": "place_reminder",
+      "action": "remove",
+      "group": "Places & sharing",
+      "preset": "Remove the place from my grocery list"
+    },
+    {
+      "tool": "shared_lists",
+      "action": "list",
+      "group": "Places & sharing",
+      "preset": "Which of my lists are shared, and with whom?"
+    },
+    {
+      "tool": "shared_lists",
+      "action": "sync",
+      "group": "Places & sharing",
+      "preset": "Sync my shared lists now"
+    },
+    {
+      "tool": "shared_lists",
+      "action": "stop",
+      "group": "Places & sharing",
+      "preset": "Stop sharing my party checklist"
+    },
+    {
+      "tool": "summarize_notes",
+      "group": "Merge & split",
+      "preset": "Summarise the selected notes into one note"
     }
   ]
 }

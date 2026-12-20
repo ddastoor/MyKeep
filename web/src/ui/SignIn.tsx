@@ -25,7 +25,7 @@ export function SignInScreen() {
     }
   }
   return (
-    <main className="signin" data-testid="sign-in-screen">
+    <main className="signin-screen" data-testid="sign-in-screen">
       <div className="signin-card">
         <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" width={96} height={96} className="signin-logo" />
         <h1>Welcome to MyKeep</h1>

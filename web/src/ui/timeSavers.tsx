@@ -6,26 +6,33 @@ import { isPrivate, type Note } from '../model'
 import { rankForSwitcher, readAloudChunks } from '../domain/timeSavers'
 import { Dialog, copyText, openNote } from './common'
 import { Icon } from './Icon'
+import { commandsOnly, searchCommands } from '../commands'
+import { CommandRowBody } from './SearchEverywhere'
 
 // ---------------- Quick switcher (Ctrl+K) ----------------
-export function QuickSwitcher({ onClose, onCreate }: { onClose: () => void; onCreate: (title: string) => void }) {
+export function QuickSwitcher({ onClose, onCreate, onRun, initial = '', ai = false }: { onClose: () => void; onCreate: (title: string) => void; onRun: (id: string) => void; initial?: string; ai?: boolean }) {
   const notes = store.useNotes()
-  const [q, setQ] = useState('')
+  const [q, setQ] = useState(initial)
   const [sel, setSel] = useState(0)
-  const hits = useMemo(() => rankForSwitcher(notes, q), [notes, q])
+  const only = commandsOnly(q)
+  const hits = useMemo(() => (only ? [] : rankForSwitcher(notes, q)), [notes, q, only])
+  // Commands come after the notes (first when the query starts with ">"), like Search Everywhere.
+  const commands = useMemo(() => (q.trim() ? searchCommands(q, { ai, limit: only ? 50 : 5 }) : []), [q, ai, only])
   const listRef = useRef<HTMLDivElement>(null)
-  const canCreate = q.trim().length > 0
-  const total = hits.length + (canCreate ? 1 : 0)
+  const canCreate = !only && q.trim().length > 0
+  const total = hits.length + commands.length + (canCreate ? 1 : 0)
   useEffect(() => { setSel(0) }, [q])
   useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-index="${sel}"]`)?.scrollIntoView({ block: 'nearest' }) }, [sel])
   const choose = (i: number) => {
     onClose()
     if (i < hits.length) openNote(hits[i].note.id)
+    else if (i < hits.length + commands.length) onRun(commands[i - hits.length].id)
     else if (canCreate) onCreate(q.trim())
   }
+  const createIndex = hits.length + commands.length
   return (
-    <Dialog title="Jump to a note" onClose={onClose} testId="quick-switcher">
-      <input className="input" autoFocus placeholder="Type a few letters of a note…" value={q} aria-label="Find a note" data-testid="switcher-input"
+    <Dialog title={only ? 'Find a command' : 'Jump to a note'} onClose={onClose} testId="quick-switcher">
+      <input className="input" autoFocus placeholder="Type a few letters of a note, or > for commands…" value={q} aria-label="Find a note or command" data-testid="switcher-input"
         role="combobox" aria-expanded="true" aria-controls="switcher-list" aria-activedescendant={total ? `switcher-${sel}` : undefined}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
@@ -33,17 +40,27 @@ export function QuickSwitcher({ onClose, onCreate }: { onClose: () => void; onCr
           else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => (total ? (s - 1 + total) % total : 0)) }
           else if (e.key === 'Enter') { e.preventDefault(); if (total) choose(sel) }
         }} />
-      <div className="switcher-list" id="switcher-list" role="listbox" ref={listRef} aria-label="Notes">
+      <div className="switcher-list" id="switcher-list" role="listbox" ref={listRef} aria-label="Notes and commands">
         {hits.map((h, i) => <SwitcherRow key={h.note.id} n={h.note} index={i} active={i === sel} onPick={() => choose(i)} onHover={() => setSel(i)} />)}
+        {commands.length > 0 && <div className="se-section" role="presentation">Commands</div>}
+        {commands.map((c, j) => {
+          const i = hits.length + j
+          return (
+            <button key={c.id} type="button" role="option" id={`switcher-${i}`} data-index={i} aria-selected={sel === i} data-testid="switcher-command"
+              className={`switcher-row${sel === i ? ' on' : ''}`} onClick={() => choose(i)} onMouseMove={() => setSel(i)}>
+              <CommandRowBody c={c} />
+            </button>
+          )
+        })}
         {canCreate && (
-          <button type="button" role="option" id={`switcher-${hits.length}`} data-index={hits.length} aria-selected={sel === hits.length}
-            className={`switcher-row${sel === hits.length ? ' on' : ''}`} onClick={() => choose(hits.length)} onMouseMove={() => setSel(hits.length)}>
+          <button type="button" role="option" id={`switcher-${createIndex}`} data-index={createIndex} aria-selected={sel === createIndex}
+            className={`switcher-row${sel === createIndex ? ' on' : ''}`} onClick={() => choose(createIndex)} onMouseMove={() => setSel(createIndex)}>
             <Icon name="add" size={20} /><span className="grow">Create note “{q.trim()}”</span>
           </button>
         )}
-        {!hits.length && !canCreate && <p className="muted small">No notes yet.</p>}
+        {!hits.length && !commands.length && !canCreate && <p className="muted small">{only ? 'Type to find a command.' : 'No notes yet.'}</p>}
       </div>
-      <p className="muted small" style={{ marginBottom: 0 }}>↑ ↓ to move, Enter to open, Esc to close. Ctrl+K opens this anywhere.</p>
+      <p className="muted small" style={{ marginBottom: 0 }}>↑ ↓ to move, Enter to open or run, Esc to close. Ctrl+K opens this anywhere; Ctrl+Shift+A finds a command.</p>
     </Dialog>
   )
 }
@@ -68,10 +85,10 @@ function SwitcherRow({ n, index, active, onPick, onHover }: { n: Note; index: nu
 
 // ---------------- Keyboard shortcuts ----------------
 export const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
-  { group: 'Anywhere', keys: [['Ctrl + K', 'Jump to a note'], ['Ctrl + J', 'AI assistant (or add an AI key)'], ['?', 'Show these shortcuts']] },
+  { group: 'Anywhere', keys: [['Ctrl + K', 'Jump to a note'], ['Ctrl + Shift + A', 'Find a command (screens, actions, settings)'], ['Ctrl + J', 'AI assistant (or add an AI key)'], ['?', 'Show these shortcuts']] },
   {
     group: 'Notes list', keys: [
-      ['c', 'New note'], ['l', 'New checklist'], ['t', "Today's daily note"], ['/', 'Search'],
+      ['c', 'New note'], ['l', 'New checklist'], ['t', "Today's daily note"], ['/', 'Search notes and commands'],
       ['j / k', 'Next / previous note'], ['Enter', 'Open the note'], ['x', 'Select the note'],
       ['e', 'Archive (selected or focused)'], ['f', 'Pin or unpin'], ['#', 'Move to Trash'], ['Esc', 'Clear the selection'],
     ],

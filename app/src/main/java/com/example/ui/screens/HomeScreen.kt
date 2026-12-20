@@ -96,6 +96,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -216,9 +219,22 @@ fun HomeScreen(
     onRememberSearch: (String) -> Unit = {},
     onToggleCustomOrder: (() -> Unit)? = null,
     onMoveSelected: ((Int) -> Unit)? = null,
+    aiConfigured: Boolean = false,
+    onRunCommand: (String) -> Unit = {},
 ) {
     val isDark = LocalIsDarkTheme.current
     var searchFocused by remember { mutableStateOf(false) }
+    // Search everywhere: commands (screens, actions, settings) that match the search text.
+    val searchText = uiState.filter.searchQuery
+    val commandResults = remember(searchText, aiConfigured) {
+        com.example.ui.AppCommands.search(searchText, aiConfigured, limit = if (com.example.ui.AppCommands.commandsOnly(searchText)) 50 else 5)
+    }
+    var commandSel by remember(searchText) { mutableStateOf(if (com.example.ui.AppCommands.commandsOnly(searchText)) 0 else -1) }
+    val searchFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val runCommand: (com.example.ui.AppCommand) -> Unit = { c ->
+        searchFocusManager.clearFocus()
+        onRunCommand(c.id)
+    }
     var showSaveSearchDialog by remember { mutableStateOf(false) }
     var showBulkReminderDialog by remember { mutableStateOf(false) }
     var showDateMenu by remember { mutableStateOf(false) }
@@ -287,11 +303,29 @@ fun HomeScreen(
                         onToggleColorFilter = { showColorFilterStrip = !showColorFilterStrip },
                         onOpenDriveSync = onOpenDriveSync,
                         onFocusChange = { focused ->
-                            if (!focused && uiState.filter.searchQuery.isNotBlank()) onRememberSearch(uiState.filter.searchQuery)
+                            if (!focused && uiState.filter.searchQuery.isNotBlank() && !com.example.ui.AppCommands.commandsOnly(uiState.filter.searchQuery)) onRememberSearch(uiState.filter.searchQuery)
                             searchFocused = focused
                         },
+                        onKey = { key ->
+                            // ↑ ↓ move through the commands, Enter runs the highlighted one (hardware keyboard).
+                            if (!searchFocused || commandResults.isEmpty()) false else when (key) {
+                                androidx.compose.ui.input.key.Key.DirectionDown -> { commandSel = (commandSel + 1).coerceAtMost(commandResults.lastIndex); true }
+                                androidx.compose.ui.input.key.Key.DirectionUp -> { commandSel = (commandSel - 1).coerceAtLeast(-1); true }
+                                androidx.compose.ui.input.key.Key.Enter, androidx.compose.ui.input.key.Key.NumPadEnter ->
+                                    if (commandSel in commandResults.indices) { runCommand(commandResults[commandSel]); true } else false
+                                else -> false
+                            }
+                        },
                     )
-                    if (searchFocused) {
+                    if (searchFocused && commandResults.isNotEmpty()) {
+                        com.example.ui.components.CommandResults(
+                            commands = commandResults,
+                            highlighted = commandSel,
+                            onRun = runCommand,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    if (searchFocused && !com.example.ui.AppCommands.commandsOnly(searchText)) {
                         val allVisible = uiState.pinnedNotes + uiState.otherNotes
                         val suggestions = remember(uiState.filter.searchQuery, recentSearches, uiState.allTags, allVisible) {
                             com.example.domain.Insights.searchSuggestions(
@@ -730,6 +764,7 @@ fun HomeScreen(
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
                                     details = details,
+                                    modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -753,6 +788,7 @@ fun HomeScreen(
                         items(uiState.otherNotes, key = { it.note.id }) { details ->
                             EditorialNoteCard(
                                 details = details,
+                                modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -788,6 +824,7 @@ fun HomeScreen(
                             items(uiState.pinnedNotes, key = { it.note.id }) { details ->
                                 EditorialNoteCard(
                                     details = details,
+                                    modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -811,6 +848,7 @@ fun HomeScreen(
                         items(uiState.otherNotes, key = { it.note.id }) { details ->
                             EditorialNoteCard(
                                 details = details,
+                                modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
@@ -946,6 +984,7 @@ private fun EditorialSearchBar(
     onToggleColorFilter: () -> Unit,
     onOpenDriveSync: () -> Unit,
     onFocusChange: (Boolean) -> Unit = {},
+    onKey: (androidx.compose.ui.input.key.Key) -> Boolean = { false },
 ) {
     Surface(
         shape = RoundedCornerShape(26.dp),
@@ -987,7 +1026,7 @@ private fun EditorialSearchBar(
                     Text(
                         text = when {
                             isTextCramped(400) -> "Search"
-                            sectionTitle == "Notes" -> "Search your notes"
+                            sectionTitle == "Notes" -> "Search notes and commands"
                             else -> "Search $sectionTitle"
                         },
                         maxLines = 1,
@@ -1011,6 +1050,7 @@ private fun EditorialSearchBar(
                 modifier = Modifier
                     .weight(1f)
                     .onFocusChanged { onFocusChange(it.isFocused) }
+                    .onPreviewKeyEvent { e -> e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && onKey(e.key) }
                     .testTag("home_search_input"),
             )
 
@@ -1229,6 +1269,7 @@ private fun EditorialNoteCard(
     onDeleteForever: () -> Unit,
     hidePreview: Boolean = false,
     syncState: com.example.domain.NoteSyncState? = null,
+    modifier: Modifier = Modifier,
 ) {
     val isDark = LocalIsDarkTheme.current
     // Note colors by rule: notes left in the default color take the first matching rule's color.
@@ -1252,7 +1293,7 @@ private fun EditorialNoteCard(
         shape = RoundedCornerShape(16.dp),
         color = bgColor,
         border = BorderStroke(borderWidth, borderColor),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(16.dp))

@@ -65,6 +65,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -620,7 +622,9 @@ private fun AiChat(
                     }
                 }
             }
-            items(chat.entries, key = { it.id }) { e -> ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }) }
+            items(chat.entries, key = { it.id }) { e ->
+                ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }, selected = chat.selected, onSelect = controller::setSelected)
+            }
             chat.pending?.let { p -> item(key = "approval") { ApprovalCard(p.approval, onAnswer = controller::answer) } }
             item {
                 chat.busy?.takeIf { chat.pending == null }?.let { step ->
@@ -633,6 +637,18 @@ private fun AiChat(
             }
         }
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            if (chat.selected.isNotEmpty()) {
+                // Quick follow-ups for the ticked notes; the same chips on the web.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("ai_selection")) {
+                    InputChip(
+                        selected = true, onClick = controller::clearSelected,
+                        label = { Text("${chat.selected.size} note${if (chat.selected.size > 1) "s" else ""} selected") },
+                        trailingIcon = { Icon(Icons.Default.Close, "Clear the selection", Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("ai_selection_clear"),
+                    )
+                    AiAgent.SELECTION_PROMPTS.forEach { p -> AssistChip(onClick = { submit(p) }, enabled = chat.busy == null, label = { Text(p) }) }
+                }
+            }
             IncludeLockedChip(chat.includeLocked, keyState.provider?.label ?: "the AI provider", vault, onChange = controller::setIncludeLocked)
             if (keyState.savedPrompts.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -837,10 +853,12 @@ private fun ApprovalCard(a: AiApproval, onAnswer: (Boolean) -> Unit) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(a.title, style = MaterialTheme.typography.titleSmall)
             a.lines.forEach { Text(if (a.plan) it else "• $it", style = MaterialTheme.typography.bodyMedium) }
-            if (!a.plan) Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
+            if (a.question) Text("Either way, Undo puts everything back.", style = MaterialTheme.typography.bodySmall)
+            else if (!a.plan) Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { onAnswer(true) }, modifier = Modifier.testTag("ai_approve")) { Text(if (a.plan) "Run the doable steps" else "Apply") }
-                TextButton(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text("Cancel") }
+                FilledTonalButton(onClick = { onAnswer(true) }, modifier = Modifier.testTag("ai_approve")) { Text(a.yes ?: if (a.plan) "Run the doable steps" else "Apply") }
+                if (a.question) androidx.compose.material3.Button(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text(a.no ?: "Cancel") }
+                else TextButton(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text(a.no ?: "Cancel") }
             }
         }
     }
@@ -866,7 +884,10 @@ private fun WishList(wishes: List<AiWish>, onRemove: (String) -> Unit, onClear: 
 }
 
 @Composable
-private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpenNote: (String) -> Unit, onUndo: (ChatEntry.Ai) -> Unit) {
+private fun ChatBubble(
+    e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpenNote: (String) -> Unit, onUndo: (ChatEntry.Ai) -> Unit,
+    selected: List<String> = emptyList(), onSelect: (List<String>, Boolean) -> Unit = { _, _ -> },
+) {
     when (e) {
         is ChatEntry.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)) {
@@ -893,21 +914,35 @@ private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpen
                         Text(a, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                e.effects.sources.take(12).mapNotNull { notes[it] }.filter { !it.note.isPrivate }.forEach { d ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenNote(d.note.id) }.testTag("ai_source"),
-                    ) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text(d.note.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val preview = if (d.note.noteType == NoteType.CHECKLIST) d.sortedChecklist.take(3).joinToString("  ") { (if (it.isChecked) "☑ " else "☐ ") + it.text }
-                            else d.note.body.replace(Regex("\\s+"), " ").take(90)
-                            Text(
-                                (if (d.note.isTrashed) "In trash · " else if (d.note.isArchived) "Archived · " else "") + preview,
-                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                val shown = e.effects.sources.take(12).mapNotNull { notes[it] }.filter { !it.note.isPrivate }
+                shown.forEach { d ->
+                    val on = d.note.id in selected
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = on, onCheckedChange = { onSelect(listOf(d.note.id), it) },
+                            modifier = Modifier.testTag("ai_select").semantics { contentDescription = "Select ${d.note.title.ifBlank { "Untitled" }}" },
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f).clickable { onOpenNote(d.note.id) }.testTag("ai_source"),
+                        ) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text(d.note.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val preview = if (d.note.noteType == NoteType.CHECKLIST) d.sortedChecklist.take(3).joinToString("  ") { (if (it.isChecked) "☑ " else "☐ ") + it.text }
+                                else d.note.body.replace(Regex("\\s+"), " ").take(90)
+                                Text(
+                                    (if (d.note.isTrashed) "In trash · " else if (d.note.isArchived) "Archived · " else "") + preview,
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
+                }
+                if (shown.size > 1) {
+                    val ids = shown.map { it.note.id }
+                    val all = ids.all { it in selected }
+                    TextButton(onClick = { onSelect(ids, !all) }, modifier = Modifier.testTag("ai_select_all")) { Text(if (all) "Clear selection" else "Select all ${ids.size}") }
                 }
                 if (e.effects.permanent.isNotEmpty()) Text("Undo can't bring back: ${e.effects.permanent.joinToString("; ")}.", style = MaterialTheme.typography.bodySmall)
                 if (e.effects.changed) {

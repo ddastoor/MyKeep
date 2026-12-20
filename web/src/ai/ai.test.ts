@@ -11,7 +11,7 @@ import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gat
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[]; settingList: Record<string, string> } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[]; settingList: Record<string, string>; sharedList: { noteId: string; sharedWith: string; isOwner: boolean }[] } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -68,6 +68,10 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
     settings: () => p.settingList,
     setSetting: async (name: string, value: string) => { p.settingList = { ...p.settingList, [name]: value } },
     syncNow: async () => 'Synced with Google Drive',
+    sharedList: [] as { noteId: string; sharedWith: string; isOwner: boolean }[],
+    sharedLists: () => p.sharedList,
+    stopSharing: async (id: string) => { p.sharedList = p.sharedList.filter((l) => l.noteId !== id) },
+    syncShared: async () => 'Synced shared lists',
     searchList: [] as SavedSearch[],
     savedSearches: () => p.searchList,
     setSavedSearches: async (list: SavedSearch[]) => { p.searchList = list },
@@ -886,5 +890,58 @@ describe('AI app actions, batch 6', () => {
   it('syncs now', async () => {
     const fx = emptyEffects()
     expect(await runTool(call('sync_now', {}), fakePort([]), fx)).toEqual({ result: 'Synced with Google Drive' })
+  })
+})
+
+describe('AI app actions, batch 7', () => {
+  it('sets and removes a place, and undo puts it back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Groceries' }), newNote({ id: 'l', title: 'Secret', isLocked: true })])
+    const fx = emptyEffects()
+    await runTool(call('place_reminder', { id: 'a', action: 'set', place: 'Trader Joe\'s', lat: 37.77, lng: -122.41, radius_m: 200 }), port, fx)
+    expect(port.notesList[0]).toMatchObject({ locationName: 'Trader Joe\'s', locationLat: 37.77, locationRadiusMeters: 200, isGeofenceActive: true })
+    expect(await runTool(call('place_reminder', { id: 'l', action: 'set', place: 'Bank' }), port, fx)).toHaveProperty('error')
+    await undoEffects(fx, port)
+    expect(port.notesList[0]).toMatchObject({ locationName: null, locationLat: null, isGeofenceActive: false })
+  })
+  it('lists and syncs shared lists, and stopping always asks first', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Groceries' })])
+    port.sharedList = [{ noteId: 'a', sharedWith: 'sam@example.com', isOwner: true }]
+    const fx = emptyEffects()
+    const listed = await runTool(call('shared_lists', { action: 'list' }), port, fx) as { lists: { title: string }[] }
+    expect(listed.lists[0].title).toBe('Groceries')
+    expect(await runTool(call('shared_lists', { action: 'sync' }), port, fx)).toEqual({ result: 'Synced shared lists' })
+    const asked: Approval[] = []
+    fx.planApproved = true
+    const r = await runTool(call('shared_lists', { action: 'stop', id: 'a' }), port, fx, async (x) => { asked.push(x); return false })
+    expect(asked).toHaveLength(1)
+    expect(r).toHaveProperty('declined', true)
+    expect(port.sharedList).toHaveLength(1)
+    await runTool(call('shared_lists', { action: 'stop', id: 'a' }), port, fx, async () => true)
+    expect(port.sharedList).toHaveLength(0)
+    expect(fx.permanent).toHaveLength(1)
+  })
+})
+
+describe('summarise selected notes', () => {
+  it('writes one note from several, asks about the originals, and undo puts everything back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Paris ideas', body: 'Louvre', tagIds: ['t1'] }), newNote({ id: 'b', title: 'Paris food', body: 'Crêpes', tagIds: ['t2'] })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('summarize_notes', { ids: ['a', 'b'], title: 'Paris summary', text: 'Louvre and crêpes' }), port, fx, async (x) => { asked.push(x); return true }) as { originals: string }
+    expect(asked[0]).toMatchObject({ kind: 'question', yes: 'Move them to Trash', no: 'Keep them' })
+    expect(r.originals).toBe('moved to trash')
+    const made = port.notesList.find((n) => n.title === 'Paris summary')!
+    expect(made.body).toBe('Louvre and crêpes')
+    expect(made.tagIds.sort()).toEqual(['t1', 't2'])
+    expect(port.notesList.filter((n) => n.isTrashed).map((n) => n.id).sort()).toEqual(['a', 'b'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.title === 'Paris summary')!.isTrashed).toBe(true)
+  })
+  it('keeps the originals when the user says so, and the prompt names the selection', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' })])
+    await runTool(call('summarize_notes', { ids: ['a', 'b'], title: 'S', text: 'x' }), port, emptyEffects(), async () => false)
+    expect(port.notesList.some((n) => n.isTrashed)).toBe(false)
+    expect(systemPrompt(0, undefined, [{ noteId: 'a', title: 'A' }, { noteId: 'b', title: 'B' }])).toContain('selected these 2 notes')
   })
 })

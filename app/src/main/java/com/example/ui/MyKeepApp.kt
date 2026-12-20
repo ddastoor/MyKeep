@@ -224,6 +224,8 @@ fun MyKeepApp(
     var pendingLockedNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showAutoArchiveDialog by remember { mutableStateOf(false) }
     var showSwitcher by remember { mutableStateOf(false) }
+    var switcherCommandsOnly by remember { mutableStateOf(false) }
+    var showShortcuts by remember { mutableStateOf(false) }
     val allNotesForSwitcher by viewModel.allNotes.collectAsStateWithLifecycle()
 
     val darkTheme = when (homeState.preferences.themeMode) {
@@ -444,10 +446,59 @@ fun MyKeepApp(
         }
     }
 
+    // Everything the search bar and Ctrl+K can run (AppCommands, testdata/commands.json).
+    val commandHost = object : CommandHost {
+        override fun navigate(route: String) = goTo(route)
+        override fun section(section: NavSection) {
+            viewModel.setSection(section)
+            scope.launch(Dispatchers.Main.immediate) { navController.popBackStack(Routes.HOME, inclusive = false) }
+        }
+        override fun newNote(type: String) = createAndOpen(type)
+        override fun sketch() {
+            scope.launch {
+                val id = viewModel.createNewNote(title = "Sketch", noteType = NoteType.TEXT)
+                withContext(Dispatchers.Main.immediate) { navController.navigate(Routes.drawing(id)) }
+            }
+        }
+        override fun voice() {
+            scope.launch {
+                val id = viewModel.createNewNote(title = "Voice Note", noteType = NoteType.TEXT)
+                withContext(Dispatchers.Main.immediate) { navController.navigate(Routes.voice(id)) }
+            }
+        }
+        override fun camera() = cameraNote.takePhoto()
+        override fun video() = cameraNote.recordVideo()
+        override fun pickImages() = cameraNote.pickImages()
+        override fun scan() = launchHomeScanner()
+        override fun photoText() = launchPhotoTextPicker()
+        override fun daily() = openDailyNote()
+        override fun journal() = goTo(Routes.ACTION_JOURNAL)
+        override fun random() = goTo(Routes.ACTION_RANDOM)
+        override fun floating() = goTo(Routes.ACTION_FLOATING_NOTE)
+        override fun briefing() { scope.launch { briefingText = viewModel.morningBriefingText() } }
+        override fun sendClipboard() = goTo(Routes.ACTION_SEND_CLIP)
+        override fun switcher(commandsOnly: Boolean) {
+            switcherCommandsOnly = commandsOnly
+            showSwitcher = true
+        }
+        override fun shortcuts() { showShortcuts = true }
+        override fun syncNow() = viewModel.triggerDriveSyncNow()
+        override fun openUrl(url: String) = safeLaunchIntent(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        override fun setSetting(name: String, value: String) = viewModel.applySetting(name, value)
+        override fun askAi(prompt: String) {
+            viewModel.openAiWith(prompt)
+            navigateMain(Routes.AI)
+        }
+    }
+    fun runCommand(id: String) {
+        AppCommands.run(id, commandHost)
+    }
+
     LaunchedEffect(Unit) {
         viewModel.keyboardCommands.collect { key ->
             when (key) {
-                'k' -> showSwitcher = !showSwitcher
+                'k' -> { switcherCommandsOnly = false; showSwitcher = !showSwitcher }
+                'a' -> { switcherCommandsOnly = true; showSwitcher = true }
                 // AI assistant; the screen shows "Add an AI key" when no key is set.
                 'j' -> if (navController.currentDestination?.route != Routes.AI) {
                     showSwitcher = false
@@ -560,6 +611,11 @@ fun MyKeepApp(
                                 onSaveSearch = viewModel::saveCurrentSearch,
                                 onOpenSwitcher = { showSwitcher = true },
                                 onOpenDailyNote = ::openDailyNote,
+                                aiConfigured = aiKeyState.configured,
+                                onRunCommand = { id ->
+                                    viewModel.setSearchQuery("")
+                                    runCommand(id)
+                                },
                                 onSelectAll = viewModel::selectAllVisible,
                                 onBulkReminder = viewModel::bulkSetReminder,
                                 onBulkLock = viewModel::bulkLockSelected,
@@ -1140,6 +1196,12 @@ fun MyKeepApp(
 
         if (showSwitcher) {
             QuickSwitcherDialog(
+                initialQuery = if (switcherCommandsOnly) ">" else "",
+                aiConfigured = aiKeyState.configured,
+                onRunCommand = { id ->
+                    showSwitcher = false
+                    runCommand(id)
+                },
                 notes = allNotesForSwitcher,
                 vaultUnlocked = homeState.vaultSessionUnlocked,
                 onOpen = { details ->
@@ -1153,6 +1215,10 @@ fun MyKeepApp(
                 },
                 onDismiss = { showSwitcher = false },
             )
+        }
+
+        if (showShortcuts) {
+            com.example.ui.components.KeyboardShortcutsDialog(onDismiss = { showShortcuts = false })
         }
 
         if (showAutoArchiveDialog) {
@@ -1552,4 +1618,4 @@ private fun AutoArchiveDialog(
 const val WEB_APP_URL = "https://ddastoor.github.io/MyKeep/"
 
 /** Privacy policy (and a link to the terms), served with the web app on GitHub Pages. */
-private const val PRIVACY_POLICY_URL = "https://ddastoor.github.io/MyKeep/privacy.html"
+internal const val PRIVACY_POLICY_URL = "https://ddastoor.github.io/MyKeep/privacy.html"

@@ -64,3 +64,12 @@
 /* ✨ Deeper insights (AI) inside the Insights panel */
 .deep-insights { border-left: 3px solid var(--primary); padding-left: 10px; }
 .deep-insights .deep-summary { margin: 4px 0 8px; font-style: italic; }
+/* Search everywhere: commands, notes and suggestions under the search bar. */
+.search .search-everywhere { left: 0; right: 0; max-width: none; max-height: min(70vh, 560px); overflow-y: auto; }
+/* The bar has its own clear button. */
+.search input::-webkit-search-cancel-button { display: none; }
+.search-everywhere .switcher-row { display: flex; padding: 7px 10px; }
+.search-everywhere .cmd-group { flex: none; }
+.se-section { padding: 8px 10px 2px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--ink-muted); }
+@media (max-width: 520px) { .search-everywhere .cmd-group { display: none; } }
+@media (pointer: coarse) { .se-keys { display: none; } }

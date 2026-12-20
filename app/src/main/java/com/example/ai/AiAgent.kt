@@ -15,7 +15,10 @@ object AiAgent {
 
     data class Context(val noteId: String, val title: String)
 
-    fun systemPrompt(now: Long = System.currentTimeMillis(), context: Context? = null): String {
+    /** Quick follow-ups offered while notes are selected; the same on the web. */
+    val SELECTION_PROMPTS = listOf("Summarise these into one note", "Merge these into one note", "Make one checklist from these")
+
+    fun systemPrompt(now: Long = System.currentTimeMillis(), context: Context? = null, selected: List<Context> = emptyList()): String {
         val weekday = SimpleDateFormat("EEEE", Locale.US).format(Date(now))
         val tz = TimeZone.getDefault().id
         return buildList {
@@ -31,12 +34,19 @@ object AiAgent {
             add("- Locked notes are private and hidden from you. If asked about them, say they are locked.")
             add("- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn't. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what's missing in one plain line, never \"unsupported function\".")
             add("- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don't ask first in words. If the user says no, stop and say nothing changed.")
+            add("- To summarise or combine several notes into one new note in your own words, read them with get_note, then call summarize_notes; it asks the user whether to keep the originals, so don't ask in words.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
             add("- If the user asks something that isn't about their notes, just answer it.")
             if (context != null) {
                 add("")
                 add("The user opened you from the note \"${context.title}\" (id ${context.noteId}); \"this note\" means that one.")
+            }
+            if (selected.isNotEmpty()) {
+                add("")
+                add("For this message the user selected ${if (selected.size == 1) "this note" else "these ${selected.size} notes"}: " +
+                    selected.joinToString(", ") { "\"${it.title.ifBlank { "Untitled" }}\" (id ${it.noteId})" } +
+                    ". \"These\", \"them\", \"the selected notes\" and \"all this\" mean exactly these notes.")
             }
         }.joinToString("\n")
     }
@@ -54,9 +64,10 @@ object AiAgent {
         context: Context? = null,
         now: Long = System.currentTimeMillis(),
         confirm: AiConfirm? = null,
+        selected: List<Context> = emptyList(),
         onStep: (String) -> Unit = {},
     ): TurnResult {
-        val system = systemPrompt(now, context)
+        val system = systemPrompt(now, context, selected)
         val added = mutableListOf<AiMessage>(AiMessage.User(text, images))
         val fx = TurnEffects()
         var answeredBy: String? = null
@@ -113,6 +124,9 @@ object AiAgent {
         "saved_searches" -> "Saved searches…"
         "app_settings" -> "Changing settings…"
         "sync_now" -> "Syncing…"
+        "place_reminder" -> "Setting the place…"
+        "shared_lists" -> "Checking shared lists…"
+        "summarize_notes" -> "Writing the summary…"
         else -> "Working…"
     }
 

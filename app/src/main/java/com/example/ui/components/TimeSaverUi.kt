@@ -1,6 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -68,33 +72,59 @@ fun QuickSwitcherDialog(
     onOpen: (NoteWithDetails) -> Unit,
     onCreate: (String) -> Unit,
     onDismiss: () -> Unit,
+    initialQuery: String = "",
+    aiConfigured: Boolean = false,
+    onRunCommand: (String) -> Unit = {},
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initialQuery, androidx.compose.ui.text.TextRange(initialQuery.length))) }
+    val text = query.text
+    val only = com.example.ui.AppCommands.commandsOnly(text)
     val visible = remember(notes, vaultUnlocked) { notes.filter { !it.note.isSensitive && (!it.note.isLocked || vaultUnlocked) } }
-    val hits = remember(visible, query) { QuickSwitcher.rank(visible, query) }
+    val hits = remember(visible, text, only) { if (only) emptyList() else QuickSwitcher.rank(visible, text) }
+    // Commands after the notes (alone after ">"), like the web's Ctrl+K and Search Everywhere.
+    val commands = remember(text, aiConfigured, only) {
+        if (text.isBlank()) emptyList() else com.example.ui.AppCommands.search(text, aiConfigured, limit = if (only) 50 else 5)
+    }
+    var sel by remember(text) { mutableStateOf(0) }
+    val total = hits.size + commands.size
+    fun choose(i: Int) {
+        when {
+            i < hits.size -> onOpen(hits[i].details)
+            i < total -> onRunCommand(commands[i - hits.size].id)
+            !only && text.isNotBlank() -> onCreate(text.trim())
+        }
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Jump to a note") },
+        title = { Text(if (only) "Find a command" else "Jump to a note") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    placeholder = { Text("Type a few letters…", maxLines = 1) },
+                    placeholder = { Text("A note, or > for commands…", maxLines = 1) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = {
-                        hits.firstOrNull()?.let { onOpen(it.details) } ?: query.trim().takeIf { it.isNotEmpty() }?.let(onCreate)
-                    }),
+                    keyboardActions = KeyboardActions(onGo = { choose(sel) }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focus)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown || total == 0) return@onPreviewKeyEvent false
+                            when (e.key) {
+                                androidx.compose.ui.input.key.Key.DirectionDown -> { sel = (sel + 1) % total; true }
+                                androidx.compose.ui.input.key.Key.DirectionUp -> { sel = (sel - 1 + total) % total; true }
+                                androidx.compose.ui.input.key.Key.Enter, androidx.compose.ui.input.key.Key.NumPadEnter -> { choose(sel); true }
+                                else -> false
+                            }
+                        }
                         .testTag("switcher_input"),
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp).testTag("switcher_results")) {
-                    items(hits, key = { it.details.note.id }) { hit ->
+                    items(hits.size, key = { hits[it].details.note.id }) { index ->
+                        val hit = hits[index]
                         val n = hit.details.note
                         val title = n.title.trim().ifBlank {
                             n.body.lineSequence().firstOrNull()?.take(60)?.trim().orEmpty()
@@ -104,6 +134,7 @@ fun QuickSwitcherDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(if (index == sel) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(10.dp))
                                 .clickable { onOpen(hit.details) }
                                 .padding(vertical = 10.dp, horizontal = 4.dp)
                                 .testTag("switcher_row"),
@@ -132,19 +163,27 @@ fun QuickSwitcherDialog(
                             }
                         }
                     }
-                    if (query.isNotBlank()) {
+                    if (commands.isNotEmpty()) {
+                        item(key = "commands_header") {
+                            Text("Commands", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+                        }
+                        items(commands.size, key = { "cmd:" + commands[it].id }) { j ->
+                            CommandRow(commands[j], highlighted = hits.size + j == sel, onClick = { onRunCommand(commands[j].id) })
+                        }
+                    }
+                    if (!only && text.isNotBlank()) {
                         item(key = "create") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onCreate(query.trim()) }
+                                    .clickable { onCreate(text.trim()) }
                                     .padding(vertical = 10.dp, horizontal = 4.dp)
                                     .testTag("switcher_create"),
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(12.dp))
-                                Text("Create note \u201c${query.trim()}\u201d", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("Create note \u201c${text.trim()}\u201d", maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
