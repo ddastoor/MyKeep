@@ -399,7 +399,13 @@ class AiAssistantTest {
         composeRule.onNodeWithTag("deep_insights_run").assertExists()
         assertEquals(0, sent.size)
         composeRule.onNodeWithTag("deep_insights_run").performClick()
-        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_summary").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("deep_summary").fetchSemanticsNodes().isNotEmpty() ||
+                composeRule.onAllNodesWithTag("deep_insights_error").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithTag("deep_insights_error").fetchSemanticsNodes().firstOrNull()?.let {
+            throw AssertionError("Deeper insights failed: " + it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString())
+        }
         composeRule.onNodeWithText("Plans for a beach trip to Goa.").assertExists()
         composeRule.onNodeWithTag("deep_related_$beach").assertExists()
         composeRule.onNodeWithTag("deep_tag_Travel").performClick()

@@ -77,6 +77,8 @@ fun DeepInsightsSection(
     val scope = rememberCoroutineScope()
     var result by remember(details.note.id) { mutableStateOf(AiDeepInsights.cached(details)) }
     var job by remember { mutableStateOf<Job?>(null) }
+    // Separate from [job]: a request that finishes before launch returns must still end "busy".
+    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var wantUnlock by remember { mutableStateOf(false) }
     val done = remember(details.note.id) { mutableStateListOf<String>() }
@@ -88,6 +90,7 @@ fun DeepInsightsSection(
         if (cfg == null) { wantUnlock = true; return }
         wantUnlock = false
         error = null
+        busy = true
         job = scope.launch {
             try {
                 val r = AiDeepInsights.run(cfg, details, allNotes, noteTagPaths, allTagPaths)
@@ -99,7 +102,7 @@ fun DeepInsightsSection(
             } catch (e: Exception) {
                 error = e.message ?: "Something went wrong."
             } finally {
-                job = null
+                busy = false
             }
         }
     }
@@ -113,7 +116,7 @@ fun DeepInsightsSection(
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val r = result
-            if (r == null && job == null) {
+            if (r == null && !busy) {
                 FilledTonalButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_run")) {
                     Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Deeper insights")
                 }
@@ -123,7 +126,7 @@ fun DeepInsightsSection(
                 )
             }
             if (wantUnlock && !keyState.unlocked) AiUnlockCard(keys)
-            if (job != null) {
+            if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("deep_insights_busy")) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text("Reading your notes…", modifier = Modifier.weight(1f))
@@ -131,7 +134,7 @@ fun DeepInsightsSection(
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("deep_insights_error")) }
-            if (r != null && job == null) {
+            if (r != null && !busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(AiIcon, null, Modifier.size(16.dp)); Spacer(Modifier.size(6.dp))
                     Text("Deeper insights", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
