@@ -305,21 +305,30 @@ at v1.58.0; check also for `wip/deeper-insights-web` in case the thread pushed t
 - Privacy page (`web/public/privacy.html`) mentions AI providers, web search and masking.
 - Web tests passed locally in that thread (`deepInsights.test.ts`, `redact.test.ts`, `tests/ai.spec.ts`).
 - Files: `app/.../ai/AiDeepInsights.kt`, `AiDeepInsightsUi.kt`, `AiKeyStore.kt`, `AiProviders.kt`,
-  `AiRedact.kt`, `ui/screens/NoteDetailScreen.kt`, `app/src/test/.../AiAssistantTest.kt`;
+  `AiRedact.kt` (new), `ui/screens/NoteDetailScreen.kt`, `app/src/test/.../AiAssistantTest.kt`;
   `web/src/ai/deepInsights.ts`, `providers.ts`, `keyVault.ts`, `redact.ts`, `web/src/ui/insights.tsx`,
   `insights.css`, `web/tests/ai.spec.ts`.
 
+**Status at handoff:** the **web half is fully tested**. The **Android half is NOT yet confirmed to
+compile**: CI run **50619379358** (`release.yml` on commit `5923c12`) was still running when work stopped.
+Web and Android share the prompt, JSON shape and masking rules, so change both together.
+
 **What's left:**
-1. Check the Android CI run for commit `5923c12` on that branch (it was in progress at handoff):
-   `gh api 'repos/ddastoor/mykeep/actions/runs?branch=claude/project-thread-ekyhq9&per_page=3'`.
-   Fix any Kotlin compile/test failures (the Android half was written but not yet built).
-2. Merge into main (`git merge origin/claude/project-thread-ekyhq9`), resolve conflicts with 1.58.0's
-   `AiProviders.kt`/`providers.ts`/`AiAssistantTest.kt` changes if any.
-3. Bump `mykeep.versionName` to **1.59.0**, add `docs/release-notes/1.59.0.md` (plain-language notes),
-   push to main, confirm both workflows green and the v1.59.0 release exists.
-4. Optional ideas that were discussed earlier but dropped in favour of the final spec: "also mask names",
+1. Check that run: `gh api repos/ddastoor/mykeep/actions/runs/50619379358 --jq '.status,.conclusion'`
+   and, if it failed, read the job log for ` e: ` (Kotlin compile) and `FAILED` (test) lines:
+   `gh api repos/ddastoor/mykeep/actions/runs/50619379358/jobs --jq '.jobs[].id'` then
+   `gh api repos/ddastoor/mykeep/actions/jobs/<job_id>/logs | grep -E ' e: |FAILED'`.
+2. Fix any errors on the branch (mirror any rule change in the web files), push, and re-run `release.yml`
+   on the branch (a push triggers it, or `workflow_dispatch`). Repeat until green.
+3. When green, merge main into the branch (resolve conflicts with 1.58.0's `AiProviders.kt` / `providers.ts`
+   / `AiAssistantTest.kt` changes if any), set `mykeep.versionName` in `gradle.properties` to the **next free
+   tag above 1.58.0** (check `gh api repos/ddastoor/mykeep/releases?per_page=5`; most likely 1.59.0), add
+   `docs/release-notes/<version>.md` in plain language, and push to main.
+4. Confirm both workflows are green on main, the GitHub release `v<version>` exists with the APKs, and the
+   Pages site shows the new version.
+5. Optional ideas that were discussed earlier but dropped in favour of the final spec: "also mask names",
    per-run "Send without masking". Only do these if DD asks.
-5. Needs a real key to verify grounding output end-to-end (see §9.5).
+6. Needs a real key to verify grounding output end-to-end (see §9.5).
 
 ### 9.2 Remaining AI action batches
 From `/mnt/project-files/backlog/ai-full-app-actions.md` (Claude project files; mirrored here):
