@@ -779,6 +779,7 @@ fun MyKeepApp(
                         }
 
                         composable(Routes.AI) {
+                            val vaultSession by com.example.data.vault.VaultSession.state.collectAsStateWithLifecycle()
                             val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                             com.example.ai.AiAssistantScreen(
                                 keys = viewModel.aiKeys,
@@ -788,6 +789,11 @@ fun MyKeepApp(
                                 onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                                 onMessage = { viewModel.emitMessage(it) },
                                 onWriteJournal = { q -> viewModel.createJournalNote(q) { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = true)) } },
+                                vault = com.example.ai.AiVaultAccess(
+                                    hasPin = homeState.preferences.hasVaultPin,
+                                    unlocked = vaultSession.unlocked,
+                                    unlock = viewModel::verifyAndUnlockVault,
+                                ),
                             )
                         }
                         composable(Routes.GEMINI) {

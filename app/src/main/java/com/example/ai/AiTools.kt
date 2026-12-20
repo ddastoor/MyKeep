@@ -41,11 +41,20 @@ interface AiNotesPort {
     /** Merges [otherIds] into [primaryId] (text, list, tags, attachments); the others go to Trash. */
     suspend fun merge(primaryId: String, otherIds: List<String>)
     /** Creates a note with ticks and indents kept; its history starts with [label]. */
-    suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String): String
+    suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String, locked: Boolean = false): String
     /** Copies attachments onto a new note; the originals keep theirs. */
     suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String)
     /** Moves attachments (and their files) to another note. */
     suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String)
+    /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
+    fun isUnlockedNow(d: NoteWithDetails): Boolean = false
+    /** True for a locked note the AI may use: only with "Include locked notes" on (see [IncludeLockedPort]). */
+    fun canUsePrivate(d: NoteWithDetails): Boolean = false
+}
+
+/** The notes with "Include locked notes" on: locked notes that are unlocked right now can be read and changed; changes are sealed again as they're saved. */
+class IncludeLockedPort(private val inner: AiNotesPort) : AiNotesPort by inner {
+    override fun canUsePrivate(d: NoteWithDetails): Boolean = inner.isUnlockedNow(d)
 }
 
 /** A change the user approves before it happens (merge, split, move), or a plan. */
@@ -301,8 +310,8 @@ object AiTools {
                 else -> !n.isArchived && !n.isTrashed
             }
         }
-        val locked = scoped.count { it.note.isPrivate }
-        var list = scoped.filter { !it.note.isPrivate }
+        val locked = scoped.count { hidden(port, it) }
+        var list = scoped.filter { !hidden(port, it) }
         a.text("tag")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { wanted ->
             val leaf = wanted.split('/', '›').last().trim()
             val roots = tags.filter { it.name.lowercase() == leaf || tagPath(it.id, tags).lowercase() == wanted }
@@ -349,9 +358,12 @@ object AiTools {
 
     private suspend fun readable(port: AiNotesPort, id: String?): Any {
         val d = port.notes().firstOrNull { it.note.id == id } ?: return "No note has that id. Search for it first."
-        if (d.note.isPrivate) return "That note is locked and private; it can't be read or changed here."
+        if (hidden(port, d)) return "That note is locked and private; it can't be read or changed here."
         return d
     }
+
+    /** A private note the AI can't use now. */
+    fun hidden(port: AiNotesPort, d: NoteWithDetails): Boolean = d.note.isPrivate && !port.canUsePrivate(d)
 
     private fun err(message: String) = JSONObject().put("error", message)
     private fun quote(d: NoteWithDetails) = "“${title(d)}”"
@@ -452,13 +464,14 @@ object AiTools {
             if (d.note.isTrashed) return err("${quote(d)} is in the trash. Restore it first.")
             notes += d
         }
+        if (notes.any { it.note.isSensitive }) return err("Notes with their own password can't be merged. Move items between them instead.")
         notes.sortBy { it.note.createdAt }
         val t = a.text("title")?.trim().orEmpty().ifEmpty { notes.firstOrNull { it.note.title.isNotBlank() }?.note?.title?.trim().orEmpty() }
         val keep = a.optBoolean("keep_originals", false)
         val ok = ask(confirm, fx, AiApproval("Merge ${notes.size} notes into “${t.ifEmpty { "Untitled" }}”?", notes.map { quote(it) } + (if (keep) "The originals are kept." else "The originals go to the trash.")))
         if (!ok) return DECLINED
         val c = MergeSuggestions.combine(notes, t)
-        val id = port.createWith(t, c.body, c.noteType, c.checklist.map { (text, checked, indent) -> ChecklistSnapshotItem(text, checked, indent) }, c.tagIds.toList(), notes.first().note.colorKey, "Merged ${notes.size} notes by AI")
+        val id = port.createWith(t, c.body, c.noteType, c.checklist.map { (text, checked, indent) -> ChecklistSnapshotItem(text, checked, indent) }, c.tagIds.toList(), notes.first().note.colorKey, "Merged ${notes.size} notes by AI", locked = notes.any { it.note.isLocked })
         port.copyAttachments(notes.flatMap { it.attachments }.sortedBy { it.createdAt }, id)
         fx.created += id
         fx.source(id)
@@ -471,6 +484,7 @@ object AiTools {
     private suspend fun splitNote(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
         val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
         if (d.note.isTrashed) return err("That note is in the trash. Restore it first.")
+        if (d.note.isSensitive) return err("A note with its own password can't be split. Move items out of it instead.")
         val keep = a.optBoolean("keep_original", false)
         val raw = objects(a.opt("parts"))
         if (raw.size < (if (keep) 1 else 2)) return err("Give two or more parts.")
@@ -489,7 +503,7 @@ object AiTools {
         val source = d.sortedChecklist
         val made = mutableListOf<String>()
         for (p in parts) {
-            val id = port.createWith(p.title, p.body, if (p.items.isNotEmpty()) NoteType.CHECKLIST else NoteType.TEXT, itemsFrom(p.items, source), d.tags.map { it.id }, d.note.colorKey, "Split from “${title(d)}” by AI")
+            val id = port.createWith(p.title, p.body, if (p.items.isNotEmpty()) NoteType.CHECKLIST else NoteType.TEXT, itemsFrom(p.items, source), d.tags.map { it.id }, d.note.colorKey, "Split from “${title(d)}” by AI", locked = d.note.isLocked)
             port.copyAttachments(p.atts.sorted().map { atts[it] }, id)
             fx.created += id
             fx.source(id)
@@ -565,7 +579,7 @@ object AiTools {
                 }
                 "list_tags" -> {
                     val tags = port.tags()
-                    val notes = port.notes().filter { !it.note.isTrashed && !it.note.isPrivate }
+                    val notes = port.notes().filter { !it.note.isTrashed && !hidden(port, it) }
                     JSONObject().put("tags", JSONArray(tags.map { t ->
                         JSONObject().put("tag", tagPath(t.id, tags)).put("notes", notes.count { d -> d.tags.any { it.id == t.id } })
                     }.sortedBy { it.getString("tag") }))

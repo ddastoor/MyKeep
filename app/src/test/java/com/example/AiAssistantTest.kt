@@ -27,6 +27,7 @@ import com.example.ai.AiProvider
 import com.example.ai.AiProviders
 import com.example.ai.AiTools
 import com.example.ai.HttpReply
+import com.example.ai.IncludeLockedPort
 import com.example.ai.OkHttpAi
 import com.example.ai.RepositoryAiPort
 import com.example.ai.AiWorkflow
@@ -94,7 +95,7 @@ class AiAssistantTest {
         db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
             .allowMainThreadQueries().setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run).build()
         repo = NotesRepository(db.dao(), MutableStateFlow(VaultSession.State()))
-        port = RepositoryAiPort(repo) { id, at -> reminders += id to at }
+        port = RepositoryAiPort(repo, scheduleReminder = { id, at -> reminders += id to at })
     }
 
     @After
@@ -269,6 +270,23 @@ class AiAssistantTest {
         assertEquals(listOf("Email it to Sam", "Print it"), keys.state.value.wishes.map { it.step })
         keys.removeWish("Print it")
         assertEquals(listOf("Email it to Sam"), keys.state.value.wishes.map { it.step })
+    }
+
+    @Test
+    fun `with Include locked notes on, unlocked locked notes can be used, stay locked when merged, and password notes are never merged`() = runBlocking {
+        val a = repo.createNote(title = "Trip budget", body = "flights", isLocked = true)
+        val b = repo.createNote(title = "Trip hotels", body = "hotel")
+        val s = repo.createNote(title = "Trip passwords", body = "pw")
+        repo.updateNote(s) { it.copy(sensitiveKey = "k") }
+        val open = IncludeLockedPort(RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, canOpen = { true }))
+        val found = AiTools.searchNotes(open, JSONObject().put("query", "trip")).getJSONArray("notes")
+        assertEquals(setOf(a, b, s), (0 until found.length()).map { found.getJSONObject(it).getString("id") }.toSet())
+        assertEquals(listOf(b), AiTools.searchNotes(port, JSONObject().put("query", "trip")).getJSONArray("notes").let { j -> (0 until j.length()).map { j.getJSONObject(it).getString("id") } })
+        val fx = TurnEffects()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), open, fx)
+        assertTrue(repo.getNoteOnce(r.getJSONObject("merged").getString("id"))!!.note.isLocked)
+        val pw = AiTools.run(call("split_note", JSONObject().put("id", s).put("parts", JSONArray().put(JSONObject().put("title", "x")).put(JSONObject().put("title", "y")))), open, fx)
+        assertTrue(pw.getString("error").contains("own password"))
     }
 
     @Test

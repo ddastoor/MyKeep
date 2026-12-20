@@ -13,3 +13,14 @@ export const storePort: NotesPort = {
   merge: (primaryId, otherIds) => store.mergeInto(primaryId, otherIds),
   copyAttachments: (attachments) => store.copyAttachments(attachments),
 }
+
+/**
+ * The store with "Include locked notes" on: locked notes that are unlocked right now (vault PIN,
+ * or a note's own password this session) are readable and changeable; the rest stay hidden.
+ * Changes to them are sealed again as they are saved.
+ */
+export const storePortWithLocked: NotesPort = {
+  ...storePort,
+  notes: () => store.displayNotes(),
+  canUsePrivate: (note) => store.isOpen(note),
+}

@@ -1655,7 +1655,7 @@ class MyKeepViewModel(
 
     // AI assistant, bring your own key (see com.example.ai). Optional: nothing shows until a key is saved.
     val aiKeys: com.example.ai.AiKeyStore = com.example.ai.AiKeyStore.get(appContext)
-    private val aiPort = com.example.ai.RepositoryAiPort(repository) { noteId, at -> scheduleAiReminder(noteId, at) }
+    private val aiPort = com.example.ai.RepositoryAiPort(repository, scheduleReminder = { noteId, at -> scheduleAiReminder(noteId, at) })
     val aiAssistant = com.example.ai.AiAssistantController(
         aiKeys, aiPort, viewModelScope,
         lockNote = { id -> preferencesRepository.preferencesFlow.first().hasVaultPin && repository.updateNoteFlags(listOf(id), isLocked = true) },

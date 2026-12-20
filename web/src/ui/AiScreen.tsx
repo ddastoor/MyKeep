@@ -13,7 +13,8 @@ import { PromptLibraryEditor } from './PromptLibraryEditor'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type Approval, type TurnEffects } from '../ai/tools'
 import { addWishes, clearWishes, removeWish, subscribeWishes, wishes } from '../ai/wishList'
-import { storePort } from '../ai/storePort'
+import { storePort, storePortWithLocked } from '../ai/storePort'
+import { PinDialog } from './VaultScreens'
 import { isPrivate, sortedChecklist } from '../model'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
@@ -28,13 +29,17 @@ export type ChatEntry =
   | { id: number; kind: 'error'; text: string }
 /** A change or plan waiting for the user's Apply or Cancel. */
 interface Pending { approval: Approval; resolve: (ok: boolean) => void }
-interface Chat { history: AiMessage[]; entries: ChatEntry[]; busy: string | null; pending?: Pending | null }
+interface Chat {
+  history: AiMessage[]; entries: ChatEntry[]; busy: string | null; pending?: Pending | null
+  /** "Include locked notes": off by default, for this chat only. */
+  includeLocked?: boolean
+}
 let chat: Chat = { history: [], entries: [], busy: null }
 const chatListeners = new Set<() => void>()
 let nextId = 1
 function setChat(patch: Partial<Chat>) { chat = { ...chat, ...patch }; chatListeners.forEach((l) => l()) }
 function useChat(): Chat { return useSyncExternalStore((l) => { chatListeners.add(l); return () => chatListeners.delete(l) }, () => chat) }
-export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null }) }
+export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null, includeLocked: false }) }
 /** Answers the approval card, if one is showing. */
 function answer(ok: boolean) {
   const p = chat.pending
@@ -72,7 +77,7 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
   setChat({ entries: [...chat.entries, userEntry], busy: 'Thinking…' })
   controller = new AbortController()
   try {
-    const r = await runTurn(cfg, chat.history, text, storePort, {
+    const r = await runTurn(cfg, chat.history, text, chat.includeLocked ? storePortWithLocked : storePort, {
       images, signal: controller.signal, context: context ?? undefined,
       onStep: (label) => setChat({ busy: label }),
       confirm: askApproval,
@@ -377,7 +382,10 @@ function AiChat() {
         <button type="button" className="icon-btn" aria-label="Save this prompt" title="Save this prompt for later" disabled={!text.trim()} onClick={() => { vault.savePrompt(text); store.toast('Prompt saved') }}><Icon name="bookmark_add" /></button>
         <button type="submit" className="btn primary" disabled={!!c.busy || (!text.trim() && !images.length)} data-testid="ai-send">Send</button>
       </form>
-      {c.entries.length > 0 && <div style={{ textAlign: 'right' }}><button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button></div>}
+      <div className="row" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <IncludeLockedToggle on={!!c.includeLocked} provider={providerInfo(ai.sealed!.provider).name} />
+        {c.entries.length > 0 && <button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button>}
+      </div>
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
@@ -605,6 +613,31 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * "Include locked notes" in the prompt box. Off by default. Turning it on shows what that means
+ * for privacy and asks for the vault PIN when the vault is locked; only notes that are unlocked
+ * right now are used. Same switch on Android.
+ */
+function IncludeLockedToggle({ on, provider }: { on: boolean; provider: string }) {
+  const vaultSetUp = store.useStore((s) => !!s.vaultMaterial)
+  const unlocked = store.useStore((s) => s.vaultUnlocked)
+  const [warn, setWarn] = useState(false)
+  const [pin, setPin] = useState(false)
+  const enable = () => { setWarn(false); if (vaultSetUp && !unlocked) setPin(true); else setChat({ includeLocked: true }) }
+  return (
+    <>
+      <label className="chip" style={{ cursor: 'pointer' }} title="Let the assistant read and change locked notes that are unlocked now" data-testid="ai-include-locked-label">
+        <input type="checkbox" checked={on} data-testid="ai-include-locked" onChange={(e) => { if (e.target.checked) setWarn(true); else setChat({ includeLocked: false }) }} />
+        <Icon name="lock" size={16} /> Include locked notes
+      </label>
+      {warn && <ConfirmDialog title="Include locked notes?" confirmLabel="Include them"
+        message={`For this chat, locked notes that are unlocked right now (the vault, or a note you opened with its own password) are sent to ${provider} when the assistant needs them, and it can change them. Free API tiers may keep what you send and use it to improve their models, so only do this with a paid key or if you're fine with that. Changed notes stay locked.`}
+        onClose={() => setWarn(false)} onConfirm={enable} />}
+      {pin && <PinDialog mode="unlock" onClose={() => setPin(false)} onSubmit={async (p) => { if (await store.unlockVault(p)) { setPin(false); setChat({ includeLocked: true }); return null } return 'Wrong PIN' }} />}
+    </>
   )
 }
 

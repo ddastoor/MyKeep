@@ -402,3 +402,17 @@ test('voice conversation: hears a request, sends it, reads the answer aloud and 
   await expect(page.getByTestId('ai-voice')).toHaveAttribute('aria-pressed', 'false')
   expect(await page.evaluate(() => (window as unknown as { listens: number }).listens)).toBe(3)
 })
+
+test('Include locked notes is off by default and warns about privacy before turning on', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [])
+  await addKey(page)
+  const toggle = page.getByTestId('ai-include-locked')
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(page.getByRole('dialog')).toContainText('Free API tiers may keep what you send')
+  await page.getByRole('button', { name: 'Include them' }).click()
+  await expect(toggle).toBeChecked()
+  await page.getByTestId('ai-include-locked').click()
+  await expect(toggle).not.toBeChecked()
+})

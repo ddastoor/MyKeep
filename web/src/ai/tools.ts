@@ -24,6 +24,11 @@ export interface NotesPort {
   merge(primaryId: string, otherIds: string[]): Promise<void>
   /** Copies attachments (and their files) for a new note; the originals keep theirs. */
   copyAttachments(attachments: Attachment[]): Promise<Attachment[]>
+  /**
+   * True for a locked note the AI may use: only when the user switched on "Include locked notes"
+   * and the note is unlocked right now (vault PIN, or the note's own password this session).
+   */
+  canUsePrivate?(note: Note): boolean
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -284,8 +289,8 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
   const all = port.notes()
   const inScope = (n: Note) => where === 'trash' ? n.isTrashed : where === 'archive' ? n.isArchived && !n.isTrashed : where === 'all' ? !n.isTrashed : !n.isArchived && !n.isTrashed
   const scoped = all.filter(inScope)
-  const locked = scoped.filter(isPrivate).length
-  let list = scoped.filter((n) => !isPrivate(n))
+  const locked = scoped.filter((n) => hidden(port, n)).length
+  let list = scoped.filter((n) => !hidden(port, n))
   const tagName = str(args.tag)?.trim().toLowerCase()
   if (tagName) {
     const tags = port.tags()
@@ -329,12 +334,14 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
     ...(locked ? { locked_notes_not_searched: locked } : {}),
   }
 }
+/** A private note the AI can't use now. */
+export const hidden = (port: NotesPort, n: Note) => isPrivate(n) && !port.canUsePrivate?.(n)
 const phrase = (q: string) => (q ? [q.toLowerCase()] : [])
 
 function readable(port: NotesPort, id: unknown): Note | string {
   const n = port.notes().find((x) => x.id === String(id ?? ''))
   if (!n) return 'No note has that id. Search for it first.'
-  if (isPrivate(n)) return 'That note is locked and private; it can\'t be read or changed here.'
+  if (hidden(port, n)) return 'That note is locked and private; it can\'t be read or changed here.'
   return n
 }
 
@@ -433,8 +440,10 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
           if (n.isTrashed) return { error: `${quote(n)} is in the trash. Restore it first.` }
           notes.push(n)
         }
+        if (notes.some((n) => n.sensitiveKey)) return { error: 'Notes with their own password can\'t be merged. Move items between them instead.' }
         notes.sort(byCreated)
         const t = str(a.title)?.trim() || notes.find((n) => n.title.trim())?.title.trim() || ''
+        const locked = notes.some((n) => n.isLocked)
         const keep = a.keep_originals === true
         const ok = await askWith(confirm, fx, {
           title: `Merge ${notes.length} notes into “${t || 'Untitled'}”?`,
@@ -446,7 +455,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         const merged = await port.create({
           title: t, body: c.body, noteType: c.noteType, colorKey: notes[0].colorKey, tagIds: c.tagIds,
           checklist: c.checklist.map((x, i) => newChecklistItem(x.text, { isChecked: x.isChecked, indentLevel: x.indentLevel, sortOrder: i })),
-          attachments,
+          attachments, isLocked: locked,
         }, `Merged ${notes.length} notes by AI`)
         fx.created.push(merged.id)
         addSource(fx, merged.id)
@@ -458,6 +467,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         const n = readable(port, a.id)
         if (typeof n === 'string') return { error: n }
         if (n.isTrashed) return { error: 'That note is in the trash. Restore it first.' }
+        if (n.sensitiveKey) return { error: 'A note with its own password can\'t be split. Move items out of it instead.' }
         const keep = a.keep_original === true
         const raw = (Array.isArray(a.parts) ? a.parts : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
         if (raw.length < (keep ? 1 : 2)) return { error: 'Give two or more parts.' }
@@ -476,7 +486,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
           const attachments = await port.copyAttachments(p.atts.sort((x, y) => x - y).map((i) => n.attachments[i]))
           const part = await port.create({
             title: p.title, body: p.body, noteType: p.items.length ? 'CHECKLIST' : 'TEXT',
-            checklist: itemsFrom(p.items, source), tagIds: [...n.tagIds], colorKey: n.colorKey, attachments,
+            checklist: itemsFrom(p.items, source), tagIds: [...n.tagIds], colorKey: n.colorKey, attachments, isLocked: n.isLocked,
           }, `Split from “${title(n)}” by AI`)
           fx.created.push(part.id)
           addSource(fx, part.id)
@@ -539,7 +549,7 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         return detail(n, port)
       }
       case 'list_tags': {
-        const notes = port.notes().filter((n) => !n.isTrashed && !isPrivate(n))
+        const notes = port.notes().filter((n) => !n.isTrashed && !hidden(port, n))
         return { tags: port.tags().map((t) => ({ tag: port.tagPath(t.id).replace(/ › /g, '/'), notes: notes.filter((n) => n.tagIds.includes(t.id)).length })).sort((x, y) => x.tag.localeCompare(y.tag)) }
       }
       case 'create_note': {

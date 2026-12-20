@@ -175,6 +175,8 @@ fun AiAssistantScreen(
     modifier: Modifier = Modifier,
     /** Prompted journaling: start a journal note with today's question. */
     onWriteJournal: (String) -> Unit = {},
+    /** For "Include locked notes": whether the vault has a PIN and is locked now, and how to unlock it. */
+    vault: AiVaultAccess = AiVaultAccess(),
 ) {
     val state by keys.state.collectAsState()
     var settings by remember { mutableStateOf(false) }
@@ -193,7 +195,7 @@ fun AiAssistantScreen(
         when {
             !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
             !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
-            else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal)
+            else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
         }
     }
     if (tools) AiToolsSheet(keys, controller, notes, onOpenNote, onMessage, onDismiss = { tools = false })
@@ -451,6 +453,7 @@ private fun AiChat(
     onOpenNote: (String) -> Unit,
     onMessage: (String) -> Unit,
     onWriteJournal: (String) -> Unit,
+    vault: AiVaultAccess,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -578,6 +581,7 @@ private fun AiChat(
             }
         }
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            IncludeLockedChip(chat.includeLocked, keyState.provider?.label ?: "the AI provider", vault, onChange = controller::setIncludeLocked)
             if (keyState.savedPrompts.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(keyState.savedPrompts) { p -> AssistChip(onClick = { submit(p) }, label = { Text(p, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp)) }) }
@@ -676,6 +680,71 @@ private fun AiChat(
                 }
             }
         }
+    }
+}
+
+/** How the assistant can reach the vault for "Include locked notes". */
+data class AiVaultAccess(
+    val hasPin: Boolean = false,
+    val unlocked: Boolean = false,
+    /** Checks the PIN and unlocks the vault; true when it worked. */
+    val unlock: suspend (String) -> Boolean = { false },
+)
+
+/**
+ * "Include locked notes" in the prompt box. Off by default. Turning it on shows what that means
+ * for privacy and asks for the vault PIN when the vault is locked; only notes unlocked right now
+ * are used. Same switch on the web.
+ */
+@Composable
+private fun IncludeLockedChip(on: Boolean, provider: String, vault: AiVaultAccess, onChange: (Boolean) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var warn by remember { mutableStateOf(false) }
+    var askPin by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    androidx.compose.material3.FilterChip(
+        selected = on,
+        onClick = { if (on) onChange(false) else warn = true },
+        label = { Text("Include locked notes") },
+        leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)) },
+        modifier = Modifier.testTag("ai_include_locked"),
+    )
+    if (warn) {
+        AlertDialog(
+            onDismissRequest = { warn = false },
+            title = { Text("Include locked notes?") },
+            text = { Text("For this chat, locked notes that are unlocked right now (the vault, or a note you opened with its own password) are sent to $provider when the assistant needs them, and it can change them. Free API tiers may keep what you send and use it to improve their models, so only do this with a paid key or if you're fine with that. Changed notes stay locked.") },
+            confirmButton = {
+                TextButton(onClick = { warn = false; if (vault.hasPin && !vault.unlocked) askPin = true else onChange(true) }, modifier = Modifier.testTag("ai_include_locked_confirm")) { Text("Include them") }
+            },
+            dismissButton = { TextButton(onClick = { warn = false }) { Text("Cancel") } },
+        )
+    }
+    if (askPin) {
+        AlertDialog(
+            onDismissRequest = { askPin = false; pin = "" },
+            title = { Text("Unlock the vault") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pin, onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6); pinError = null }, label = { Text("Vault PIN") }, singleLine = true,
+                        isError = pinError != null, supportingText = pinError?.let { { Text(it) } },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.testTag("ai_vault_pin"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (vault.unlock(pin)) { askPin = false; pin = ""; onChange(true) } else { pinError = "Wrong PIN"; pin = "" }
+                    }
+                }, enabled = pin.length >= 4) { Text("Unlock") }
+            },
+            dismissButton = { TextButton(onClick = { askPin = false; pin = "" }) { Text("Cancel") } },
+        )
     }
 }
 

@@ -503,6 +503,25 @@ describe('AI merge, split, move and plans', () => {
     expect(none.approved).toBe(false)
     expect(asked).toHaveLength(1)
   })
+
+  it('with Include locked notes on, unlocked locked notes can be used, stay locked when merged, and password notes are never merged', async () => {
+    const notes = [
+      newNote({ id: 'a', title: 'Trip budget', body: 'flights', isLocked: true }),
+      newNote({ id: 'b', title: 'Trip hotels', body: 'hotel' }),
+      newNote({ id: 's', title: 'Trip passwords', body: 'pw', sensitiveKey: 'k' }),
+      newNote({ id: 'c', title: 'Trip sealed', body: 'still locked', isLocked: true }),
+    ]
+    const port = Object.assign(fakePort(notes), { canUsePrivate: (n: Note) => n.id !== 'c' })
+    expect(searchNotes(port, { query: 'trip' }).notes.map((n) => n.id).sort()).toEqual(['a', 'b', 's'])
+    expect(searchNotes(port, { query: 'trip' }).locked_notes_not_searched).toBe(1)
+    const fx = emptyEffects()
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx) as { merged: { id: string } }
+    expect(port.notesList.find((n) => n.id === r.merged.id)!.isLocked).toBe(true)
+    const pw = await runTool(call('merge_notes', { ids: [r.merged.id, 's'] }), port, fx) as { error: string }
+    expect(pw.error).toMatch(/own password/)
+    expect(((await runTool(call('get_note', { id: 'c' }), port, fx)) as { error: string }).error).toMatch(/locked/)
+    expect(searchNotes(fakePort(notes), { query: 'trip' }).notes.map((n) => n.id)).toEqual(['b'])
+  })
 })
 
 describe('voice conversation', () => {

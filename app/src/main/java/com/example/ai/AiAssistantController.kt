@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 class RepositoryAiPort(
     private val repository: NotesRepository,
     private val scheduleReminder: suspend (noteId: String, at: Long?) -> Unit,
+    /** Whether a private note's key is open now; the vault session by default. */
+    private val canOpen: (com.example.data.local.NoteEntity) -> Boolean = { n -> com.example.data.vault.VaultSession.state.value.let { s -> s.keyFor(n) != null || (n.sensitiveKey == null && s.unlocked) } },
 ) : AiNotesPort {
     override suspend fun notes(): List<NoteWithDetails> = repository.getAllNotesOnce()
     override suspend fun tags(): List<TagEntity> = repository.getAllTagsOnce()
@@ -79,8 +81,8 @@ class RepositoryAiPort(
         if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
     }
 
-    override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String): String {
-        val id = repository.createNote(title = title, body = body, noteType = noteType, colorKey = colorKey, checklistItems = items, tagIds = tagIds)
+    override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String, locked: Boolean): String {
+        val id = repository.createNote(title = title, body = body, noteType = noteType, colorKey = colorKey, checklistItems = items, tagIds = tagIds, isLocked = locked)
         repository.recordSnapshot(id, label)
         return id
     }
@@ -88,6 +90,8 @@ class RepositoryAiPort(
     override suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
         attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
     }
+
+    override fun isUnlockedNow(d: NoteWithDetails): Boolean = d.note.isPrivate && canOpen(d.note)
 
     override suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
         attachments.forEach { repository.addAttachment(it.copy(noteId = toNoteId)) }
@@ -114,6 +118,8 @@ data class ChatState(
     val draft: String = "",
     /** A change or plan waiting for Apply / Run or Cancel. */
     val pending: PendingApproval? = null,
+    /** "Include locked notes": off by default, for this chat only. */
+    val includeLocked: Boolean = false,
 )
 
 /**
@@ -193,6 +199,8 @@ class AiAssistantController(
         job?.cancel()
     }
 
+    fun setIncludeLocked(on: Boolean) = _state.update { it.copy(includeLocked = on) }
+
     /** Answers the approval card, if one is showing. */
     fun answer(ok: Boolean) {
         val p = _state.value.pending ?: return
@@ -213,7 +221,7 @@ class AiAssistantController(
         _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
         job = scope.launch {
             try {
-                val r = AiAgent.runTurn(cfg, history, q, port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
+                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
                 keys.addWishes(r.effects.wishes, q)
                 // Keep the conversation short enough to stay cheap: the last 30 messages.
                 val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
