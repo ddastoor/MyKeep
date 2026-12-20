@@ -36,10 +36,13 @@ test('search bar runs commands with the keyboard and shows their shortcuts', asy
   await page.getByTestId('command-row').filter({ hasText: 'Kanban board' }).click()
   await expect(page).toHaveURL(/#\/organise\/board/)
 
-  // Plain Enter still just searches notes.
+  // Plain Enter still just searches notes. Move the mouse off the list first: the pointer left
+  // where the Kanban row was clicked would otherwise highlight a row, and Enter would run it.
+  await page.mouse.move(0, 0)
   await search.fill('chocolate')
   // Wait for the list to follow the new words, so Enter doesn't land on the previous query's command.
   await expect(page.getByTestId('search-note-row').first()).toContainText('Dark chocolate cake')
+  await expect(page.getByTestId('command-row').filter({ hasText: 'Kanban board' })).toHaveCount(0)
   await search.press('Enter')
   await expect(page).toHaveURL(/#\/notes/)
   await expect(page.getByTestId('note-card')).toHaveCount(1)
