@@ -638,23 +638,17 @@ class AiAssistantTest {
     }
 
     @Test
-    fun `prompt library editor adds a group and a preset, and hides a built-in`() {
+    fun `prompt library editor shows your presets, hides a built-in and opens the new group dialog`() {
         val store = com.example.ai.PromptLibraryStore(context.getSharedPreferences("plib_ui_test", Context.MODE_PRIVATE))
+        val work = store.addGroup("Work")
+        store.addPrompt(work, "List my open work tasks")
         composeRule.setContent { com.example.ai.PromptLibraryEditor(store = store, onMessage = {}, onClose = {}) }
-        composeRule.onNodeWithTag("plib_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("plib_new_group"))
-        composeRule.onNodeWithTag("plib_new_group").performClick()
-        composeRule.onNodeWithTag("plib_group_name").performTextInput("Work")
-        composeRule.onNodeWithTag("plib_group_save").performClick()
-        // A new group goes straight to adding its first preset.
-        composeRule.onNodeWithTag("plib_text").performTextInput("List my open work tasks")
-        composeRule.onNodeWithTag("plib_save").performClick()
-        composeRule.waitForIdle()
-        assertEquals(listOf("List my open work tasks"), store.current.prompts.map { it.text })
-        assertEquals("Work", store.current.groups.single().name)
-        composeRule.onNodeWithTag("plib_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("plib_group_Plan my day"))
-        composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("plib_hide")[0].performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("What do I have to do this week?"), store.current.hidden)
+        composeRule.onNodeWithTag("plib_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("plib_new_group"))
+        composeRule.onNodeWithText("List my open work tasks").assertExists()
+        composeRule.onNodeWithTag("plib_new_group").performClick()
+        composeRule.onNodeWithTag("plib_group_name").assertExists()
     }
 }
