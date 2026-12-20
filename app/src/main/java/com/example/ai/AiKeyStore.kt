@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -83,6 +84,8 @@ data class AiKeyState(
     val unlocked: Boolean = false,
     val idleMinutes: Int = 15,
     val savedPrompts: List<String> = emptyList(),
+    /** Thinking effort picked for each model, keyed "provider:model". */
+    val efforts: Map<String, String> = emptyMap(),
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -111,6 +114,9 @@ class AiKeyStore(
         idleMinutes = prefs.getInt(K_IDLE, 15),
         savedPrompts = prefs.getString(K_PROMPTS, null)?.let { s ->
             runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrNull()
+        }.orEmpty(),
+        efforts = prefs.getString(K_EFFORTS, null)?.let { s ->
+            runCatching { JSONObject(s).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrNull()
         }.orEmpty(),
     )
     private fun emit() { _state.value = read() }
@@ -180,6 +186,14 @@ class AiKeyStore(
         writePrompts((listOf(p) + _state.value.savedPrompts.filter { it != p }).take(30))
     }
 
+    /** Saves the thinking effort for a model; empty goes back to the model's default. */
+    fun setEffort(provider: AiProvider, model: String, effort: String) {
+        val map = _state.value.efforts.toMutableMap()
+        if (effort.isEmpty()) map.remove(effortKey(provider, model)) else map[effortKey(provider, model)] = effort
+        prefs.edit().putString(K_EFFORTS, JSONObject(map as Map<*, *>).toString()).apply()
+        emit()
+    }
+
     fun removePrompt(prompt: String) = writePrompts(_state.value.savedPrompts.filter { it != prompt })
 
     private fun writePrompts(list: List<String>) {
@@ -194,7 +208,8 @@ class AiKeyStore(
         val key = apiKey ?: return null
         val provider = s.provider ?: return null
         lastUsed = clock()
-        return AiConfig(provider, s.model.ifBlank { provider.defaultModel }, key)
+        val model = s.model.ifBlank { provider.defaultModel }
+        return AiConfig(provider, model, key, s.efforts[effortKey(provider, model)])
     }
 
     companion object {
@@ -206,6 +221,9 @@ class AiKeyStore(
         private const val K_SAVED_AT = "saved_at"
         private const val K_IDLE = "idle_minutes"
         private const val K_PROMPTS = "saved_prompts"
+        private const val K_EFFORTS = "efforts"
+
+        fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 
         @Volatile private var instance: AiKeyStore? = null
 

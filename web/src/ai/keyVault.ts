@@ -26,8 +26,10 @@ export interface AiPrefs {
   idleMinutes: number
   /** The user's own prompts, kept for one-tap reuse. */
   savedPrompts: string[]
+  /** Thinking effort picked for each model, keyed "provider:model". */
+  efforts: Record<string, string>
 }
-export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [] }
+export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [], efforts: {} }
 
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
@@ -160,6 +162,14 @@ export function savePrompt(prompt: string) {
   const list = readPrefs().savedPrompts.filter((x) => x !== p)
   updatePrefs({ savedPrompts: [p, ...list].slice(0, 30) })
 }
+export const effortKey = (provider: ProviderId, model: string) => `${provider}:${model}`
+/** Saves the thinking effort for a model; empty goes back to the model's default. */
+export function setEffort(provider: ProviderId, model: string, effort: string) {
+  const efforts = { ...readPrefs().efforts }
+  if (effort) efforts[effortKey(provider, model)] = effort
+  else delete efforts[effortKey(provider, model)]
+  updatePrefs({ efforts })
+}
 export function removePrompt(prompt: string) {
   updatePrefs({ savedPrompts: readPrefs().savedPrompts.filter((x) => x !== prompt) })
 }
@@ -169,7 +179,8 @@ export function config(): AiConfig | null {
   const sealed = readSealed()
   if (!sealed || apiKey == null) return null
   armTimer()
-  return { provider: sealed.provider, model: sealed.model, apiKey }
+  const effort = readPrefs().efforts[effortKey(sealed.provider, sealed.model)]
+  return { provider: sealed.provider, model: sealed.model, apiKey, ...(effort ? { effort } : {}) }
 }
 
 /** For tests: forget the in-memory state. */
