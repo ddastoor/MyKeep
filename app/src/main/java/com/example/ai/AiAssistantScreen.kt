@@ -360,6 +360,12 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).testTag("ai_settings_dialog"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${state.provider?.label} key, saved ${java.text.DateFormat.getDateInstance().format(java.util.Date(state.savedAt))}. ${if (state.unlocked) "Unlocked now." else "Locked."}")
+                // Key actions first, so they're in view without scrolling to the end of the dialog.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { replace = true }, modifier = Modifier.testTag("ai_change_key")) { Text("Change key") }
+                    if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
+                    OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
+                }
                 OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 state.provider?.let { p -> EffortField(keys, p, model.trim().ifEmpty { p.defaultModel }) }
                 state.provider?.let { p -> BackupKeyField(keys, p) }
@@ -381,11 +387,6 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                                 trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(16.dp)) })
                         }
                     }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { replace = true }, modifier = Modifier.testTag("ai_change_key")) { Text("Change key") }
-                    if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
-                    OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
                 }
                 WishList(state.wishes, onRemove = keys::removeWish, onClear = keys::clearWishes)
                 Text("Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.", style = MaterialTheme.typography.bodySmall)

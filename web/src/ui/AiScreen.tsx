@@ -254,6 +254,12 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="AI settings" onClose={onClose} testId="ai-settings-dialog" footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
       <p style={{ marginTop: 0 }}><b>{info.name}</b> key, saved {new Date(ai.sealed.savedAt).toLocaleDateString()}. {ai.unlocked ? 'Unlocked now.' : 'Locked.'}</p>
+      {/* Key actions first, so they're in view without scrolling to the end of the dialog. */}
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+        <button type="button" className="btn" onClick={() => setReplace(true)} data-testid="ai-change-key">Change key</button>
+        {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
+        <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
+      </div>
       <label className="field"><span>Model</span>
         <input className="input" list="ai-models-settings" value={model} onChange={(e) => setModel(e.target.value)} onBlur={() => vault.setModel(model)} data-testid="ai-settings-model" />
         <datalist id="ai-models-settings">{info.models.map((m) => <option key={m} value={m} />)}</datalist>
@@ -272,11 +278,6 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
           {ai.prefs.savedPrompts.map((p) => <button key={p} type="button" className="chip" title="Remove" onClick={() => vault.removePrompt(p)}>{p}<Icon name="close" size={16} /></button>)}
         </div>
       </>}
-      <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-        <button type="button" className="btn" onClick={() => setReplace(true)} data-testid="ai-change-key">Change key</button>
-        {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
-        <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
-      </div>
       <WishList />
       <p className="muted" style={{ fontSize: 13 }}>Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.</p>
       {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger

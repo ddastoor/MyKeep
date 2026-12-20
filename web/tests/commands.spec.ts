@@ -38,6 +38,8 @@ test('search bar runs commands with the keyboard and shows their shortcuts', asy
 
   // Plain Enter still just searches notes.
   await search.fill('chocolate')
+  // Wait for the list to follow the new words, so Enter doesn't land on the previous query's command.
+  await expect(page.getByTestId('search-note-row').first()).toContainText('Dark chocolate cake')
   await search.press('Enter')
   await expect(page).toHaveURL(/#\/notes/)
   await expect(page.getByTestId('note-card')).toHaveCount(1)
