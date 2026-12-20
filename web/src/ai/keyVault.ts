@@ -183,7 +183,9 @@ export function deleteKey() {
 export function setModel(model: string) {
   const sealed = readSealed()
   if (!sealed) return
-  localStorage.setItem(STORE_KEY, JSON.stringify({ ...sealed, model: model.trim() || providerInfo(sealed.provider).defaultModel }))
+  const next = model.trim() || providerInfo(sealed.provider).defaultModel
+  if (next === sealed.model) return
+  localStorage.setItem(STORE_KEY, JSON.stringify({ ...sealed, model: next }))
   emit()
 }
 

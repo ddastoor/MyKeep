@@ -61,14 +61,19 @@ export function Dialog({ title, onClose, children, footer, wide, testId }: {
   testId?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  // The latest onClose, so a parent passing a new function on every render doesn't re-run the
+  // focus effect below. Re-running it moved focus out of the dialog and back on every render,
+  // which with a field that saves on blur became an endless loop and froze the page.
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null
     const first = ref.current?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button:not([aria-label="Close"])')
     first?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('keydown', onKey, true); prev?.focus?.() }
-  }, [onClose])
+  }, [])
   return createPortal(
     <div className="dialog-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className={`dialog${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined} ref={ref} data-testid={testId}>

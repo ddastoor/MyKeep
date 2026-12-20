@@ -979,6 +979,29 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `AI settings: picking a thinking effort saves it and the dialog keeps working`() {
+        val keys = keyStore()
+        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
+        val controller = AiAssistantController(keys, port, scope) {}
+        AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"name":"models/gemini-flash-latest","thinking":true}""") }
+        composeRule.setContent {
+            AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
+        }
+        composeRule.onNodeWithTag("ai_settings").performClick()
+        composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
+        composeRule.onNodeWithTag("ai_effort").performClick()
+        composeRule.onNodeWithTag("ai_effort_high").performClick()
+        composeRule.waitForIdle()
+        assertEquals("high", keys.state.value.efforts["gemini:gemini-flash-latest"])
+        composeRule.onNodeWithTag("ai_effort").performClick()
+        composeRule.onNodeWithTag("ai_effort_medium").performClick()
+        composeRule.waitForIdle()
+        assertEquals("medium", keys.state.value.efforts["gemini:gemini-flash-latest"])
+        assertEquals("medium", keys.config()!!.effort)
+        composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
+    }
+
+    @Test
     fun `AI tools show the digest first and saved as a note, titles are approved`() {
         val keys = keyStore()
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
