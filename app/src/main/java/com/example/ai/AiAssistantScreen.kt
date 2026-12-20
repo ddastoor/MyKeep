@@ -377,6 +377,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                     if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
                     OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
                 }
+                WishList(state.wishes, onRemove = keys::removeWish, onClear = keys::clearWishes)
                 Text("Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.", style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -458,7 +459,7 @@ private fun AiChat(
     val images = remember { mutableStateListOf<AiImage>() }
     val listState = rememberLazyListState()
     val byId = remember(notes) { notes.associateBy { it.note.id } }
-    LaunchedEffect(chat.entries.size, chat.busy) { if (chat.entries.isNotEmpty()) listState.animateScrollToItem(chat.entries.size + 1) }
+    LaunchedEffect(chat.entries.size, chat.busy, chat.pending) { if (chat.entries.isNotEmpty()) listState.animateScrollToItem(chat.entries.size + if (chat.pending != null) 2 else 1) }
 
     fun addImage(load: () -> AiImage?) {
         scope.launch {
@@ -495,7 +496,7 @@ private fun AiChat(
                 if (chat.entries.isEmpty()) {
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.")
+                            Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive, merge, split and tidy up. I ask before big changes, and every change can be undone.")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiAgent.STARTER_PROMPTS.forEach { p -> AssistChip(onClick = { submit(p) }, label = { Text(p) }) }
                             }
@@ -516,8 +517,9 @@ private fun AiChat(
                 }
             }
             items(chat.entries, key = { it.id }) { e -> ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }) }
+            chat.pending?.let { p -> item(key = "approval") { ApprovalCard(p.approval, onAnswer = controller::answer) } }
             item {
-                chat.busy?.let { step ->
+                chat.busy?.takeIf { chat.pending == null }?.let { step ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_busy")) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(step, modifier = Modifier.weight(1f, fill = false))
@@ -616,6 +618,45 @@ private fun AiChat(
                 }
             }
         }
+    }
+}
+
+/** Asks before a merge, split or move, or shows a plan with what can and can't be done. Same card on the web. */
+@Composable
+private fun ApprovalCard(a: AiApproval, onAnswer: (Boolean) -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp),
+        modifier = Modifier.fillMaxWidth().testTag("ai_approval"),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(a.title, style = MaterialTheme.typography.titleSmall)
+            a.lines.forEach { Text(if (a.plan) it else "• $it", style = MaterialTheme.typography.bodyMedium) }
+            if (!a.plan) Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { onAnswer(true) }, modifier = Modifier.testTag("ai_approve")) { Text(if (a.plan) "Run the doable steps" else "Apply") }
+                TextButton(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+/** Steps the assistant couldn't do, for deciding what to build next. Same list on the web. */
+@Composable
+private fun WishList(wishes: List<AiWish>, onRemove: (String) -> Unit, onClear: () -> Unit) {
+    Text("AI wish list", style = MaterialTheme.typography.labelLarge)
+    if (wishes.isEmpty()) {
+        Text("Things you ask for that the assistant can't do yet show up here.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_wishes_empty"))
+        return
+    }
+    Column(Modifier.testTag("ai_wishes"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        wishes.forEach { w ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(w.step, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { onRemove(w.step) }) { Icon(Icons.Default.Close, "Remove ${w.step}", Modifier.size(16.dp)) }
+            }
+        }
+        TextButton(onClick = onClear) { Text("Clear the wish list") }
     }
 }
 

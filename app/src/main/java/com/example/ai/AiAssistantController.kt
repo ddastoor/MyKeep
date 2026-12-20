@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.data.local.AttachmentEntity
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
@@ -7,6 +8,7 @@ import com.example.data.local.TagEntity
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,9 +74,28 @@ class RepositoryAiPort(
         val current = repository.getNoteOnce(before.note.id) ?: return
         repository.saveNoteEdits(before.note, before.sortedChecklist, recordVersion = true, versionLabel = "Undid AI change")
         setTags(before.note.id, before.tags.map { it.id })
+        // Attachments moved to another note come back here.
+        before.attachments.filter { a -> current.attachments.none { it.id == a.id } }.forEach { repository.addAttachment(it.copy(noteId = before.note.id)) }
         if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
     }
+
+    override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String): String {
+        val id = repository.createNote(title = title, body = body, noteType = noteType, colorKey = colorKey, checklistItems = items, tagIds = tagIds)
+        repository.recordSnapshot(id, label)
+        return id
+    }
+
+    override suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
+        attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
+    }
+
+    override suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
+        attachments.forEach { repository.addAttachment(it.copy(noteId = toNoteId)) }
+    }
 }
+
+/** A merge, split, move or plan waiting for the user's answer. */
+class PendingApproval(val approval: AiApproval, internal val answer: CompletableDeferred<Boolean>)
 
 sealed interface ChatEntry {
     val id: Long
@@ -91,6 +112,8 @@ data class ChatState(
     val context: AiAgent.Context? = null,
     /** Text to put in the prompt box when the screen opens. */
     val draft: String = "",
+    /** A change or plan waiting for Apply / Run or Cancel. */
+    val pending: PendingApproval? = null,
 )
 
 /**
@@ -156,6 +179,7 @@ class AiAssistantController(
 
 
     fun clear() {
+        answer(false)
         job?.cancel()
         history = emptyList()
         _state.value = ChatState(context = _state.value.context)
@@ -165,7 +189,21 @@ class AiAssistantController(
     fun takeDraft(): String = _state.value.draft.also { d -> if (d.isNotEmpty()) _state.update { it.copy(draft = "") } }
 
     fun stop() {
+        answer(false)
         job?.cancel()
+    }
+
+    /** Answers the approval card, if one is showing. */
+    fun answer(ok: Boolean) {
+        val p = _state.value.pending ?: return
+        _state.update { it.copy(pending = null) }
+        p.answer.complete(ok)
+    }
+
+    private suspend fun askApproval(approval: AiApproval): Boolean {
+        val p = PendingApproval(approval, CompletableDeferred())
+        _state.update { it.copy(pending = p) }
+        return try { p.answer.await() } finally { _state.update { s -> if (s.pending === p) s.copy(pending = null) else s } }
     }
 
     fun send(text: String, images: List<AiImage> = emptyList()) {
@@ -175,7 +213,8 @@ class AiAssistantController(
         _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
         job = scope.launch {
             try {
-                val r = AiAgent.runTurn(cfg, history, q, port, images, _state.value.context) { step -> _state.update { it.copy(busy = step) } }
+                val r = AiAgent.runTurn(cfg, history, q, port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
+                keys.addWishes(r.effects.wishes, q)
                 // Keep the conversation short enough to stay cheap: the last 30 messages.
                 val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
                 history = kept

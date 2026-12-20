@@ -332,3 +332,38 @@ test('AI tools: a digest is saved as a note, auto-titles are approved and undone
   await expect(page.getByTestId('ai-tool-hit')).toHaveCount(1)
   await expect(page.getByTestId('ai-tool-hit')).toContainText('Car service')
 })
+
+test('assistant plans, asks before merging, merges notes and can undo; skipped steps go on the wish list', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Paris ideas', 'Louvre on Monday')
+  await newTextNote(page, 'Paris food', 'Try the crêpes')
+  let round = 0
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = req.postDataJSON()
+    round++
+    if (round === 1) { await route.fulfill({ json: fn('search_notes', { query: 'Paris' }) }); return }
+    if (round === 2) {
+      const res = body.contents.flatMap((c: any) => c.parts).find((p: any) => p.functionResponse).functionResponse.response
+      ;(page as any).foundIds = res.result.notes.map((n: any) => n.id)
+      await route.fulfill({ json: fn('plan_steps', { steps: [{ step: 'Merge the Paris notes', doable: true }, { step: 'Book a hotel', doable: false, why_not: 'the app can\'t book things' }] }) })
+      return
+    }
+    if (round === 3) { await route.fulfill({ json: fn('merge_notes', { ids: (page as any).foundIds, title: 'Paris trip' }) }); return }
+    await route.fulfill({ json: text('Merged them. Booking a hotel isn\'t something I can do; it is on your AI wish list.') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Merge my Paris notes and book a hotel')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-approval')).toContainText('I can do 1 of 2 steps')
+  await expect(page.getByTestId('ai-approval')).toContainText('✗ Book a hotel')
+  await page.getByTestId('ai-approve').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Merged 2 notes into “Paris trip”')
+  await expect(page.getByTestId('ai-approval')).toHaveCount(0)
+  await settle(page)
+  await page.getByTestId('ai-undo').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Undone')
+  await page.getByTestId('ai-settings').click()
+  await expect(page.getByTestId('ai-wishes')).toContainText('Book a hotel')
+})

@@ -29,6 +29,8 @@ object AiAgent {
             add("- Use only note ids that came from tool results.")
             add("- Reminder times are the user's local time, YYYY-MM-DDTHH:MM. \"Morning\" means 09:00, \"afternoon\" 14:00, \"evening\" 18:00 unless the user says otherwise.")
             add("- Locked notes are private and hidden from you. If asked about them, say they are locked.")
+            add("- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn't. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what's missing in one plain line, never \"unsupported function\".")
+            add("- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don't ask first in words. If the user says no, stop and say nothing changed.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
             add("- If the user asks something that isn't about their notes, just answer it.")
@@ -50,6 +52,7 @@ object AiAgent {
         images: List<AiImage> = emptyList(),
         context: Context? = null,
         now: Long = System.currentTimeMillis(),
+        confirm: AiConfirm? = null,
         onStep: (String) -> Unit = {},
     ): TurnResult {
         val system = systemPrompt(now, context)
@@ -63,7 +66,7 @@ object AiAgent {
             if (reply.toolCalls.isEmpty()) return TurnResult(added, reply.text.trim(), fx)
             val results = reply.toolCalls.map { call ->
                 onStep(stepLabel(call.name))
-                ToolResult(call.id, call.name, AiTools.run(call, port, fx))
+                ToolResult(call.id, call.name, AiTools.run(call, port, fx, confirm))
             }
             added += AiMessage.Tool(results)
         }
@@ -81,6 +84,10 @@ object AiAgent {
         "tag_notes" -> "Tagging…"
         "set_reminder" -> "Setting a reminder…"
         "organize_notes" -> "Organising…"
+        "merge_notes" -> "Merging notes…"
+        "split_note" -> "Splitting a note…"
+        "move_items" -> "Moving items…"
+        "plan_steps" -> "Planning…"
         else -> "Working…"
     }
 

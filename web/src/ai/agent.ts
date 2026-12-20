@@ -1,7 +1,7 @@
 // The assistant's loop: send the conversation, run the tools the model asks for, send their
 // results back, and repeat until the model answers in words. Same loop on Android (AiAgent.kt).
 import { callModel, type AiConfig, type AiImage, type AiMessage } from './providers'
-import { TOOLS, emptyEffects, localIso, runTool, type NotesPort, type TurnEffects } from './tools'
+import { TOOLS, emptyEffects, localIso, runTool, type Confirm, type NotesPort, type TurnEffects } from './tools'
 
 /** At most this many model calls per user message, so a confused model can't loop forever. */
 export const MAX_ROUNDS = 8
@@ -21,6 +21,8 @@ export function systemPrompt(now = Date.now(), context?: { noteId: string; title
     '- Use only note ids that came from tool results.',
     '- Reminder times are the user\'s local time, YYYY-MM-DDTHH:MM. "Morning" means 09:00, "afternoon" 14:00, "evening" 18:00 unless the user says otherwise.',
     '- Locked notes are private and hidden from you. If asked about them, say they are locked.',
+    '- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn\'t. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what\'s missing in one plain line, never "unsupported function".',
+    '- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don\'t ask first in words. If the user says no, stop and say nothing changed.',
     '- Ask before moving more than 3 notes to the trash or replacing a note\'s whole text, unless the user clearly asked for exactly that.',
     '- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.',
     '- If the user asks something that isn\'t about their notes, just answer it.',
@@ -38,7 +40,7 @@ export interface TurnResult {
 /** Runs one user message through the model and the tools. */
 export async function runTurn(
   cfg: AiConfig, history: AiMessage[], text: string, port: NotesPort,
-  opts: { images?: AiImage[]; signal?: AbortSignal; onStep?: (label: string) => void; context?: { noteId: string; title: string }; now?: number } = {},
+  opts: { images?: AiImage[]; signal?: AbortSignal; onStep?: (label: string) => void; context?: { noteId: string; title: string }; now?: number; confirm?: Confirm } = {},
 ): Promise<TurnResult> {
   const system = systemPrompt(opts.now ?? Date.now(), opts.context)
   const added: AiMessage[] = [{ role: 'user', text, ...(opts.images?.length ? { images: opts.images } : {}) }]
@@ -52,7 +54,7 @@ export async function runTurn(
     const results = []
     for (const call of reply.toolCalls) {
       opts.onStep?.(stepLabel(call.name))
-      results.push({ id: call.id, name: call.name, result: await runTool(call, port, fx) })
+      results.push({ id: call.id, name: call.name, result: await runTool(call, port, fx, opts.confirm) })
     }
     added.push({ role: 'tool', results })
   }
@@ -75,6 +77,10 @@ export function stepLabel(tool: string): string {
     case 'tag_notes': return 'Tagging…'
     case 'set_reminder': return 'Setting a reminder…'
     case 'organize_notes': return 'Organising…'
+    case 'merge_notes': return 'Merging notes…'
+    case 'split_note': return 'Splitting a note…'
+    case 'move_items': return 'Moving items…'
+    case 'plan_steps': return 'Planning…'
     default: return 'Working…'
   }
 }

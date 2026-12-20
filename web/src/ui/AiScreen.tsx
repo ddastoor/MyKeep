@@ -11,7 +11,8 @@ import { journalQuestion, needsCompletion, runTurn, STARTER_PROMPTS } from '../a
 import { resolveLibrary, usePromptLibrary } from '../ai/promptLibrary'
 import { PromptLibraryEditor } from './PromptLibraryEditor'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
-import { undoEffects, type TurnEffects } from '../ai/tools'
+import { undoEffects, type Approval, type TurnEffects } from '../ai/tools'
+import { addWishes, clearWishes, removeWish, subscribeWishes, wishes } from '../ai/wishList'
 import { storePort } from '../ai/storePort'
 import { isPrivate, sortedChecklist } from '../model'
 import { Icon } from './Icon'
@@ -25,13 +26,25 @@ export type ChatEntry =
   | { id: number; kind: 'user'; text: string; images: number }
   | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean }
   | { id: number; kind: 'error'; text: string }
-interface Chat { history: AiMessage[]; entries: ChatEntry[]; busy: string | null }
+/** A change or plan waiting for the user's Apply or Cancel. */
+interface Pending { approval: Approval; resolve: (ok: boolean) => void }
+interface Chat { history: AiMessage[]; entries: ChatEntry[]; busy: string | null; pending?: Pending | null }
 let chat: Chat = { history: [], entries: [], busy: null }
 const chatListeners = new Set<() => void>()
 let nextId = 1
 function setChat(patch: Partial<Chat>) { chat = { ...chat, ...patch }; chatListeners.forEach((l) => l()) }
 function useChat(): Chat { return useSyncExternalStore((l) => { chatListeners.add(l); return () => chatListeners.delete(l) }, () => chat) }
-export function clearChat() { setChat({ history: [], entries: [], busy: null }) }
+export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null }) }
+/** Answers the approval card, if one is showing. */
+function answer(ok: boolean) {
+  const p = chat.pending
+  if (!p) return
+  setChat({ pending: null })
+  p.resolve(ok)
+}
+function askApproval(approval: Approval): Promise<boolean> {
+  return new Promise((resolve) => setChat({ pending: { approval, resolve } }))
+}
 vault.subscribe(() => { if (!vault.isUnlocked() && chat.entries.length) clearChat() })
 
 let controller: AbortController | null = null
@@ -62,7 +75,9 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
     const r = await runTurn(cfg, chat.history, text, storePort, {
       images, signal: controller.signal, context: context ?? undefined,
       onStep: (label) => setChat({ busy: label }),
+      confirm: askApproval,
     })
+    addWishes(r.effects.wishes, text)
     // Keep the conversation short enough to stay cheap: the last 30 messages.
     const history = [...chat.history, ...r.messages].slice(-30)
     while (history.length && history[0].role !== 'user') history.shift()
@@ -235,6 +250,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
         {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
         <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
       </div>
+      <WishList />
       <p className="muted" style={{ fontSize: 13 }}>Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.</p>
       {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
         onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
@@ -290,7 +306,7 @@ function AiChat() {
   const cameraInput = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy, c.pending])
   const dictation = useDictation(text, setText)
   const closeLibraryEditor = useCallback(() => setEditLibrary(false), [])
   const [presetsAt, setPresetsAt] = useState<HTMLElement | null>(null)
@@ -316,7 +332,7 @@ function AiChat() {
       {context && <div className="chips"><span className="chip selected">About: {context.title}<button type="button" className="icon-btn sm" aria-label="Stop using this note" onClick={() => setContext(null)}><Icon name="close" size={16} /></button></span></div>}
       {!c.entries.length && (
         <div className="panel" style={{ marginTop: 8 }}>
-          <p style={{ marginTop: 0 }}>Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.</p>
+          <p style={{ marginTop: 0 }}>Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive, merge, split and tidy up. I ask before big changes, and every change can be undone.</p>
           <div className="chips" style={{ flexWrap: 'wrap' }}>
             {STARTER_PROMPTS.map((p) => <button key={p} type="button" className="chip" onClick={() => submit(p)}>{p}</button>)}
           </div>
@@ -325,7 +341,8 @@ function AiChat() {
       {!c.entries.length && <JournalCard onReflect={() => submit('Reflect gently on my journal notes from the past week: mood, themes and one small suggestion')} />}
       <div className="ai-messages" aria-live="polite">
         {c.entries.map((e) => <ChatBubble key={e.id} entry={e} />)}
-        {c.busy && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
+        {c.pending && <ApprovalCard pending={c.pending} />}
+        {c.busy && !c.pending && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
         <div ref={end} />
       </div>
       {ai.prefs.savedPrompts.length > 0 && (
@@ -509,6 +526,42 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** Asks before a merge, split or move, or shows a plan with what can and can't be done. */
+function ApprovalCard({ pending }: { pending: Pending }) {
+  const a = pending.approval
+  const plan = a.kind === 'plan'
+  return (
+    <div className="ai-bubble ai" role="group" aria-label={a.title} data-testid="ai-approval">
+      <b>{a.title}</b>
+      {a.lines.length > 0 && <ul className="ai-actions">{a.lines.map((l, i) => <li key={i}>{plan ? l : `• ${l}`}</li>)}</ul>}
+      {!plan && <p className="muted small" style={{ margin: '4px 0' }}>You can undo it afterwards.</p>}
+      <div className="row" style={{ gap: 8, marginTop: 6 }}>
+        <button type="button" className="btn primary" onClick={() => answer(true)} data-testid="ai-approve">{plan ? 'Run the doable steps' : 'Apply'}</button>
+        <button type="button" className="btn text" onClick={() => answer(false)} data-testid="ai-decline">Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+/** Steps the assistant couldn't do, for deciding what to build next. */
+function WishList() {
+  const list = useSyncExternalStore(subscribeWishes, wishes)
+  return (
+    <>
+      <h3 className="section-label">AI wish list</h3>
+      {list.length === 0 ? <p className="muted small" data-testid="ai-wishes-empty">Things you ask for that the assistant can't do yet show up here.</p> : (
+        <div data-testid="ai-wishes">
+          <ul className="ai-actions">{list.map((w) => (
+            <li key={w.step} title={`Asked: ${w.request}`}>{w.step} <span className="muted small">· {new Date(w.at).toLocaleDateString()}</span>
+              <button type="button" className="icon-btn sm" aria-label={`Remove ${w.step}`} onClick={() => removeWish(w.step)}><Icon name="close" size={16} /></button></li>
+          ))}</ul>
+          <button type="button" className="btn text" onClick={() => clearWishes()}>Clear the wish list</button>
+        </div>
+      )}
+    </>
   )
 }
 

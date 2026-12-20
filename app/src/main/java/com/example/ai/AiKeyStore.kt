@@ -76,6 +76,9 @@ object KeystoreAiCipher : AiKeyCipher {
     }
 }
 
+/** A step the assistant was asked to do but the app can't do yet, and the request it came from. */
+data class AiWish(val step: String, val request: String, val at: Long)
+
 data class AiKeyState(
     /** Set once a key is saved; every AI button is hidden until then. */
     val provider: AiProvider? = null,
@@ -90,6 +93,8 @@ data class AiKeyState(
     val weeklyDigest: Boolean = false,
     /** When the last automatic weekly digest was made. */
     val lastDigestAt: Long = 0L,
+    /** The AI wish list: steps the assistant couldn't do, newest first. Same list on the web (wishList.ts). */
+    val wishes: List<AiWish> = emptyList(),
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -124,6 +129,9 @@ class AiKeyStore(
         }.orEmpty(),
         weeklyDigest = prefs.getBoolean(K_WEEKLY_DIGEST, false),
         lastDigestAt = prefs.getLong(K_LAST_DIGEST, 0L),
+        wishes = prefs.getString(K_WISHES, null)?.let { s ->
+            runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getJSONObject(it).let { o -> AiWish(o.getString("step"), o.optString("request"), o.optLong("at")) } } } }.getOrNull()
+        }.orEmpty(),
     )
     private fun emit() { _state.value = read() }
 
@@ -210,6 +218,19 @@ class AiKeyStore(
         emit()
     }
 
+    /** Adds steps to the AI wish list (newest first); a step already on it moves to the top. */
+    fun addWishes(steps: List<String>, request: String) {
+        if (steps.isEmpty()) return
+        val lower = steps.map { it.lowercase() }.toSet()
+        writeWishes((steps.map { AiWish(it, request, clock()) } + _state.value.wishes.filter { it.step.lowercase() !in lower }).take(100))
+    }
+    fun removeWish(step: String) = writeWishes(_state.value.wishes.filter { it.step != step })
+    fun clearWishes() = writeWishes(emptyList())
+    private fun writeWishes(list: List<AiWish>) {
+        prefs.edit().putString(K_WISHES, JSONArray(list.map { JSONObject().put("step", it.step).put("request", it.request).put("at", it.at) }).toString()).apply()
+        emit()
+    }
+
     fun removePrompt(prompt: String) = writePrompts(_state.value.savedPrompts.filter { it != prompt })
 
     private fun writePrompts(list: List<String>) {
@@ -240,6 +261,7 @@ class AiKeyStore(
         private const val K_EFFORTS = "efforts"
         private const val K_WEEKLY_DIGEST = "weekly_digest"
         private const val K_LAST_DIGEST = "last_digest_at"
+        private const val K_WISHES = "wish_list"
 
         fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 
