@@ -228,7 +228,7 @@ export function App() {
     return () => { events.forEach((e) => window.removeEventListener(e, active, { capture: true })); document.removeEventListener('visibilitychange', onVisible); clearInterval(t) }
   }, [])
 
-  if (!ready) return <div className="empty" style={{ minHeight: '100vh' }}><p>Opening your notes…</p></div>
+  if (!ready) return <div className="app-loading" role="status"><span className="brand-name">MyKeep</span><span><span className="ai-dots" aria-hidden="true" /> Opening your notes…</span></div>
   if (needsSignIn) return <SignInScreen />
 
   const tagId = view === 'tag' ? route.path[1] : undefined
@@ -311,9 +311,9 @@ export function App() {
             {wide && <button type="button" className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" data-testid="open-shortcuts" onClick={() => setOverlay('shortcuts')}><Icon name="keyboard" /></button>}
             <button type="button" className="icon-btn" aria-label={layout === 'grid' ? 'Switch to list view' : 'Switch to grid view'} title={layout === 'grid' ? 'List view' : 'Grid view'}
               onClick={() => store.updateSettings({ layout: layout === 'grid' ? 'list' : 'grid' })}><Icon name={layout === 'grid' ? 'list' : 'grid'} /></button>
-            <button type="button" className={`icon-btn sync-state ${overview.state}${sync.kind === 'syncing' ? ' spin' : ''}`} aria-label={`Google Drive sync status: ${overview.label}`}
+            <button type="button" className={`icon-btn sync-state ${overview.state}${sync.kind === 'syncing' ? ' spin' : ''}${wide && (overview.state === 'signin' || overview.state === 'failed') ? ' with-label' : ''}`} aria-label={`Google Drive sync status: ${overview.label}`}
               title={sync.kind === 'error' ? `${overview.label}: ${sync.message}` : overview.label} data-testid="sync-button" data-state={overview.state}
-              onClick={() => (drive.hasValidToken() ? void drive.syncNow() : overview.state === 'signin' ? void drive.resumeSync().catch(() => go('sync')) : go('sync'))}><Icon name={syncIcon} /></button>
+              onClick={() => (drive.hasValidToken() ? void drive.syncNow() : overview.state === 'signin' ? void drive.resumeSync().catch(() => go('sync')) : go('sync'))}><Icon name={syncIcon} />{wide && (overview.state === 'signin' || overview.state === 'failed') && <span className="sync-label">{overview.state === 'signin' ? 'Sign in to sync' : 'Sync failed'}</span>}</button>
           </div>
         </header>
         <main className="content" id="main">

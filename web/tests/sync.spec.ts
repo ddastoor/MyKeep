@@ -276,6 +276,9 @@ test('automatic sync: an expired Google sign-in says so instead of stopping quie
   const button = page.getByTestId('sync-button')
   await expect(button).toHaveAttribute('data-state', 'signin', { timeout: 15_000 })
   await expect(button).toHaveAttribute('aria-label', /Sign in again to sync \(1 change waiting\)/)
+  // The button's "signin" state class once picked up the sign-in screen's full-height style,
+  // stretching the top bar over the whole page.
+  expect((await page.locator('.topbar').boundingBox())!.height).toBeLessThan(90)
   await page.goto('./#/sync')
   await expect(page.getByTestId('sync-overview')).toContainText('Sign in again to sync')
 })

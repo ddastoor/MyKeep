@@ -25,3 +25,9 @@ Dark-mode background fix, sentence-case labels, card press motion.
 | Before / after | |
 |---|---|
 | ![](./batch4/android_gemini_dark.jpg) | ![](./batch4/android_sync_wording_dark.jpg) |
+
+## Batches 7 and 8 (1.51.0)
+
+The web top bar no longer stretches over the page when Google's sign-in has run out; sync problems are labelled.
+
+![](./batch8/web_signin_state.jpg)

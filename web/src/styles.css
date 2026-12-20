@@ -457,10 +457,10 @@ code.inline { font-family: var(--mono); font-size: 13px; padding: 1px 6px; borde
 .card-video video { display: block; width: 100%; max-height: 180px; object-fit: cover; pointer-events: none; }
 .card-video .icon { position: absolute; inset: 0; margin: auto; color: #fff; filter: drop-shadow(0 1px 3px rgba(0,0,0,.6)); }
 /* First-launch sign-in */
-.signin { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; overflow-y: auto; }
+.signin-screen { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; overflow-y: auto; }
 .signin-card { width: 100%; max-width: 440px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
 .signin-logo { border-radius: 24px; box-shadow: 0 6px 24px color-mix(in srgb, var(--ink) 14%, transparent); }
-.signin h1 { font-family: var(--serif, inherit); font-size: 30px; margin: 10px 0 0; }
+.signin-screen h1 { font-family: var(--serif, inherit); font-size: 30px; margin: 10px 0 0; }
 .signin-lede { color: var(--ink-2); line-height: 1.5; margin: 0 0 12px; }
 .signin-google { width: 100%; height: 52px; justify-content: center; font-size: 16px; }
 .signin-version { margin-top: 8px; }
