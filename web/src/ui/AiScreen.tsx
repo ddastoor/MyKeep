@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
-import { journalQuestion, needsCompletion, PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { journalQuestion, needsCompletion, PROMPT_LIBRARY, runTurn, speakable, STARTER_PROMPTS } from '../ai/agent'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type Approval, type TurnEffects } from '../ai/tools'
 import { addWishes, clearWishes, removeWish, subscribeWishes, wishes } from '../ai/wishList'
@@ -306,6 +306,7 @@ function AiChat() {
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy, c.pending])
   const dictation = useDictation(text, setText)
+  const voice = useVoiceMode(setText, context)
   const [presetsAt, setPresetsAt] = useState<HTMLElement | null>(null)
 
   const addImages = async (files: Iterable<Blob>) => {
@@ -359,6 +360,11 @@ function AiChat() {
         <button type="button" className={`chip ai-presets-btn${presetsAt ? ' selected' : ''}`} aria-haspopup="menu" aria-expanded={!!presetsAt}
           title="Prompt library: pick a preset and it runs" data-testid="ai-presets"
           onClick={(e) => setPresetsAt(presetsAt ? null : e.currentTarget)}><Icon name="toc" size={18} /> Presets</button>
+        {voice.available && (
+          <button type="button" className={`icon-btn${voice.on ? ' ai-mic-on' : ''}`} aria-pressed={voice.on}
+            aria-label={voice.on ? 'Stop voice conversation' : 'Voice conversation'} title={voice.on ? 'Stop voice conversation' : 'Voice conversation: talk hands-free and hear the answers'}
+            data-testid="ai-voice" onClick={() => { dictation.stop(); voice.toggle() }}><Icon name="volume" /></button>
+        )}
         {dictation.available && (
           <button type="button" className={`icon-btn${dictation.listening ? ' ai-mic-on' : ''}`} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? 'Stop dictating' : 'Dictate'} title={dictation.listening ? 'Stop dictating' : 'Dictate: speak your request'}
@@ -490,6 +496,79 @@ function useDictation(text: string, setText: (t: string) => void) {
   }
   useEffect(() => () => { try { rec.current?.stop() } catch { /* ignore */ } }, [])
   return { available: !!Ctor, listening, start, stop }
+}
+
+// ---------------- Voice conversation (hands-free; same as Android's) ----------------
+/**
+ * Talk to the assistant: it listens for one request, sends it, reads the answer aloud and listens
+ * again, until turned off or nothing is heard twice in a row.
+ */
+function useVoiceMode(setText: (t: string) => void, context: { noteId: string; title: string } | null) {
+  const Ctor = speechCtor()
+  const available = !!Ctor && typeof window !== 'undefined' && 'speechSynthesis' in window
+  const [on, setOn] = useState(false)
+  const active = useRef(false)
+  const rec = useRef<SpeechRec | null>(null)
+  const ctx = useRef(context)
+  ctx.current = context
+
+  const stop = () => {
+    active.current = false
+    setOn(false)
+    try { rec.current?.stop() } catch { /* already stopped */ }
+    rec.current = null
+    if (available) speechSynthesis.cancel()
+  }
+  const listenOnce = () => new Promise<string>((resolve) => {
+    if (!Ctor) { resolve(''); return }
+    const r = new Ctor()
+    r.continuous = false
+    r.interimResults = true
+    r.lang = navigator.language || 'en-US'
+    let heard = ''
+    r.onresult = (e) => {
+      let all = ''
+      for (let i = 0; i < e.results.length; i++) all += e.results[i][0].transcript
+      heard = all.trim()
+      setText(heard)
+    }
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { store.toast('Allow the microphone for this site to talk to the AI'); stop() } }
+    r.onend = () => { rec.current = null; resolve(heard) }
+    try { r.start(); rec.current = r } catch { resolve('') }
+  })
+  const speak = (t: string) => new Promise<void>((resolve) => {
+    const u = new SpeechSynthesisUtterance(t)
+    u.lang = navigator.language || 'en-US'
+    u.onend = () => resolve()
+    u.onerror = () => resolve()
+    speechSynthesis.cancel()
+    speechSynthesis.speak(u)
+  })
+  const converse = async () => {
+    let misses = 0
+    while (active.current) {
+      const said = await listenOnce()
+      if (!active.current) break
+      if (!said) {
+        if (++misses >= 2) { stop(); store.toast('Voice conversation stopped: nothing heard'); break }
+        continue
+      }
+      misses = 0
+      setText('')
+      await send(said, [], ctx.current)
+      if (!active.current) break
+      const last = chat.entries[chat.entries.length - 1]
+      if (last && last.kind !== 'user') await speak(speakable(last.text) || 'Done.')
+    }
+  }
+  const toggle = () => {
+    if (active.current) { stop(); return }
+    active.current = true
+    setOn(true)
+    void converse()
+  }
+  useEffect(() => () => { active.current = false; try { rec.current?.stop() } catch { /* ignore */ } if (available) speechSynthesis.cancel() }, [available])
+  return { available, on, toggle }
 }
 
 function ChatBubble({ entry }: { entry: ChatEntry }) {

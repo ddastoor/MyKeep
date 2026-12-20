@@ -301,3 +301,38 @@ test('assistant plans, asks before merging, merges notes and can undo; skipped s
   await page.getByTestId('ai-settings').click()
   await expect(page.getByTestId('ai-wishes')).toContainText('Book a hotel')
 })
+
+test('voice conversation: hears a request, sends it, reads the answer aloud and listens again', async ({ page }) => {
+  await page.addInitScript(() => {
+    const phrases = ['what is due today']
+    class FakeRec {
+      continuous = true; interimResults = false; lang = ''
+      onresult: ((e: unknown) => void) | null = null; onend: (() => void) | null = null; onerror: (() => void) | null = null
+      start() {
+        const t = phrases.shift()
+        ;(window as unknown as { listens: number }).listens = ((window as unknown as { listens?: number }).listens ?? 0) + 1
+        setTimeout(() => {
+          if (t) this.onresult?.({ resultIndex: 0, results: [{ 0: { transcript: t }, isFinal: true }] })
+          this.onend?.()
+        }, 50)
+      }
+      stop() { /* ends by itself */ }
+    }
+    const spoken: string[] = []
+    Object.assign(window, {
+      SpeechRecognition: FakeRec, webkitSpeechRecognition: FakeRec, spoken,
+      SpeechSynthesisUtterance: class { text: string; lang = ''; onend?: () => void; onerror?: () => void; constructor(t: string) { this.text = t } },
+    })
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: { cancel() {}, speak(u: { text: string; onend?: () => void }) { spoken.push(u.text); setTimeout(() => u.onend?.(), 20) } } })
+  })
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Nothing is **due** today.')])
+  await addKey(page)
+  await page.getByTestId('ai-voice').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Nothing is due today.')
+  await expect.poll(() => page.evaluate(() => (window as unknown as { spoken: string[] }).spoken)).toEqual(['Nothing is due today.'])
+  expect(JSON.stringify(sent[0])).toContain('what is due today')
+  // It listened again after speaking; hearing nothing twice turns it off.
+  await expect(page.getByTestId('ai-voice')).toHaveAttribute('aria-pressed', 'false')
+  expect(await page.evaluate(() => (window as unknown as { listens: number }).listens)).toBe(3)
+})

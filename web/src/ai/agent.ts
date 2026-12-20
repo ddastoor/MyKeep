@@ -234,3 +234,16 @@ export function journalQuestion(now = Date.now()): string {
   const day = Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000)
   return JOURNAL_QUESTIONS[day % JOURNAL_QUESTIONS.length]
 }
+
+/** A reply as it should be read aloud in voice mode: no Markdown marks, links or emoji clutter. */
+export function speakable(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/^\s*\|.*\|\s*$/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+}
