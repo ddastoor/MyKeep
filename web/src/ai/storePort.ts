@@ -1,5 +1,6 @@
 // Binds the AI tools to the web app's store.
 import * as store from '../store'
+import { openOrCreateJournal } from '../insightsStore'
 import type { NotesPort } from './tools'
 
 export const storePort: NotesPort = {
@@ -19,6 +20,7 @@ export const storePort: NotesPort = {
   templates: () => store.getState().templates,
   saveTemplate: (t) => store.saveTemplate(t),
   deleteTemplate: (id) => store.deleteTemplate(id),
+  journal: async () => { const r = await openOrCreateJournal(); return { id: r.note.id, created: r.created } },
   dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }
 

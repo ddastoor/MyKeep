@@ -11,7 +11,8 @@
     "Merge & split",
     "History & trash",
     "Go to",
-    "Plans"
+    "Plans",
+    "Habits & journal"
   ],
   "actions": [
     {
@@ -352,6 +353,40 @@
       "tool": "daily_note",
       "group": "Go to",
       "preset": "Open today's daily note"
+    },
+    {
+      "tool": "habit_tools",
+      "action": "list",
+      "group": "Habits & journal",
+      "preset": "How are my habit streaks going?"
+    },
+    {
+      "tool": "habit_tools",
+      "action": "add",
+      "group": "Habits & journal",
+      "preset": "Start tracking a habit: drink 8 glasses of water"
+    },
+    {
+      "tool": "habit_tools",
+      "action": "tick",
+      "group": "Habits & journal",
+      "preset": "Tick off my walk habit for today"
+    },
+    {
+      "tool": "habit_tools",
+      "action": "untick",
+      "group": "Habits & journal",
+      "preset": "Untick my workout habit for yesterday"
+    },
+    {
+      "tool": "journal_entry",
+      "group": "Habits & journal",
+      "preset": "Open today's journal entry"
+    },
+    {
+      "tool": "random_note",
+      "group": "Find & read",
+      "preset": "Show me a random note to rediscover"
     }
   ]
 }

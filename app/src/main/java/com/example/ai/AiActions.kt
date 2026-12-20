@@ -8,7 +8,7 @@ package com.example.ai
 data class AiAction(val tool: String, val action: String?, val group: String, val preset: String)
 
 object AiActions {
-    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans")
+    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans", "Habits & journal")
 
     val ALL = listOf(
         AiAction("search_notes", null, "Find & read", "Find my notes about travel and show them"),
@@ -70,6 +70,12 @@ object AiActions {
         AiAction("repeat_tools", "reset_now", "Checklists", "Untick my repeating checklist now"),
         AiAction("replace_text", null, "Write & edit", "Replace … with … in all my notes"),
         AiAction("daily_note", null, "Go to", "Open today's daily note"),
+        AiAction("habit_tools", "list", "Habits & journal", "How are my habit streaks going?"),
+        AiAction("habit_tools", "add", "Habits & journal", "Start tracking a habit: drink 8 glasses of water"),
+        AiAction("habit_tools", "tick", "Habits & journal", "Tick off my walk habit for today"),
+        AiAction("habit_tools", "untick", "Habits & journal", "Untick my workout habit for yesterday"),
+        AiAction("journal_entry", null, "Habits & journal", "Open today's journal entry"),
+        AiAction("random_note", null, "Find & read", "Show me a random note to rediscover"),
     )
 
     /** The presets of every action, in list order, each once. */

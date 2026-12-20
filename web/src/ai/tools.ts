@@ -6,7 +6,7 @@
 // whole turn can be undone with one tap.
 import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
-import { fullText, tokenize } from '../domain/insights'
+import { dayKey, fullText, habitDays, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine } from '../domain/mergeSuggestions'
 import type { ToolCall, ToolSpec } from './providers'
 
@@ -42,6 +42,8 @@ export interface NotesPort {
   deleteTemplate(id: string): Promise<void>
   /** Today's daily note, made (with yesterday's unticked items) when there's none yet. */
   dailyNote(): Promise<{ id: string; created: boolean }>
+  /** Today's journal entry, made with today's question when there's none yet. */
+  journal(): Promise<{ id: string; created: boolean }>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -89,6 +91,7 @@ export const TAG_ACTIONS = ['rename', 'move', 'delete'] as const
 export const TRASH_ACTIONS = ['delete_forever', 'empty_trash'] as const
 export const HISTORY_ACTIONS = ['list', 'restore'] as const
 export const TEMPLATE_ACTIONS = ['list', 'use', 'save'] as const
+export const HABIT_ACTIONS = ['list', 'add', 'tick', 'untick'] as const
 export const REPEAT_ACTIONS = ['daily', 'weekly', 'monthly', 'off', 'reset_now'] as const
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const STR = { type: 'string' } as const
@@ -302,6 +305,21 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'daily_note',
     description: 'Open today\'s daily note, making it (with yesterday\'s unticked items) when there is none yet.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'habit_tools',
+    description: 'Habits are tracked day by day. list: habits with streaks and whether today is ticked. add: a new habit (name). tick / untick: mark a habit (id) done or not for a day (YYYY-MM-DD, default today).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...HABIT_ACTIONS] }, id: STR, name: STR, day: { type: 'string', description: 'YYYY-MM-DD, default today' } }, required: ['action'] },
+  },
+  {
+    name: 'journal_entry',
+    description: 'Open today\'s journal entry, making it with today\'s question when there is none yet.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'random_note',
+    description: 'Open a random note from the main list, to rediscover something.',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -727,6 +745,48 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         }
         fx.actions.push(`Replaced “${find}” with “${replacement}” ${total === 1 ? 'once' : `${total} times`} in ${changes.length === 1 ? quote(changes[0].n) : plural(changes.length, 'note')}`)
         return { notes: changes.length, matches: total }
+      }
+      case 'habit_tools': {
+        const habits = port.notes().filter((n) => isHabit(n) && !hidden(port, n))
+        if (a.action === 'list') {
+          return { habits: habits.map((h) => { const st = habitStats(habitDays(h)); return { id: h.id, name: title(h), done_today: st.doneToday, streak: st.current, longest: st.longest, last_30_days: st.last30 } }) }
+        }
+        if (a.action === 'add') {
+          const name = str(a.name)?.trim()
+          if (!name) return { error: 'Give the habit a name.' }
+          const n = await port.create({ title: name, body: '', sourceFingerprint: HABIT_FINGERPRINT, colorKey: 'GREEN' }, 'New habit (AI)')
+          fx.created.push(n.id)
+          fx.actions.push(`Added the habit ${quote(n)}`)
+          return { added: { id: n.id, name } }
+        }
+        if (a.action === 'tick' || a.action === 'untick') {
+          const h = habits.find((x) => x.id === str(a.id))
+          if (!h) return { error: 'No habit has that id. Use list first.' }
+          const day = str(a.day)?.trim() || dayKey(Date.now())
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { error: 'day must be YYYY-MM-DD' }
+          const has = habitDays(h).has(day)
+          if (has === (a.action === 'tick')) return { unchanged: true }
+          await remember(fx, h, port)
+          await port.save({ ...h, body: toggleHabitDay(h.body, day) }, 'Habit by AI')
+          fx.actions.push(`${a.action === 'tick' ? 'Ticked' : 'Unticked'} ${quote(h)} for ${day === dayKey(Date.now()) ? 'today' : day}`)
+          return { done: true }
+        }
+        return { error: 'Unknown action' }
+      }
+      case 'journal_entry': {
+        const r = await port.journal()
+        if (r.created) fx.created.push(r.id)
+        fx.open = r.id
+        addSource(fx, r.id)
+        return { id: r.id, created: r.created }
+      }
+      case 'random_note': {
+        const pool = port.notes().filter((n) => !n.isTrashed && !n.isArchived && !hidden(port, n) && !isHabit(n))
+        if (!pool.length) return { error: 'There are no notes yet.' }
+        const n = pool[Math.floor(Math.random() * pool.length)]
+        fx.open = n.id
+        addSource(fx, n.id)
+        return { opened: summary(n, port) }
       }
       case 'daily_note': {
         const r = await port.dailyNote()

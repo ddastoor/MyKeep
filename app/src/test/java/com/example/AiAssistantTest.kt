@@ -383,6 +383,22 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `batch 3 - habits, journal and a random note`() = runBlocking {
+        val n = repo.createNote(title = "Idea")
+        val fx = TurnEffects()
+        val r = AiTools.run(call("habit_tools", JSONObject().put("action", "add").put("name", "Walk")), port, fx)
+        AiTools.run(call("habit_tools", JSONObject().put("action", "tick").put("id", r.getJSONObject("added").getString("id"))), port, fx)
+        val h = AiTools.run(call("habit_tools", JSONObject().put("action", "list")), port, fx).getJSONArray("habits").getJSONObject(0)
+        assertEquals("Walk", h.getString("name"))
+        assertTrue(h.getBoolean("done_today"))
+        assertEquals(1, h.getInt("streak"))
+        AiTools.run(call("random_note", JSONObject()), port, fx)
+        assertEquals(n, fx.open)
+        assertTrue(AiTools.run(call("journal_entry", JSONObject()), port, fx).getBoolean("created"))
+        assertFalse(AiTools.run(call("journal_entry", JSONObject()), port, fx).getBoolean("created"))
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()
