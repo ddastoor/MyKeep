@@ -11,4 +11,5 @@ export const storePort: NotesPort = {
   ensureTag: (path) => store.ensureTagPath(path),
   snapshot: (note, label) => store.snapshotVersion(note, label),
   merge: (primaryId, otherIds) => store.mergeInto(primaryId, otherIds),
+  copyAttachments: (attachments) => store.copyAttachments(attachments),
 }

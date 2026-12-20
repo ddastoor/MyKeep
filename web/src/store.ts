@@ -666,6 +666,18 @@ export async function mergeInto(primaryId: string, otherIds: string[]) {
   })
 }
 
+/** Copies attachments and their files under new ids, for a new note; the originals keep theirs. */
+export async function copyAttachments(list: Attachment[]): Promise<Attachment[]> {
+  const out: Attachment[] = []
+  for (const a of list) {
+    const copy = { ...a, id: uuid() }
+    const blob = await db.getBlob(a.id)
+    if (blob) await db.putBlob(copy.id, blob)
+    out.push(copy)
+  }
+  return out
+}
+
 /**
  * Smart merge: one new note from [ids] (oldest first, nothing dropped), with copies of their
  * attachments. The originals go to Trash unless [keepOriginals]. Locked and sensitive notes are
@@ -675,13 +687,7 @@ export async function mergeIntoNewNote(ids: string[], title: string, keepOrigina
   const notes = [...new Set(ids)].map(noteById).filter((n): n is Note => !!n && !n.isTrashed).sort((a, b) => a.createdAt - b.createdAt)
   if (notes.length < 2 || notes.some((n) => isPrivate(n))) return null
   const c = combine(notes, title)
-  const attachments: Attachment[] = []
-  for (const a of notes.flatMap((n) => n.attachments).sort((x, y) => x.createdAt - y.createdAt)) {
-    const copy = { ...a, id: uuid() }
-    const blob = await db.getBlob(a.id)
-    if (blob) await db.putBlob(copy.id, blob)
-    attachments.push(copy)
-  }
+  const attachments = await copyAttachments(notes.flatMap((n) => n.attachments).sort((x, y) => x.createdAt - y.createdAt))
   const merged = await createNote({
     title: title.trim(), body: c.body, noteType: c.noteType, colorKey: notes[0].colorKey, tagIds: c.tagIds,
     checklist: c.checklist.map((x, i) => newChecklistItem(x.text, { isChecked: x.isChecked, indentLevel: x.indentLevel, sortOrder: i })),

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { newChecklistItem, newNote, uuid, type Note, type Tag } from '../model'
+import { newChecklistItem, newNote, uuid, type Attachment, type Note, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
-import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
+import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { runTurn, systemPrompt } from './agent'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
@@ -35,6 +35,7 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
       const others = p.notesList.filter((n) => otherIds.includes(n.id))
       p.notesList = p.notesList.map((n) => n.id === primaryId ? { ...n, body: [n.body, ...others.map((o) => o.body)].join('\n\n') } : otherIds.includes(n.id) ? { ...n, isTrashed: true } : n)
     },
+    copyAttachments: async (list: Attachment[]) => list.map((a) => ({ ...a, id: uuid() })),
   }
   return p
 }
@@ -413,5 +414,93 @@ describe('AI tools across notes', () => {
     expect(digestDue(true, now - 2 * DAY, now)).toBe(true)
     expect(digestDue(false, 0, now)).toBe(false)
     expect(lastSunday(new Date(2027, 2, 17, 8).getTime())).toBe(new Date(2027, 2, 14).getTime())
+  })
+})
+
+describe('AI merge, split, move and plans', () => {
+  const att = (id: string, caption: string, createdAt = 1): Attachment => ({ id, type: 'IMAGE', caption, mimeType: 'image/jpeg', durationMs: 0, createdAt, transcript: '' })
+  const yes = (log: Approval[]) => async (a: Approval) => { log.push(a); return true }
+
+  it('merges notes into a new one with items, ticks, images and tags, trashes the originals, and undoes', async () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Groceries', noteType: 'CHECKLIST', createdAt: 1, tagIds: ['t1'], checklist: [newChecklistItem('Milk', { isChecked: true }), newChecklistItem('Eggs', { sortOrder: 1 })], attachments: [att('i1', 'receipt')] }),
+      newNote({ id: 'b', title: 'More groceries', noteType: 'CHECKLIST', createdAt: 2, tagIds: ['t2'], checklist: [newChecklistItem('eggs'), newChecklistItem('Bread', { sortOrder: 1 })] }),
+    ])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'], title: 'Shopping' }), port, fx, yes(asked)) as { merged: { id: string } }
+    expect(asked[0].title).toContain('Merge 2 notes')
+    const m = port.notesList.find((n) => n.id === r.merged.id)!
+    expect(m.title).toBe('Shopping')
+    expect(m.checklist.map((c) => [c.text, c.isChecked])).toEqual([['Milk', true], ['Eggs', false], ['Bread', false]])
+    expect(m.attachments).toHaveLength(1)
+    expect(m.attachments[0].id).not.toBe('i1')
+    expect(m.tagIds.sort()).toEqual(['t1', 't2'])
+    expect(port.notesList.filter((n) => n.isTrashed).map((n) => n.id).sort()).toEqual(['a', 'b'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.id === m.id)!.isTrashed).toBe(true)
+  })
+
+  it('changes nothing when the user declines, and never merges locked notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' }), newNote({ id: 'p', title: 'Secret', isLocked: true })])
+    const fx = emptyEffects()
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx, async () => false) as { declined: boolean }
+    expect(r.declined).toBe(true)
+    expect(port.notesList).toHaveLength(3)
+    const locked = await runTool(call('merge_notes', { ids: ['a', 'p'] }), port, fx, async () => true) as { error: string }
+    expect(locked.error).toMatch(/locked/)
+    expect(JSON.stringify(locked)).not.toContain('Secret')
+  })
+
+  it('splits a note into parts keeping ticks and every image', async () => {
+    const port = fakePort([newNote({ id: 'x', title: 'Weekend', noteType: 'CHECKLIST', colorKey: 'BLUE', tagIds: ['t'], checklist: [newChecklistItem('Buy milk', { isChecked: true }), newChecklistItem('Call mum', { sortOrder: 1 })], attachments: [att('i1', 'a'), att('i2', 'b')] })])
+    const fx = emptyEffects()
+    const r = await runTool(call('split_note', { id: 'x', parts: [{ title: 'Shopping', items: ['Buy milk'] }, { title: 'Calls', items: ['Call mum'], attachments: [1] }] }), port, fx, yes([])) as { created: { id: string }[] }
+    const [a, b] = r.created.map((c) => port.notesList.find((n) => n.id === c.id)!)
+    expect(a.checklist[0]).toMatchObject({ text: 'Buy milk', isChecked: true })
+    expect(a.attachments.map((x) => x.caption)).toEqual(['a'])
+    expect(b.attachments.map((x) => x.caption)).toEqual(['b'])
+    expect(b.colorKey).toBe('BLUE')
+    expect(b.tagIds).toEqual(['t'])
+    expect(port.notesList.find((n) => n.id === 'x')!.isTrashed).toBe(true)
+  })
+
+  it('moves items, text and images between notes, and undo puts them back', async () => {
+    const from = newNote({ id: 'f', title: 'Inbox', body: 'Intro\n\nMove this part\n\nEnd', noteType: 'CHECKLIST', checklist: [newChecklistItem('Paint fence', { isChecked: true }), newChecklistItem('Pay rent', { sortOrder: 1 })], attachments: [att('i1', 'photo')] })
+    const to = newNote({ id: 't', title: 'House', noteType: 'CHECKLIST', checklist: [newChecklistItem('Fix tap')] })
+    const port = fakePort([from, to])
+    const fx = emptyEffects()
+    await runTool(call('move_items', { from: 'f', to: 't', items: ['fence'], text: 'Move this part', attachments: [0] }), port, fx, yes([]))
+    const f = port.notesList.find((n) => n.id === 'f')!
+    const t = port.notesList.find((n) => n.id === 't')!
+    expect(f.checklist.map((c) => c.text)).toEqual(['Pay rent'])
+    expect(f.body).toBe('Intro\n\nEnd')
+    expect(f.attachments).toHaveLength(0)
+    expect(t.checklist.map((c) => [c.text, c.isChecked])).toEqual([['Fix tap', false], ['Paint fence', true]])
+    expect(t.body).toBe('Move this part')
+    expect(t.attachments.map((x) => x.id)).toEqual(['i1'])
+    expect(port.snapshots).toEqual(['f:Before AI', 't:Before AI'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'f')!.attachments).toHaveLength(1)
+    expect(port.notesList.find((n) => n.id === 't')!.checklist).toHaveLength(1)
+  })
+
+  it('a plan marks steps, puts the ones it can\'t do on the wish list, and covers the later changes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('plan_steps', { steps: [{ step: 'Merge A and B', doable: true }, { step: 'Email it to Sam', doable: false, why_not: 'the app can\'t send email', workaround: 'Draft the email as a note' }, { step: 'Print it', doable: false }] }), port, fx, yes(asked)) as { approved: boolean; do_now: string[]; skip: string[] }
+    expect(asked[0].kind).toBe('plan')
+    expect(asked[0].title).toBe('I can do 2 of 3 steps')
+    expect(asked[0].lines[1]).toMatch(/^✗ Email it to Sam/)
+    expect(r.do_now).toEqual(['Merge A and B', 'Draft the email as a note'])
+    expect(r.skip).toEqual(['Print it'])
+    expect(fx.wishes).toEqual(['Email it to Sam', 'Print it'])
+    await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx, yes(asked))
+    expect(asked).toHaveLength(1)
+    const none = await runTool(call('plan_steps', { steps: [{ step: 'Order pizza', doable: false }] }), port, emptyEffects(), yes(asked)) as { approved: boolean }
+    expect(none.approved).toBe(false)
+    expect(asked).toHaveLength(1)
   })
 })

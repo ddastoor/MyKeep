@@ -4,8 +4,9 @@
 // Private notes (vault-locked or with their own password) are never searchable, readable or
 // changeable here: the model doesn't even learn their titles. Every change is recorded so the
 // whole turn can be undone with one tap.
-import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Note, type Tag } from '../model'
+import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type Tag } from '../model'
 import { fullText, tokenize } from '../domain/insights'
+import { combine } from '../domain/mergeSuggestions'
 import type { ToolCall, ToolSpec } from './providers'
 
 /** What the tools need from the app; the web binds it to the store (see storePort.ts). */
@@ -21,7 +22,19 @@ export interface NotesPort {
   snapshot(note: Note, label: string): Promise<void>
   /** Merges [otherIds] into [primaryId] (text, list, tags, attachments); the others go to Trash. */
   merge(primaryId: string, otherIds: string[]): Promise<void>
+  /** Copies attachments (and their files) for a new note; the originals keep theirs. */
+  copyAttachments(attachments: Attachment[]): Promise<Attachment[]>
 }
+
+/** A change the user approves before it happens (merge, split, move). */
+export interface Approval {
+  title: string
+  lines: string[]
+  /** A plan's button says "Run the doable steps"; other approvals say "Apply". */
+  kind?: 'change' | 'plan'
+}
+/** Asks the user; resolves true to go ahead. Without one, changes go ahead (tests, scripts). */
+export type Confirm = (a: Approval) => Promise<boolean>
 
 export interface TurnEffects {
   /** Notes to show under the reply, in order. */
@@ -34,8 +47,12 @@ export interface TurnEffects {
   created: string[]
   /** A note the assistant asked the app to open. */
   open?: string
+  /** Steps the app can't do yet, for the AI wish list. */
+  wishes: string[]
+  /** The user approved a plan this turn, so its merge, split and move steps don't ask again. */
+  planApproved?: boolean
 }
-export const emptyEffects = (): TurnEffects => ({ sources: [], actions: [], before: [], created: [] })
+export const emptyEffects = (): TurnEffects => ({ sources: [], actions: [], before: [], created: [], wishes: [] })
 
 const colorKeys = NOTE_COLORS.map((c) => c.key)
 const STR = { type: 'string' } as const
@@ -120,6 +137,82 @@ export const TOOLS: ToolSpec[] = [
       type: 'object',
       properties: { ids: IDS, action: { type: 'string', enum: ['pin', 'unpin', 'archive', 'unarchive', 'trash', 'restore'] } },
       required: ['ids', 'action'],
+    },
+  },
+  {
+    name: 'merge_notes',
+    description: 'Merge notes into one new note, oldest first, keeping all text, checklist items (ticks kept, repeats once), images and other attachments, and tags. The originals go to the trash (their history stays) unless keep_originals. The user approves it first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ids: { ...IDS, description: 'Two or more note ids to merge' },
+        title: { type: 'string', description: 'Title of the merged note; defaults to the first note\'s title' },
+        keep_originals: { type: 'boolean', description: 'Keep the original notes instead of moving them to the trash' },
+      },
+      required: ['ids'],
+    },
+  },
+  {
+    name: 'split_note',
+    description: 'Split one note into several new notes. Read it with get_note first. Each part gets its own title and text and/or checklist items (an item that matches one in the note keeps its tick), and attachments by their position in get_note\'s attachments list (attachments not given to any part go to the first part). New notes keep the tags and color. The original goes to the trash (its history stays) unless keep_original. The user approves it first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: STR,
+        parts: {
+          type: 'array',
+          description: 'Two or more new notes',
+          items: {
+            type: 'object',
+            properties: {
+              title: STR,
+              body: { type: 'string', description: 'Text of this part' },
+              items: STRS('Checklist items of this part; makes it a checklist'),
+              attachments: { type: 'array', items: { type: 'integer' }, description: '0-based positions in the note\'s attachments list' },
+            },
+          },
+        },
+        keep_original: { type: 'boolean', description: 'Keep the original note instead of moving it to the trash' },
+      },
+      required: ['id', 'parts'],
+    },
+  },
+  {
+    name: 'move_items',
+    description: 'Move checklist items, a passage of text and/or attachments from one note to another, keeping ticks and files. The user approves it first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        from: { ...STR, description: 'Id of the note to take them from' },
+        to: { ...STR, description: 'Id of the note to put them in' },
+        items: STRS('Move the checklist items whose text contains these words'),
+        text: { type: 'string', description: 'A passage copied exactly from the source note\'s text; it is cut there and added at the end of the other note' },
+        attachments: { type: 'array', items: { type: 'integer' }, description: '0-based positions in the source note\'s attachments list' },
+      },
+      required: ['from', 'to'],
+    },
+  },
+  {
+    name: 'plan_steps',
+    description: 'Before a request with several steps or bulk changes, or one you can only partly do with your tools, show the user your plan: each step marked doable or not. The user picks Run the doable steps or Cancel. Steps you can\'t do go on the app\'s AI wish list. Give a workaround where there is a close alternative you can do (it then counts as a doable step).',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              step: { type: 'string', description: 'What the step does, in a few plain words' },
+              doable: { type: 'boolean', description: 'true if your tools can do it' },
+              why_not: { type: 'string', description: 'For a step you can\'t do: one plain line on what the app can\'t do' },
+              workaround: { type: 'string', description: 'For a step you can\'t do: a close alternative you can do instead' },
+            },
+            required: ['step', 'doable'],
+          },
+        },
+      },
+      required: ['steps'],
     },
   },
   {
@@ -277,11 +370,168 @@ async function remember(fx: TurnEffects, n: Note, port: NotesPort, content = fal
 function addSource(fx: TurnEffects, id: string) { if (!fx.sources.includes(id)) fx.sources.push(id) }
 const quote = (n: Note) => `“${title(n)}”`
 
+const DECLINED = { declined: true, message: 'The user said no, so nothing changed. Don\'t try again or another way unless they ask.' }
+const askWith = (confirm: Confirm | undefined, fx: TurnEffects, a: Approval) => (confirm && !fx.planApproved ? confirm(a) : Promise.resolve(true))
+const byCreated = (x: { createdAt: number }, y: { createdAt: number }) => x.createdAt - y.createdAt
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+const short = (t: string, max = 80) => { const s = t.replace(/\s+/g, ' ').trim(); return s.length > max ? s.slice(0, max - 1) + '…' : s }
+const normal = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim()
+
+/** Checklist items for [texts]; one that matches an item of [source] keeps its tick and indent. */
+function itemsFrom(texts: string[], source: ChecklistItem[]): ChecklistItem[] {
+  const unused = [...source]
+  return texts.map((text, i) => {
+    const at = unused.findIndex((c) => normal(c.text) === normal(text))
+    const match = at >= 0 ? unused.splice(at, 1)[0] : undefined
+    return newChecklistItem(text, { sortOrder: i, isChecked: match?.isChecked ?? false, indentLevel: match?.indentLevel ?? 0 })
+  })
+}
+/** Valid, distinct 0-based attachment positions. */
+function positions(v: unknown, count: number, taken = new Set<number>()): number[] {
+  const out: number[] = []
+  for (const x of Array.isArray(v) ? v : []) {
+    const i = Number(x)
+    if (Number.isInteger(i) && i >= 0 && i < count && !taken.has(i)) { taken.add(i); out.push(i) }
+  }
+  return out
+}
+async function trashOriginal(fx: TurnEffects, n: Note, port: NotesPort, label: string) {
+  await remember(fx, n, port, true)
+  await port.save({ ...n, isTrashed: true, isPinned: false, trashedAt: Date.now() }, label)
+}
+
 /** Runs one tool call; the result goes back to the model. Errors come back as { error }. */
-export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects): Promise<unknown> {
+export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, confirm?: Confirm): Promise<unknown> {
   const a = call.args ?? {}
   try {
     switch (call.name) {
+      case 'plan_steps': {
+        const raw = (Array.isArray(a.steps) ? a.steps : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+        const steps = raw.map((p) => ({ step: str(p.step)?.trim() ?? '', doable: p.doable === true, why: str(p.why_not)?.trim() ?? '', workaround: str(p.workaround)?.trim() ?? '' })).filter((p) => p.step)
+        if (!steps.length) return { error: 'Give the steps.' }
+        const cant = steps.filter((p) => !p.doable)
+        for (const p of cant) if (!fx.wishes.includes(p.step)) fx.wishes.push(p.step)
+        const runnable = steps.filter((p) => p.doable || p.workaround)
+        const lines = steps.map((p) => p.doable ? `✓ ${p.step}` : `✗ ${p.step}${p.why ? ` (${p.why})` : ''}${p.workaround ? `. Instead: ${p.workaround}` : ''}`)
+        if (!runnable.length) return { approved: false, message: 'None of these steps can be done. Tell the user in one plain line what the app can\'t do yet; it is on their AI wish list.', wish_list: cant.map((p) => p.step) }
+        const ok = confirm ? await confirm({ kind: 'plan', title: cant.length ? `I can do ${runnable.length} of ${steps.length} steps` : `Plan: ${plural(steps.length, 'step')}`, lines }) : true
+        if (!ok) return DECLINED
+        fx.planApproved = true
+        return {
+          approved: true,
+          do_now: runnable.map((p) => (p.doable ? p.step : p.workaround)),
+          ...(cant.length ? { skip: cant.filter((p) => !p.workaround).map((p) => p.step), message: 'Do only do_now. In your reply say in one plain line which steps were skipped and that they are on the AI wish list.' } : {}),
+        }
+      }
+      case 'merge_notes': {
+        const ids = [...new Set(strs(a.ids))]
+        if (ids.length < 2) return { error: 'Give two or more note ids.' }
+        const notes: Note[] = []
+        for (const id of ids) {
+          const n = readable(port, id)
+          if (typeof n === 'string') return { error: `${id}: ${n}` }
+          if (n.isTrashed) return { error: `${quote(n)} is in the trash. Restore it first.` }
+          notes.push(n)
+        }
+        notes.sort(byCreated)
+        const t = str(a.title)?.trim() || notes.find((n) => n.title.trim())?.title.trim() || ''
+        const keep = a.keep_originals === true
+        const ok = await askWith(confirm, fx, {
+          title: `Merge ${notes.length} notes into “${t || 'Untitled'}”?`,
+          lines: [...notes.map(quote), keep ? 'The originals are kept.' : 'The originals go to the trash.'],
+        })
+        if (!ok) return DECLINED
+        const c = combine(notes, t)
+        const attachments = await port.copyAttachments(notes.flatMap((n) => n.attachments).sort(byCreated))
+        const merged = await port.create({
+          title: t, body: c.body, noteType: c.noteType, colorKey: notes[0].colorKey, tagIds: c.tagIds,
+          checklist: c.checklist.map((x, i) => newChecklistItem(x.text, { isChecked: x.isChecked, indentLevel: x.indentLevel, sortOrder: i })),
+          attachments,
+        }, `Merged ${notes.length} notes by AI`)
+        fx.created.push(merged.id)
+        addSource(fx, merged.id)
+        if (!keep) for (const n of notes) await trashOriginal(fx, n, port, 'Merged by AI')
+        fx.actions.push(`Merged ${notes.length} notes into ${quote(merged)}${keep ? '' : '; the originals are in the trash'}`)
+        return { merged: detail(merged, port), originals: keep ? 'kept' : 'moved to trash' }
+      }
+      case 'split_note': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        if (n.isTrashed) return { error: 'That note is in the trash. Restore it first.' }
+        const keep = a.keep_original === true
+        const raw = (Array.isArray(a.parts) ? a.parts : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+        if (raw.length < (keep ? 1 : 2)) return { error: 'Give two or more parts.' }
+        const taken = new Set<number>()
+        const parts = raw.map((p) => ({ title: str(p.title)?.trim() ?? '', body: str(p.body) ?? '', items: strs(p.items), atts: positions(p.attachments, n.attachments.length, taken) }))
+        if (parts.some((p) => !p.title && !p.body.trim() && !p.items.length && !p.atts.length)) return { error: 'Every part needs a title, body, items or attachments.' }
+        n.attachments.forEach((_, i) => { if (!taken.has(i)) parts[0].atts.push(i) })
+        const ok = await askWith(confirm, fx, {
+          title: `Split ${quote(n)} into ${plural(parts.length, 'note')}?`,
+          lines: [...parts.map((p) => `“${p.title || short(p.body || p.items[0] || 'Untitled', 60)}”${p.items.length ? ` · ${plural(p.items.length, 'item')}` : ''}${p.atts.length ? ` · ${plural(p.atts.length, 'attachment')}` : ''}`), keep ? 'The original is kept.' : 'The original goes to the trash.'],
+        })
+        if (!ok) return DECLINED
+        const source = sortedChecklist(n)
+        const made: Note[] = []
+        for (const p of parts) {
+          const attachments = await port.copyAttachments(p.atts.sort((x, y) => x - y).map((i) => n.attachments[i]))
+          const part = await port.create({
+            title: p.title, body: p.body, noteType: p.items.length ? 'CHECKLIST' : 'TEXT',
+            checklist: itemsFrom(p.items, source), tagIds: [...n.tagIds], colorKey: n.colorKey, attachments,
+          }, `Split from “${title(n)}” by AI`)
+          fx.created.push(part.id)
+          addSource(fx, part.id)
+          made.push(part)
+        }
+        if (!keep) await trashOriginal(fx, n, port, 'Split by AI')
+        fx.actions.push(`Split ${quote(n)} into ${made.map(quote).join(', ')}${keep ? '' : '; the original is in the trash'}`)
+        return { created: made.map((m) => summary(m, port)), original: keep ? 'kept' : 'moved to trash' }
+      }
+      case 'move_items': {
+        const from = readable(port, a.from)
+        if (typeof from === 'string') return { error: `from: ${from}` }
+        const to = readable(port, a.to)
+        if (typeof to === 'string') return { error: `to: ${to}` }
+        if (from.id === to.id) return { error: 'from and to are the same note.' }
+        if (from.isTrashed || to.isTrashed) return { error: 'One of those notes is in the trash. Restore it first.' }
+        const words = strs(a.items).map((w) => w.toLowerCase())
+        const fromItems = sortedChecklist(from)
+        const moving = fromItems.filter((c) => words.some((w) => c.text.toLowerCase().includes(w)))
+        if (words.length && !moving.length) return { error: 'No checklist item in that note contains those words.' }
+        const text = str(a.text)?.trim() ?? ''
+        if (text && !from.body.includes(text)) return { error: 'That text isn\'t in the note word for word. Copy it exactly from get_note.' }
+        const atts = positions(a.attachments, from.attachments.length)
+        if (!moving.length && !text && !atts.length) return { error: 'Give items, text or attachments to move.' }
+        const what = [moving.length ? plural(moving.length, 'item') : '', text ? `the text “${short(text, 60)}”` : '', atts.length ? plural(atts.length, 'attachment') : ''].filter(Boolean)
+        const ok = await askWith(confirm, fx, {
+          title: `Move ${what.join(', ')} from ${quote(from)} to ${quote(to)}?`,
+          lines: [...moving.slice(0, 8).map((c) => `${c.isChecked ? '☑' : '☐'} ${c.text}`), ...(moving.length > 8 ? [`…and ${moving.length - 8} more`] : [])],
+        })
+        if (!ok) return DECLINED
+        await remember(fx, from, port, true)
+        await remember(fx, to, port, true)
+        const movedIds = new Set(moving.map((c) => c.id))
+        const movedAtts = atts.map((i) => from.attachments[i])
+        const nextFrom: Note = {
+          ...from,
+          checklist: fromItems.filter((c) => !movedIds.has(c.id)).map((c, i) => ({ ...c, sortOrder: i })),
+          body: text ? from.body.replace(text, '').replace(/\n{3,}/g, '\n\n').trim() : from.body,
+          attachments: from.attachments.filter((x) => !movedAtts.includes(x)),
+        }
+        const toItems = sortedChecklist(to).map((c) => ({ ...c }))
+        let body = to.body
+        const addText = (t: string) => { body = body.trim() ? `${body.replace(/\s+$/, '')}\n\n${t}` : t }
+        if (moving.length && to.noteType === 'CHECKLIST') {
+          moving.forEach((c, i) => toItems.push(newChecklistItem(c.text, { isChecked: c.isChecked, indentLevel: c.indentLevel, sortOrder: toItems.length + i })))
+        } else if (moving.length) addText(moving.map((c) => `${'  '.repeat(c.indentLevel)}- [${c.isChecked ? 'x' : ' '}] ${c.text}`).join('\n'))
+        if (text) addText(text)
+        const nextTo: Note = { ...to, body, checklist: toItems.map((c, i) => ({ ...c, sortOrder: i })), attachments: [...to.attachments, ...movedAtts] }
+        await port.save(nextFrom, 'Moved out by AI')
+        await port.save(nextTo, 'Moved in by AI')
+        addSource(fx, to.id)
+        addSource(fx, from.id)
+        fx.actions.push(`Moved ${what.join(', ')} from ${quote(from)} to ${quote(to)}`)
+        return { moved: { items: moving.length, text: !!text, attachments: movedAtts.length }, from: detail(nextFrom, port), to: detail(nextTo, port) }
+      }
       case 'search_notes': return searchNotes(port, a)
       case 'get_note': {
         const n = readable(port, a.id)
