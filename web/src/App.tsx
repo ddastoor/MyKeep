@@ -1,5 +1,5 @@
 import { keyOpensFilePicker } from './ui/common'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import * as store from './store'
 import * as drive from './sync/drive'
 import { Icon } from './ui/Icon'
@@ -22,41 +22,18 @@ import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
 import * as db from './db'
 import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
 import { parseMapsShare } from './domain/capture'
-import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, SearchSuggestions, StatsScreen, openJournal, openRandom } from './ui/insights'
+import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, StatsScreen, openJournal, openRandom } from './ui/insights'
+import { useSearchEverywhere } from './ui/SearchEverywhere'
+import { commandsOnly, runCommand, type CommandHost } from './commands'
+import { storePort } from './ai/storePort'
+import { openAiWith } from './ui/AiScreen'
 import * as insightPrefs from './insightsStore'
 import { AppLockGate, ClipboardBanner, openFloatingNote } from './ui/privacy'
 import { ActivityScreen, RecentScreen, ReplaceAcrossScreen } from './ui/editingTools'
 import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody } from './domain/integrations'
 import { todaysEvents } from './sync/googleExtras'
+import { NAV } from './nav'
 
-const NAV = [
-  { id: 'notes', label: 'Notes', icon: 'bulb' },
-  { id: 'recent', label: 'Recent', icon: 'recent' },
-  { id: 'reminders', label: 'Alerts', icon: 'alarm' },
-  { id: 'tags', label: 'Tags', icon: 'tags' },
-  { id: 'archive', label: 'Archive', icon: 'archive' },
-  { id: 'trash', label: 'Trash', icon: 'delete' },
-  { id: 'import', label: 'Import Keep', icon: 'upload' },
-  { id: 'sync', label: 'Sync', icon: 'sync' },
-  { id: 'templates', label: 'Templates', icon: 'sparkle' },
-  { id: 'vault', label: 'Vault', icon: 'lock' },
-  { id: 'timeline', label: 'Timeline', icon: 'timeline' },
-  { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
-  { id: 'shared', label: 'Shared lists', icon: 'group' },
-  { id: 'organise', label: 'Organise', icon: 'kanban' },
-  { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
-  { id: 'ai', label: 'AI assistant', icon: 'sparkle' },
-  { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
-  { id: 'ask', label: 'Ask MyKeep', icon: 'ask' },
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { id: 'habits', label: 'Habits', icon: 'habit' },
-  { id: 'graph', label: 'Graph', icon: 'hub' },
-  { id: 'map', label: 'Map', icon: 'map' },
-  { id: 'stats', label: 'Statistics', icon: 'stats' },
-  { id: 'replace', label: 'Find & replace', icon: 'find_replace' },
-  { id: 'activity', label: 'Activity', icon: 'devices' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
-] as const
 
 function useTheme(): boolean {
   const theme = store.useStore((s) => s.settings.theme)
@@ -79,7 +56,8 @@ export function App() {
   const [query, setQuery] = useState('')
   const [searchFocus, setSearchFocus] = useState(false)
   const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera'>(null)
-  const [overlay, setOverlay] = useState<null | 'switcher' | 'shortcuts'>(null)
+  const [overlay, setOverlay] = useState<null | 'switcher' | 'commands' | 'shortcuts'>(null)
+  const imageInput = useRef<HTMLInputElement>(null)
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
   const sync = store.useStore((s) => s.sync)
@@ -91,6 +69,42 @@ export function App() {
   const menu = useMenu()
   const view = route.path[0] ?? 'notes'
   const aiConfigured = useAiState().sealed != null
+
+  // Everything the search bar and Ctrl+K can run (commands.ts, testdata/commands.json).
+  const commandHost: CommandHost = {
+    go,
+    newNote: (type) => void newNote(type),
+    capture: (kind) => setCapture(kind),
+    pickImage: () => imageInput.current?.click(),
+    daily: () => void openDaily(),
+    journal: () => void openJournal(),
+    floating: () => void openFloatingNote(),
+    agenda: () => void openAgenda(),
+    briefing: () => readBriefing(),
+    random: () => openRandom(store.displayNotes()),
+    switcher: () => setOverlay('switcher'),
+    commandPalette: () => setOverlay('commands'),
+    shortcuts: () => setOverlay('shortcuts'),
+    sendClipboard: () => void (async () => {
+      try { const t = await navigator.clipboard.readText(); if (t.trim()) { await insightPrefs.sendClip(t); store.toast('Clipboard sent to your devices') } else store.toast('The clipboard is empty') } catch { store.toast("The browser didn't allow reading the clipboard") }
+    })(),
+    syncNow: () => (drive.hasValidToken() ? void drive.syncNow() : go('sync')),
+    install: () => (install.canPrompt ? void install.install() : store.toast(install.installed ? 'MyKeep is already installed' : "This browser can't install MyKeep from here; use its menu")),
+    openUrl: (url) => void window.open(url, '_blank', 'noopener'),
+    setSetting: (name, value) => { void storePort.setSetting(name, value); store.toast('Setting changed') },
+    askAi: (prompt) => openAiWith(prompt),
+  }
+  const runCmd = (id: string) => {
+    setSearchFocus(false)
+    setQuery('')
+    document.querySelector<HTMLInputElement>('#search')?.blur()
+    runCommand(id, commandHost)
+  }
+  const everywhere = useSearchEverywhere({
+    query, open: searchFocus, ai: aiConfigured, onRun: runCmd,
+    onPick: (q) => { setQuery(q); insightPrefs.rememberSearch(q); if (!['notes', 'reminders', 'archive', 'trash', 'tag'].includes(view)) go('notes') },
+    onClose: () => setSearchFocus(false),
+  })
 
   useEffect(() => { setDrawer(false) }, [view, route.path[1]])
   useEffect(() => {
@@ -144,6 +158,13 @@ export function App() {
         if (document.querySelector('.dialog-wrap:not(:has([data-testid="quick-switcher"]))')) return
         e.preventDefault()
         setOverlay((o) => (o === 'switcher' ? null : 'switcher'))
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && (e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'p')) {
+        // Find a command, like IntelliJ's Find Action (Ctrl+Shift+A) and VS Code's palette (Ctrl+Shift+P).
+        if (document.querySelector('.dialog-wrap:not(:has([data-testid="quick-switcher"]))')) return
+        e.preventDefault()
+        setOverlay((o) => (o === 'commands' ? null : 'commands'))
         return
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
@@ -271,11 +292,16 @@ export function App() {
           {!wide && !query && view === 'notes' ? null : null}
           <label className="search">
             <Icon name="search" />
-            <input id="search" type="search" placeholder={tagName ? `Search in ${tagName}` : 'Search your notes'} value={query} onClick={() => setSearchFocus(true)} onChange={(e) => { setQuery(e.target.value); setSearchFocus(true); if (!isNotesView && view !== 'vault') go('notes') }} aria-label="Search your notes"
-              onFocus={() => setSearchFocus(true)} onBlur={() => { setSearchFocus(false); if (query.trim()) insightPrefs.rememberSearch(query) }}
-              onKeyDown={(e) => { if (e.key === 'Enter') { insightPrefs.rememberSearch(query); setSearchFocus(false) } else if (e.key === 'Escape') setSearchFocus(false) }} />
+            <input id="search" type="search" placeholder={tagName ? `Search in ${tagName}` : wide ? 'Search notes, screens, settings and actions' : 'Search notes and commands'} value={query} onClick={() => setSearchFocus(true)}
+              onChange={(e) => { setQuery(e.target.value); setSearchFocus(true); if (!isNotesView && view !== 'vault' && !commandsOnly(e.target.value)) go('notes') }} aria-label="Search notes and commands"
+              role="combobox" aria-expanded={searchFocus} aria-controls="search-everywhere" aria-activedescendant={everywhere.activeId} aria-autocomplete="list"
+              onFocus={() => setSearchFocus(true)} onBlur={() => { setSearchFocus(false); if (query.trim() && !commandsOnly(query)) insightPrefs.rememberSearch(query) }}
+              onKeyDown={(e) => {
+                if (everywhere.onKeyDown(e)) return
+                if (e.key === 'Enter') { if (!commandsOnly(query)) insightPrefs.rememberSearch(query); setSearchFocus(false) } else if (e.key === 'Escape') setSearchFocus(false)
+              }} />
             {query && <button type="button" className="icon-btn sm" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="close" size={18} /></button>}
-            {searchFocus && <SearchSuggestions query={query} onPick={(q) => { setQuery(q); insightPrefs.rememberSearch(q); if (!isNotesView) go('notes') }} onClose={() => setSearchFocus(false)} />}
+            {everywhere.dropdown}
           </label>
           <div className="actions">
             {!wide && <VersionChip />}
@@ -295,7 +321,7 @@ export function App() {
           {view === 'archive' && <h1 className="page-title">Archive</h1>}
           {view === 'trash' && <h1 className="page-title">Trash</h1>}
           {view === 'reminders' && <h1 className="page-title">Reminders &amp; locations</h1>}
-          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={query} dark={dark} onQuery={setQuery} />}
+          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={commandsOnly(query) ? '' : query} dark={dark} onQuery={setQuery} />}
           {view === 'vault' && <VaultScreen query={query} dark={dark} />}
           {view === 'tags' && <TagsScreen />}
           {view === 'templates' && <TemplatesScreen dark={dark} />}
@@ -330,19 +356,7 @@ export function App() {
             <button type="button" className="icon-btn capture-camera" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
             <label className="icon-btn" title="New note with image" style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label="New note with image" onKeyDown={keyOpensFilePicker}>
               <Icon name="image" />
-              <input type="file" accept="image/*" multiple hidden onChange={async (e) => {
-                const files = [...(e.target.files ?? [])]
-                e.target.value = ''
-                if (!files.length) return
-                const atts: Attachment[] = []
-                for (const f of files) {
-                  const b = await prepareImage(f)
-                  const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now(), transcript: '' }
-                  await db.putBlob(a.id, b)
-                  atts.push(a)
-                }
-                void newNote('TEXT', { attachments: atts })
-              }} />
+              <input type="file" accept="image/*" multiple hidden onChange={imagesPicked} />
             </label>
             <button type="button" className="fab" aria-label="Create new note" title="New note (c)" data-testid="fab" onClick={(e) => menu.open(e.currentTarget, [
               { label: 'Text note', icon: 'text', onClick: () => void newNote('TEXT') },
@@ -383,7 +397,7 @@ export function App() {
         setCapture(null)
         await newNote('TEXT', { attachments: [a] }, false)
       }} />}
-      {overlay === 'switcher' && <QuickSwitcher onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
+      {(overlay === 'switcher' || overlay === 'commands') && <QuickSwitcher initial={overlay === 'commands' ? '>' : ''} ai={aiConfigured} onRun={(id) => runCommand(id, commandHost)} onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
       <ReminderAlerts />
       <ClipboardBanner />
@@ -403,10 +417,26 @@ export function App() {
       {capture === 'whatsapp' && <WhatsAppImportDialog onClose={() => setCapture(null)} />}
       {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
       {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
+      <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid="command-image-input" onChange={imagesPicked} />
       <Toasts />
       {menu.node}
     </div>
   )
+
+  /** New note with the images picked in a file chooser. */
+  async function imagesPicked(e: ChangeEvent<HTMLInputElement>) {
+    const files = [...(e.target.files ?? [])]
+    e.target.value = ''
+    if (!files.length) return
+    const atts: Attachment[] = []
+    for (const f of files) {
+      const b = await prepareImage(f)
+      const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now(), transcript: '' }
+      await db.putBlob(a.id, b)
+      atts.push(a)
+    }
+    void newNote('TEXT', { attachments: atts })
+  }
 
   /** "Good morning": reads today's reminders and daily checklist aloud. */
   function readBriefing() {

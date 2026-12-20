@@ -58,6 +58,12 @@ let controller: AbortController | null = null
 /** Context for "this note" when the assistant is opened from a note. */
 let pendingContext: { noteId: string; title: string } | null = null
 let pendingPrompt = ''
+/** Opens the assistant with [prompt] typed in, ready to send (search bar "Ask AI" rows). */
+export function openAiWith(prompt: string) {
+  pendingContext = null
+  pendingPrompt = prompt
+  location.hash = '#/ai'
+}
 export function askAiAbout(noteId: string, title: string, prompt = '') {
   pendingContext = { noteId, title }
   pendingPrompt = prompt

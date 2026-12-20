@@ -518,7 +518,9 @@ class MyKeepViewModel(
             if (filter.includeSubTags) NotesRepository.collectDescendantTagIds(rootId, tags) else setOf(rootId)
         }
 
-        val parsedSearch = com.example.domain.Insights.parseSearch(filter.searchQuery)
+        // "> theme" searches commands only (search everywhere), so it filters no notes.
+        val searchText = if (com.example.ui.AppCommands.commandsOnly(filter.searchQuery)) "" else filter.searchQuery
+        val parsedSearch = com.example.domain.Insights.parseSearch(searchText)
         val sectionFiltered = if (parsedSearch.everywhere && !parsedSearch.isEmpty) notes else when (filter.section) {
             NavSection.NOTES -> notes.filter { !it.note.isTrashed && !it.note.isArchived }
             NavSection.REMINDERS -> notes.filter {
@@ -528,7 +530,7 @@ class MyKeepViewModel(
             NavSection.TRASH -> notes.filter { it.note.isTrashed }
         }
 
-        val query = filter.searchQuery.trim().lowercase()
+        val query = searchText.trim().lowercase()
         val filtered = sectionFiltered.filter { details ->
             val tagMatch = matchingTagIds == null || details.tags.any { it.id in matchingTagIds }
             val colorMatch = filter.colorFilter == null || details.note.colorKey == filter.colorFilter
@@ -1697,6 +1699,17 @@ class MyKeepViewModel(
             "weekly_backup" to onOff(p.backupWeekly), "auto_archive_months" to p.autoArchiveMonths.toString(),
         )
     }
+
+    /** Changes one setting from the search bar ("Theme: Dark"), by its AI settings name and value. */
+    fun applySetting(name: String, value: String) {
+        viewModelScope.launch {
+            setAiSetting(name, value)
+            emitMessage("Setting changed")
+        }
+    }
+
+    /** Opens the assistant with [prompt] typed in, ready to send (search bar "Ask AI" rows). */
+    fun openAiWith(prompt: String) = aiAssistant.setContext(null, prompt)
 
     private suspend fun setAiSetting(name: String, value: String) {
         val on = value == "on"

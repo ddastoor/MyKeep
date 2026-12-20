@@ -360,8 +360,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    /** Ctrl+K, Ctrl+J, Ctrl+N, Ctrl+L and Ctrl+T work everywhere in the app (also while typing in a note). */
+    /** Ctrl+K, Ctrl+J, Ctrl+N, Ctrl+L, Ctrl+T and Ctrl+Shift+A work everywhere in the app (also while typing in a note). */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_A && ::viewModel.isInitialized
+        ) {
+            viewModel.keyboardCommand('a') // find a command (search everywhere)
+            return true
+        }
         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && !event.isAltPressed && !event.isShiftPressed) {
             val key = when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_K -> 'k'
@@ -393,6 +399,7 @@ class MainActivity : FragmentActivity() {
                 "MyKeep",
                 listOf(
                     item("Jump to a note", android.view.KeyEvent.KEYCODE_K),
+                    item("Find a command (screens, actions, settings)", android.view.KeyEvent.KEYCODE_A, ctrl or android.view.KeyEvent.META_SHIFT_ON),
                     item("AI assistant (or add an AI key)", android.view.KeyEvent.KEYCODE_J),
                     item("New note", android.view.KeyEvent.KEYCODE_N),
                     item("New checklist", android.view.KeyEvent.KEYCODE_L),

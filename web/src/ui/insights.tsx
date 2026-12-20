@@ -8,7 +8,7 @@ import { newChecklistItem, noteColor, type Note } from '../model'
 import {
   DASHBOARD_CARDS, DASHBOARD_LABELS, TILE_SIZE, askGeminiPrompt, askMyKeep, buildGraph, dailySummary, dayKey, extractEntities, fitMap,
   fullText, habitDays, habitGrid, habitStats, isHabit, mapPoints, moveCard, noteStats, noteTitle, project, randomNote, relatedNotes,
-  resurfacedNote, searchSuggestions, suggestTags, visibleTiles, type AskResult, type DashboardCard, type Entities, type NoteStats,
+  resurfacedNote, suggestTags, visibleTiles, type AskResult, type DashboardCard, type Entities, type NoteStats,
 } from '../domain/insights'
 import { Icon } from './Icon'
 import { Dialog, copyText, formatWhen, go, openNote } from './common'
@@ -607,26 +607,6 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
 }
 
 // ---------------- Search suggestions ----------------
-export function SearchSuggestions({ query, onPick, onClose }: { query: string; onPick: (q: string) => void; onClose: () => void }) {
-  const notes = store.useNotes()
-  const tags = store.useStore((s) => s.tags)
-  const prefs = prefsStore.usePrefs()
-  const list = useMemo(() => searchSuggestions(query, notes, tags, prefs.recentSearches), [query, notes, tags, prefs.recentSearches])
-  if (!list.length) return null
-  const icon = { recent: 'history', tag: 'label', title: 'text', word: 'search' } as const
-  return (
-    <div className="suggest search-suggest" role="listbox" data-testid="search-suggestions" onMouseDown={(e) => e.preventDefault()}>
-      {list.map((s) => (
-        <button key={s.kind + s.text} type="button" role="option" aria-selected={false} className="switcher-row" onClick={() => { onPick(s.text); onClose() }}>
-          <Icon name={icon[s.kind]} size={18} /><span>{s.text}</span>
-        </button>
-      ))}
-      {prefs.recentSearches.length > 0 && !query && <button type="button" className="btn text sm" onClick={() => void prefsStore.updatePrefs({ recentSearches: [] })}>Clear recent searches</button>}
-      <p className="muted small" style={{ margin: '6px 10px' }}>Tip: "quotes" for an exact phrase, in:all to include Archive and Trash. <a href={`#/ask?q=${encodeURIComponent(query)}`}>Ask MyKeep</a></p>
-    </div>
-  )
-}
-
 /** A one-off confirmation used by the random-note and journal shortcuts. */
 export function InfoDialog({ title, text, onClose }: { title: string; text: string; onClose: () => void }) {
   return <Dialog title={title} onClose={onClose} footer={<button type="button" className="btn primary" onClick={onClose}>OK</button>}><p>{text}</p></Dialog>
