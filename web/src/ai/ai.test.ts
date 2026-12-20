@@ -417,7 +417,7 @@ describe('AI assistant loop', () => {
     ])
     const q = 'show me all notes that have doctors phone numbers'
     const bodies: any[] = []
-    const replies = [
+    const replies: any[] = [
       { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'doctor OR dr OR physician OR clinic OR dentist', has_phone: true } } }] } }] },
       null,
       { candidates: [{ content: { parts: [{ text: 'These 2 notes have doctors\' phone numbers.' }] } }] },

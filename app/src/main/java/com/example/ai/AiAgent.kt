@@ -39,6 +39,7 @@ object AiAgent {
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
             add("- To read many notes at once (for example to reflect on, summarise or compare them), call search_notes with full_text: true instead of get_note on each one. Daily journal entries: search_notes with journal: true; \"the past week\" is days: 7.")
+            add("- Search smartly, in as few steps as you can: put related words and synonyms in one search_notes query joined by OR (for \"doctors\" try \"doctor OR dr OR physician OR clinic OR hospital OR dentist\", plus any specialist words), and use filters such as has_phone: true for phone numbers. If words find nothing, list the candidates with filters only and full_text: true and judge them yourself. Then call show_notes with every match and answer.")
             add("- If nothing matches, say so plainly (for example \"You have no journal entries from the past week\"), and suggest what the user could do.")
             add("- If the user asks something that isn't about their notes, just answer it.")
             if (context != null) {
