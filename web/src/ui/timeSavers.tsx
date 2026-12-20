@@ -68,7 +68,7 @@ function SwitcherRow({ n, index, active, onPick, onHover }: { n: Note; index: nu
 
 // ---------------- Keyboard shortcuts ----------------
 export const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
-  { group: 'Anywhere', keys: [['Ctrl + K', 'Jump to a note'], ['?', 'Show these shortcuts']] },
+  { group: 'Anywhere', keys: [['Ctrl + K', 'Jump to a note'], ['Ctrl + J', 'AI assistant (or add an AI key)'], ['?', 'Show these shortcuts']] },
   {
     group: 'Notes list', keys: [
       ['c', 'New note'], ['l', 'New checklist'], ['t', "Today's daily note"], ['/', 'Search'],

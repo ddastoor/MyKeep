@@ -39,6 +39,54 @@ test('AI stays hidden without a key', async ({ page }) => {
   await expect(page.getByTestId('editor-ai')).toHaveCount(0)
 })
 
+test('Ctrl+J opens the AI assistant (Add an AI key first), also from a note; the mic dictates', async ({ page }) => {
+  // A stand-in for the browser's speech recognition that "hears" two phrases.
+  await page.addInitScript(() => {
+    class FakeRec {
+      continuous = false; interimResults = false; lang = ''
+      onresult: ((e: unknown) => void) | null = null; onend: (() => void) | null = null; onerror: (() => void) | null = null
+      start() {
+        const said = (t: string, isFinal: boolean) => Object.assign([{ 0: { transcript: t }, isFinal }], {})
+        setTimeout(() => this.onresult?.({ resultIndex: 0, results: said('remind me', false) }), 50)
+        setTimeout(() => this.onresult?.({ resultIndex: 0, results: said('remind me to call mum', true) }), 100)
+      }
+      stop() { this.onend?.() }
+    }
+    Object.assign(window, { SpeechRecognition: FakeRec, webkitSpeechRecognition: FakeRec })
+  })
+  await fresh(page)
+  await page.keyboard.press('Control+j')
+  await expect(page.getByTestId('ai-setup')).toBeVisible()
+  await expect(page).toHaveURL(/#\/ai$/)
+
+  // From inside a note: what was typed is kept, then the AI screen opens.
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Groceries', 'Milk')
+  await card(page, 'Groceries').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await page.keyboard.press('Control+j')
+  await expect(page.getByTestId('note-editor')).toHaveCount(0)
+  await expect(page.getByTestId('ai-setup')).toBeVisible()
+  await page.goto('./#/notes')
+  await expect(card(page, 'Groceries')).toBeVisible()
+
+  // The ? list names it.
+  await page.keyboard.press('?')
+  await expect(page.getByTestId('shortcuts-dialog')).toContainText('AI assistant')
+  await page.keyboard.press('Control+j')
+  await expect(page.getByTestId('shortcuts-dialog')).toHaveCount(0)
+  await expect(page.getByTestId('ai-setup')).toBeVisible()
+
+  // Dictation fills the message box.
+  await mockGemini(page, [])
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Please')
+  await page.getByTestId('ai-mic').click()
+  await expect(page.getByTestId('ai-input')).toHaveValue('Please remind me to call mum')
+  await page.getByTestId('ai-mic').click()
+  await expect(page.getByTestId('ai-mic')).toHaveAttribute('aria-pressed', 'false')
+})
+
 test('assistant acts on a request, shows the note and can undo it', async ({ page }) => {
   await fresh(page)
   const sent = await mockGemini(page, [

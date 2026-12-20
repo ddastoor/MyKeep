@@ -638,7 +638,16 @@ kbd {
 .ai-source b, .ai-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-source span { font-size: 13px; }
 .ai-input { display: flex; gap: 6px; align-items: flex-end; position: sticky; bottom: 0; background: var(--bg, var(--surface)); padding: 8px 0; }
+.ai-input .ai-mic-on { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); animation: ai-mic-pulse 1.4s ease-in-out infinite; }
+@keyframes ai-mic-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .ai-input .ai-mic-on { animation: none; } }
 .ai-input textarea { flex: 1; width: auto; min-width: 0; resize: none; max-height: 180px; field-sizing: content; }
+/* Narrow screens: the message box gets its own row above the buttons (as on Android). */
+@media (max-width: 560px) {
+  .ai-input { flex-wrap: wrap; }
+  .ai-input textarea { order: -1; flex: 1 1 100%; width: 100%; }
+  .ai-input .btn.primary { margin-left: auto; }
+}
 .ai-thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
 .ai-thumb { position: relative; }
 .ai-thumb img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; display: block; }
