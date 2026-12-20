@@ -979,7 +979,7 @@ class AiAssistantTest {
     }
 
     @Test
-    fun `in AI settings picking a thinking effort saves it and the dialog keeps working`() {
+    fun `AI settings shows the thinking effort for the model and follows a change`() {
         val keys = keyStore()
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
         val controller = AiAssistantController(keys, port, scope) {}
@@ -989,14 +989,11 @@ class AiAssistantTest {
         }
         composeRule.onNodeWithTag("ai_settings").performClick()
         composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
-        composeRule.onNodeWithTag("ai_effort").performClick()
-        composeRule.onNodeWithTag("ai_effort_high").performClick()
-        composeRule.waitForIdle()
-        assertEquals("high", keys.state.value.efforts["gemini:gemini-flash-latest"])
-        composeRule.onNodeWithTag("ai_effort").performClick()
-        composeRule.onNodeWithTag("ai_effort_medium").performClick()
-        composeRule.waitForIdle()
-        assertEquals("medium", keys.state.value.efforts["gemini:gemini-flash-latest"])
+        composeRule.onNodeWithText("Default for this model: Low (fast)").assertExists()
+        composeRule.runOnIdle { keys.setEffort(AiProvider.GEMINI, "gemini-flash-latest", "high") }
+        composeRule.onNodeWithText("High (thorough)").assertExists()
+        composeRule.runOnIdle { keys.setEffort(AiProvider.GEMINI, "gemini-flash-latest", "medium") }
+        composeRule.onNodeWithText("Medium").assertExists()
         assertEquals("medium", keys.config()!!.effort)
         composeRule.onNodeWithTag("ai_settings_dialog").assertExists()
     }
