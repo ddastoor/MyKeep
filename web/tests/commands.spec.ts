@@ -61,6 +61,26 @@ test('Ctrl+K and Ctrl+Shift+A find commands too', async ({ page, isMobile }) => 
   await expect(page).toHaveURL(/#\/stats/)
 })
 
+test('Ctrl+K: typos find commands, shown apart from notes', async ({ page, isMobile }, info) => {
+  test.skip(isMobile, 'hardware keyboard')
+  await fresh(page)
+  await newTextNote(page, 'HP all in one info', 'imported from the old laptop')
+  await page.keyboard.press('Control+K')
+  await page.getByTestId('switcher-input').fill('imort keep')
+  const list = page.locator('#switcher-list')
+  await expect(page.getByTestId('switcher-command').first()).toContainText('Import from Google Keep')
+  await expect(page.getByTestId('switcher-command').first()).toContainText('command')
+  await page.getByTestId('switcher-input').fill('import')
+  await expect(list.locator('.se-section').first()).toHaveText('Commands')
+  await expect(list.locator('.se-section').nth(1)).toHaveText('Notes')
+  await shot(page, info, 'switcher_commands_and_notes')
+  // A note whose title has the text comes before weak command matches.
+  await page.getByTestId('switcher-input').fill('hp all')
+  await expect(page.getByTestId('switcher-row').first()).toBeVisible()
+  await page.getByTestId('switcher-input').press('Enter')
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+})
+
 test('every menu and create-menu entry can be found in the search bar', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'the phone drawer lists every page and action')
   await fresh(page)

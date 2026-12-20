@@ -131,5 +131,9 @@ class AppCommandsTest {
         assertEquals("go_trash", AppCommands.search("> trash").first().id)
         assertFalse(AppCommands.search("packing list beach").any { it.group == "Ask AI" })
         assertTrue(AppCommands.search("packing list beach", ai = true).any { it.group == "Ask AI" })
+        // Ctrl+K: commands above notes unless a note's title has the text and no command matches well.
+        assertTrue(AppCommands.commandsFirst("imort", AppCommands.search("imort"), listOf("HP all in one info")))
+        assertFalse(AppCommands.commandsFirst("imort", AppCommands.search("imort"), listOf("Imort family recipes")))
+        assertTrue(AppCommands.commandsFirst("trash", AppCommands.search("trash"), listOf("Trash day")))
     }
 }

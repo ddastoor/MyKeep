@@ -158,7 +158,56 @@ object AppCommands {
         if (qw.isNotEmpty() && qw.all { w -> all.any { it.startsWith(w) } }) return 400
         val hay = (listOf(t) + ks + normalize(c.group)).joinToString(" ")
         if (qw.isNotEmpty() && qw.all { hay.contains(it) }) return 200
+        // Typos, like IntelliJ: every word close to a word of the command ("imort keep", "staistics").
+        if (qw.isNotEmpty() && qw.all { w -> all.any { it.startsWith(w) } || closeTo(w, all) }) return 150
+        // Letters in order, close together ("imprt", "ntsly"), in the title or a keyword.
+        val squeezed = qw.joinToString("")
+        if (squeezed.length >= 3 && (listOf(t) + ks).any { compactSubsequence(squeezed, it) }) return 120
         return 0
+    }
+
+    /** Edit distance with swaps (optimal string alignment). */
+    fun editDistance(a: String, b: String): Int {
+        val d = Array(a.length + 1) { i -> IntArray(b.length + 1).also { it[0] = i } }
+        for (j in 1..b.length) d[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+            }
+        }
+        return d[a.length][b.length]
+    }
+
+    /** True when [w] (4+ letters) is one typo (two for 7+) from a word, or from the start of one. */
+    private fun closeTo(w: String, words: List<String>): Boolean {
+        if (w.length < 4) return false
+        val max = if (w.length >= 7) 2 else 1
+        return words.any { x -> editDistance(w, x) <= max || (x.length > w.length && editDistance(w, x.take(w.length)) <= max) }
+    }
+
+    /** [q]'s letters appear in [text] in order, within twice its length. */
+    private fun compactSubsequence(q: String, text: String): Boolean {
+        var start = text.indexOf(q[0])
+        while (start >= 0) {
+            var i = 0
+            var j = start
+            while (j < text.length && i < q.length && j - start < q.length * 2) { if (text[j] == q[i]) i++; j++ }
+            if (i == q.length) return true
+            start = text.indexOf(q[0], start + 1)
+        }
+        return false
+    }
+
+    /**
+     * Whether commands go above notes in Ctrl+K: when the best command matches well, or no note's
+     * title contains what was typed (then the notes found are weak, body or letter matches).
+     */
+    fun commandsFirst(query: String, commands: List<AppCommand>, noteTitles: List<String>): Boolean {
+        if (commands.isEmpty()) return false
+        val q = normalize(stripPrefix(query))
+        return score(commands.first(), q) >= 400 || noteTitles.none { normalize(it).contains(q) }
     }
 
     /** True when the query asks for commands only ("> theme"). */

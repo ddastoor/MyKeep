@@ -601,3 +601,41 @@ test('AI settings: the Model menu lists every chat model the key can use, and ta
   await page.getByRole('button', { name: 'Done' }).click()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!).model)).toBe('gemini-custom-tuned')
 })
+
+test('suggest a reorganisation: overview, a plan with a tick per step, only ticked steps run, undo', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Paris ideas', 'Louvre on Monday')
+  await newTextNote(page, 'Paris food', 'Try the crêpes')
+  let round = 0
+  let ids: string[] = []
+  let planResult: any = null
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = req.postDataJSON()
+    const last = () => body.contents.flatMap((c: any) => c.parts).filter((p: any) => p.functionResponse).pop().functionResponse.response
+    round++
+    if (round === 1) { await route.fulfill({ json: fn('organize_overview', {}) }); return }
+    if (round === 2) {
+      ids = last().result.untagged.notes.map((n: any) => n.id)
+      await route.fulfill({ json: fn('plan_steps', { steps: [{ step: 'Tag the 2 Paris notes with Travel/France', doable: true }, { step: 'Make a tag Someday', doable: true }] }) })
+      return
+    }
+    if (round === 3) { planResult = last().result; await route.fulfill({ json: fn('tag_notes', { ids, add: ['Travel/France'] }) }); return }
+    await route.fulfill({ json: text('Tagged your Paris notes. I left out the Someday tag as you asked.') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Suggest a reorganisation of my notes and tags')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-plan-step')).toHaveCount(2)
+  await expect(page.getByTestId('ai-approve')).toHaveText('Run all steps')
+  await page.getByTestId('ai-plan-step').nth(1).uncheck()
+  await expect(page.getByTestId('ai-approve')).toHaveText('Run 1 step')
+  await page.getByTestId('ai-approve').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Tagged Travel/France on 2 notes')
+  expect(planResult.do_now).toEqual(['Tag the 2 Paris notes with Travel/France'])
+  expect(planResult.user_unticked).toEqual(['Make a tag Someday'])
+  await settle(page)
+  await page.getByTestId('ai-undo').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Undone')
+})
