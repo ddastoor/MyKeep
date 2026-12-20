@@ -1,5 +1,5 @@
 import { ClipperPanel, InstallPanel } from './timeSavers'
-import { backupNow } from '../sync/googleExtras'
+import { backupNow, verifyBackupNow } from '../sync/googleExtras'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
@@ -363,7 +363,7 @@ export function ImportScreen() {
             try { const n = await importJsonBundle(f); store.toast(`Restored ${n} notes`) } catch { store.toast("That file isn't a MyKeep backup") }
           }} />
           <h3 style={{ marginTop: 18 }}>Markdown</h3>
-          <p className="muted">Every note as a Markdown file (Obsidian-friendly), with images and audio in an attachments folder.</p>
+          <p className="muted">Every note as a Markdown file (Obsidian-friendly), with images, recordings and videos in an attachments folder. Plain files any app can open, so your notes outlive MyKeep.</p>
           <button type="button" className="btn" onClick={async () => { const skipped = await exportMarkdownZip(); if (skipped) store.toast(`${skipped} locked note${skipped === 1 ? ' was' : 's were'} left out. Unlock them to include them.`) }}>
             <Icon name="download" size={18} /><span>Download Markdown .zip</span>
           </button>
@@ -564,6 +564,7 @@ function BackupPanel() {
   const settings = store.useStore((s) => s.settings)
   const [busy, setBusy] = useState(false)
   const [folderUrl, setFolderUrl] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
   return (
     <div className="panel" data-testid="backup-panel">
       <h3>Scheduled backups</h3>
@@ -586,8 +587,21 @@ function BackupPanel() {
             store.toast(msg)
           } finally { setBusy(false) }
         }}><Icon name="backup" size={18} /><span>{busy ? 'Backing up…' : 'Back up now'}</span></button>
+        <button type="button" className="btn" disabled={checking || !settings.lastBackupAt} data-testid="backup-verify" onClick={async () => {
+          setChecking(true)
+          try {
+            const r = await verifyBackupNow(true)
+            store.toast(r.message)
+          } catch (e) {
+            store.toast(e instanceof Error ? e.message : String(e))
+          } finally { setChecking(false) }
+        }}><Icon name="done_circle" size={18} /><span>{checking ? 'Checking…' : 'Check backup'}</span></button>
         {folderUrl && <a className="btn text" href={folderUrl} target="_blank" rel="noopener noreferrer">Open folder</a>}
       </div>
+      <h4 style={{ margin: '14px 0 4px' }}>Backup health check</h4>
+      <p className="muted small">Once a month MyKeep downloads the newest backup and test-restores it, without changing your notes, to make sure it could really bring them back.</p>
+      <p className="small" data-testid="backup-verify-status">Last verified: <strong>{settings.lastBackupVerifiedAt ? formatWhen(settings.lastBackupVerifiedAt) : 'never'}</strong>
+        {settings.lastBackupVerifyMessage ? <span className={settings.lastBackupVerifyOk ? '' : 'error-text'}> · {settings.lastBackupVerifyMessage}</span> : null}</p>
     </div>
   )
 }

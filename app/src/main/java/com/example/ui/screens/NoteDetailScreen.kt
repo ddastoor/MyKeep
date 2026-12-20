@@ -1526,6 +1526,32 @@ private fun NoteDetailContent(
                 }
             }
 
+            // Sensitive data alert (AI idea 46): found on the phone, only offered once an AI key is set up.
+            var sensitiveHidden by remember(noteId) { mutableStateOf(com.example.domain.SensitiveData.isDismissed(context, noteId)) }
+            val sensitiveKinds = remember(aiKeyState.configured, sensitiveHidden, currentDetails.note.isPrivate, currentDetails.note.isTrashed, titleDraft, bodyDraft, checklistDraft) {
+                if (!aiKeyState.configured || sensitiveHidden || currentDetails.note.isPrivate || currentDetails.note.isTrashed) emptyList()
+                else com.example.domain.SensitiveData.detect((listOf(titleDraft, bodyDraft) + checklistDraft.map { it.text }).joinToString("\n"))
+            }
+            if (sensitiveKinds.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("sensitive_alert"),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "This note seems to hold ${com.example.domain.SensitiveData.label(sensitiveKinds)}. Lock it so only you can open it?",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.setNoteLocked(noteId, locked = true) }, modifier = Modifier.testTag("sensitive_lock")) { Text("Lock") }
+                        TextButton(onClick = { com.example.domain.SensitiveData.dismiss(context, noteId); sensitiveHidden = true }, modifier = Modifier.testTag("sensitive_dismiss")) { Text("Not now") }
+                    }
+                }
+            }
+
             currentDetails.note.destructAt?.let { destructAt ->
                 if (!currentDetails.note.isTrashed) {
                     SelfDestructBanner(destructAt = destructAt, onKeep = { viewModel.keepNote(noteId) })
@@ -2128,6 +2154,7 @@ private fun NoteDetailContent(
                 },
                 onSetReminder = { at -> viewModel.setAiReminder(noteId, at) },
                 onNewNote = { title, body, items -> viewModel.createNoteFromAi(title, body, items, d.tags.map { it.id }) },
+                onReminderNotes = { list -> viewModel.createReminderNotesFromAi(list, titleDraft, d.tags.map { it.id }) },
                 onAskAssistant = {
                     viewModel.askAiAbout(noteId, titleDraft)
                     onOpenAiAssistant()

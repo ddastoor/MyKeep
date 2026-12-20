@@ -15,6 +15,8 @@ import androidx.compose.ui.text.TextLayoutResult
  *  - CLIPPED_TEXT: text that overflows its box without an ellipsis (cut off mid-glyph).
  *  - OFFSCREEN_ACTION: a clickable pushed outside the window, where no scroll container can reach it.
  *  - SQUEEZED_ACTION: a clickable crushed to a sliver (or zero width) by its siblings.
+ *  - UNLABELLED_ACTION: a clickable with no text or content description in it, so a screen reader
+ *    can only announce "button" (switches and checkboxes are left to the row they sit in).
  */
 object LayoutLint {
 
@@ -70,6 +72,12 @@ object LayoutLint {
             ) {
                 out += Violation("SQUEEZED_ACTION", "${describe(node)} is ${b.width.toInt()}x${b.height.toInt()}px")
             }
+            if (cfg.getOrNull(SemanticsActions.OnClick) != null && b.width > 0f && b.height > 0f && !isHidden(b, window) &&
+                cfg.getOrNull(SemanticsProperties.ToggleableState) == null && cfg.getOrNull(SemanticsProperties.Selected) == null &&
+                !hasLabel(node)
+            ) {
+                out += Violation("UNLABELLED_ACTION", "${describe(node)} at ${b.left.toInt()},${b.top.toInt()} (${b.width.toInt()}x${b.height.toInt()}px) has no text or content description")
+            }
             node.children.forEach { visit(it, hScroll, vScroll) }
         }
         visit(root, scrollX = false, scrollY = false)
@@ -84,6 +92,16 @@ object LayoutLint {
         val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult) ?: return null
         action.action?.invoke(results)
         return results.firstOrNull()
+    }
+
+    /** True when [node] or anything inside it gives a screen reader something to say. */
+    private fun hasLabel(node: SemanticsNode): Boolean {
+        val c = node.config
+        if (!c.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()) return true
+        if (c.getOrNull(SemanticsProperties.Text)?.any { it.text.isNotBlank() } == true) return true
+        if (c.getOrNull(SemanticsProperties.EditableText) != null) return true
+        if (c.getOrNull(SemanticsProperties.StateDescription)?.isNotBlank() == true) return true
+        return node.children.any { hasLabel(it) }
     }
 
     private fun describe(node: SemanticsNode): String {

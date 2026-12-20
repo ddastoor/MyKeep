@@ -267,6 +267,28 @@ fun MyKeepApp(
             }
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.screenToOpen.collect { screen ->
+            val route = when (screen) {
+                "notes", "reminders", "archive", "trash" -> Routes.HOME
+                "tags" -> Routes.TAGS
+                "templates" -> Routes.TEMPLATES
+                "vault" -> Routes.VAULT
+                "sync" -> Routes.SYNC
+                "duplicates" -> Routes.DUPLICATES
+                "timeline" -> Routes.TIMELINE
+                "dashboard" -> Routes.DASHBOARD
+                "habits" -> Routes.HABITS
+                "graph" -> Routes.GRAPH
+                "map" -> Routes.MAP
+                "stats" -> Routes.STATS
+                "shared_lists" -> Routes.SHARED_LISTS
+                else -> null
+            } ?: return@collect
+            if (route == Routes.HOME) navController.popBackStack(Routes.HOME, inclusive = false)
+            else navController.navigate(route) { popUpTo(Routes.HOME) }
+        }
+    }
 
     // A WhatsApp chat export shared to MyKeep: open Capture & expiry to import it.
     LaunchedEffect(Unit) {
@@ -779,6 +801,7 @@ fun MyKeepApp(
                         }
 
                         composable(Routes.AI) {
+                            val vaultSession by com.example.data.vault.VaultSession.state.collectAsStateWithLifecycle()
                             val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                             com.example.ai.AiAssistantScreen(
                                 keys = viewModel.aiKeys,
@@ -787,6 +810,12 @@ fun MyKeepApp(
                                 onBack = { navController.popBackStack() },
                                 onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
                                 onMessage = { viewModel.emitMessage(it) },
+                                onWriteJournal = { q -> viewModel.createJournalNote(q) { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = true)) } },
+                                vault = com.example.ai.AiVaultAccess(
+                                    hasPin = homeState.preferences.hasVaultPin,
+                                    unlocked = vaultSession.unlocked,
+                                    unlock = viewModel::verifyAndUnlockVault,
+                                ),
                             )
                         }
                         composable(Routes.GEMINI) {
@@ -857,6 +886,8 @@ fun MyKeepApp(
                                 onLockNow = viewModel::lockVaultSession,
                                 onClearPin = viewModel::clearVaultPin,
                                 onSetBiometricEnabled = viewModel::setBiometricEnabled,
+                                onMakeRecoveryKit = viewModel::createVaultRecoveryKit,
+                                onRecoverVault = viewModel::recoverVaultWithCode,
                             )
                         }
 

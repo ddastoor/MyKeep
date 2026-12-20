@@ -1580,6 +1580,20 @@ class MyKeepViewModel(
         }
     }
 
+    /** Makes a new vault recovery kit (the vault must be open) and returns its code to show once. */
+    suspend fun createVaultRecoveryKit(): String? {
+        val key = VaultSession.key ?: run { emitMessage("Unlock the vault first"); return null }
+        return preferencesRepository.createVaultRecovery(key)
+    }
+
+    /** Opens the vault with a recovery kit code and sets [newPin]. False when the code is wrong. */
+    suspend fun recoverVaultWithCode(code: String, newPin: String): Boolean {
+        val key = preferencesRepository.recoverVault(code, newPin) ?: return false
+        openVault(key)
+        emitMessage("Vault opened. Your new PIN is set.")
+        return true
+    }
+
     fun unlockVaultViaBiometric() {
         viewModelScope.launch {
             val key = preferencesRepository.biometricVaultKey()
@@ -1655,8 +1669,31 @@ class MyKeepViewModel(
 
     // AI assistant, bring your own key (see com.example.ai). Optional: nothing shows until a key is saved.
     val aiKeys: com.example.ai.AiKeyStore = com.example.ai.AiKeyStore.get(appContext)
-    private val aiPort = com.example.ai.RepositoryAiPort(repository) { noteId, at -> scheduleAiReminder(noteId, at) }
-    val aiAssistant = com.example.ai.AiAssistantController(aiKeys, aiPort, viewModelScope) { requestOpenNote(it) }
+    private val aiPort = com.example.ai.RepositoryAiPort(
+        repository,
+        scheduleReminder = { noteId, at -> scheduleAiReminder(noteId, at) },
+        markDone = { id -> whenDoneMutex.withLock { whenDoneRunner.markDone(id) }?.let { announceWhenDone(it) } },
+        loadSearches = { preferencesRepository.preferencesFlow.first().savedSearches },
+        storeSearches = { list -> preferencesRepository.setSavedSearches(list) },
+    )
+    val aiAssistant = com.example.ai.AiAssistantController(
+        aiKeys, aiPort, viewModelScope,
+        lockNote = { id -> preferencesRepository.preferencesFlow.first().hasVaultPin && repository.updateNoteFlags(listOf(id), isLocked = true) },
+        onMessage = { text, noteId -> if (noteId == null) emitMessage(text) else emitMessage(text, "Open") { requestOpenNote(noteId) } },
+        openScreen = { screen ->
+            when (screen) {
+                "notes" -> setSection(NavSection.NOTES)
+                "reminders" -> setSection(NavSection.REMINDERS)
+                "archive" -> setSection(NavSection.ARCHIVE)
+                "trash" -> setSection(NavSection.TRASH)
+            }
+            _screenToOpen.tryEmit(screen)
+        },
+    ) { requestOpenNote(it) }
+
+    private val _screenToOpen = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** App screens the assistant asked to show (names from AiTools.SCREENS). */
+    val screenToOpen: SharedFlow<String> = _screenToOpen.asSharedFlow()
 
     private suspend fun scheduleAiReminder(noteId: String, at: Long?) {
         if (at == null) {
@@ -1693,6 +1730,35 @@ class MyKeepViewModel(
             )
             repository.recordSnapshot(id, "Created by AI")
             emitMessage("Saved as a new note", actionLabel = "Open") { requestOpenNote(id) }
+        }
+    }
+
+    /** Prompted journaling: a "Journal · 20 Dec 2026" note, tagged Journal, starting with today's question. */
+    fun createJournalNote(question: String, onCreated: (String) -> Unit) {
+        viewModelScope.launch {
+            val tagIds = listOfNotNull(repository.ensureTagPath("Journal")?.id)
+            val day = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date())
+            val id = repository.createNote(title = "Journal · $day", body = "**$question**\n\n", noteType = NoteType.TEXT, tagIds = tagIds)
+            onCreated(id)
+        }
+    }
+
+    /** ✨ helpers (bills, medicines, services): one note per found date, each with its own reminder. */
+    fun createReminderNotesFromAi(reminders: List<Pair<String, Long>>, sourceTitle: String, tagIds: List<String>) {
+        viewModelScope.launch {
+            reminders.forEach { (what, at) ->
+                val id = repository.createNote(
+                    title = what,
+                    body = sourceTitle.trim().takeIf { it.isNotEmpty() }?.let { "From “$it”" }.orEmpty(),
+                    noteType = NoteType.TEXT,
+                    checklistItems = emptyList(),
+                    tagIds = tagIds,
+                )
+                repository.recordSnapshot(id, "Created by AI")
+                repository.setReminderTime(listOf(id), at)
+                scheduleAiReminder(id, at)
+            }
+            emitMessage(if (reminders.size == 1) "Added 1 reminder note" else "Added ${reminders.size} reminder notes")
         }
     }
 

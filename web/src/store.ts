@@ -42,10 +42,14 @@ export interface Settings {
   backupFolder: string
   lastBackupAt: number | null
   lastBackupError: string
+  /** The monthly backup health check: when it last ran, and what it found. */
+  lastBackupVerifiedAt: number | null
+  lastBackupVerifyOk: boolean
+  lastBackupVerifyMessage: string
 }
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false, savedSearches: [],
-  spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '',
+  spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '', lastBackupVerifiedAt: null, lastBackupVerifyOk: false, lastBackupVerifyMessage: '',
 }
 
 export type SyncStatus =
@@ -617,6 +621,15 @@ export async function markDone(id: string) {
   await applyWhenDone(n, Date.now())
 }
 
+/** Puts a note's when-done state back as in [before] (used by the assistant's Undo). */
+export async function restoreWhenDone(before: Note) {
+  const cur = state.stored.find((x) => x.id === before.id)
+  if (!cur) return
+  const f = { whenDone: before.whenDone ?? null, expiresAt: before.expiresAt ?? null, doneAt: before.doneAt ?? null, destructAt: before.destructAt ?? null }
+  if (cur.whenDone === f.whenDone && cur.expiresAt === f.expiresAt && cur.doneAt === f.doneAt && cur.destructAt === f.destructAt) return
+  await patchNotes([before.id], () => f)
+}
+
 /** Cancels a countdown; the when-done action is turned off so it doesn't start again. */
 export async function keepNote(id: string) {
   await patchNotes([id], () => ({ whenDone: null, destructAt: null }))
@@ -666,6 +679,18 @@ export async function mergeInto(primaryId: string, otherIds: string[]) {
   })
 }
 
+/** Copies attachments and their files under new ids, for a new note; the originals keep theirs. */
+export async function copyAttachments(list: Attachment[]): Promise<Attachment[]> {
+  const out: Attachment[] = []
+  for (const a of list) {
+    const copy = { ...a, id: uuid() }
+    const blob = await db.getBlob(a.id)
+    if (blob) await db.putBlob(copy.id, blob)
+    out.push(copy)
+  }
+  return out
+}
+
 /**
  * Smart merge: one new note from [ids] (oldest first, nothing dropped), with copies of their
  * attachments. The originals go to Trash unless [keepOriginals]. Locked and sensitive notes are
@@ -675,13 +700,7 @@ export async function mergeIntoNewNote(ids: string[], title: string, keepOrigina
   const notes = [...new Set(ids)].map(noteById).filter((n): n is Note => !!n && !n.isTrashed).sort((a, b) => a.createdAt - b.createdAt)
   if (notes.length < 2 || notes.some((n) => isPrivate(n))) return null
   const c = combine(notes, title)
-  const attachments: Attachment[] = []
-  for (const a of notes.flatMap((n) => n.attachments).sort((x, y) => x.createdAt - y.createdAt)) {
-    const copy = { ...a, id: uuid() }
-    const blob = await db.getBlob(a.id)
-    if (blob) await db.putBlob(copy.id, blob)
-    attachments.push(copy)
-  }
+  const attachments = await copyAttachments(notes.flatMap((n) => n.attachments).sort((x, y) => x.createdAt - y.createdAt))
   const merged = await createNote({
     title: title.trim(), body: c.body, noteType: c.noteType, colorKey: notes[0].colorKey, tagIds: c.tagIds,
     checklist: c.checklist.map((x, i) => newChecklistItem(x.text, { isChecked: x.isChecked, indentLevel: x.indentLevel, sortOrder: i })),
@@ -925,7 +944,7 @@ async function rewrapVaultIfOld(key: CryptoKey, pin: string) {
   const before = state.vaultMaterial
   if (!before || !vault.vaultNeedsRewrap(before)) return
   try {
-    const material = await vault.wrapVault(key, pin)
+    const material = await vault.wrapVault(key, pin, before)
     if (state.vaultMaterial === before) await setVaultMaterial(material)
   } catch { /* keep the old copy; it still opens */ }
 }
@@ -937,8 +956,29 @@ export async function changeVaultPin(oldPin: string, newPin: string): Promise<bo
   if (!state.vaultMaterial) return false
   const key = await vault.openVault(state.vaultMaterial, oldPin)
   if (!key) return false
-  await setVaultMaterial(await vault.wrapVault(key, newPin))
+  await setVaultMaterial(await vault.wrapVault(key, newPin, state.vaultMaterial))
   set({ vaultKey: key, vaultUnlocked: true })
+  return true
+}
+/**
+ * Makes a new recovery kit for the open vault and returns its code (shown once, for printing).
+ * Any earlier kit stops working here, and on other devices once they sync.
+ */
+export async function createRecoveryKit(): Promise<string | null> {
+  if (!state.vaultMaterial || !state.vaultKey) return null
+  const code = vault.newRecoveryCode()
+  await setVaultMaterial({ ...state.vaultMaterial, ...(await vault.wrapRecovery(state.vaultKey, code)) })
+  return code
+}
+/** Opens the vault with the recovery code and sets [newPin]. False when the code is wrong. */
+export async function recoverVault(code: string, newPin: string): Promise<boolean> {
+  const m = state.vaultMaterial
+  if (!m) return false
+  const key = await vault.openWithRecovery(m, code)
+  if (!key) return false
+  await setVaultMaterial(await vault.wrapVault(key, newPin, m))
+  set({ vaultKey: key, vaultUnlocked: true })
+  await refreshOpened()
   return true
 }
 /** Moves a note into (or out of) the vault. The vault must be unlocked. */

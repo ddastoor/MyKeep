@@ -29,6 +29,8 @@ object AiAgent {
             add("- Use only note ids that came from tool results.")
             add("- Reminder times are the user's local time, YYYY-MM-DDTHH:MM. \"Morning\" means 09:00, \"afternoon\" 14:00, \"evening\" 18:00 unless the user says otherwise.")
             add("- Locked notes are private and hidden from you. If asked about them, say they are locked.")
+            add("- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn't. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what's missing in one plain line, never \"unsupported function\".")
+            add("- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don't ask first in words. If the user says no, stop and say nothing changed.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
             add("- If the user asks something that isn't about their notes, just answer it.")
@@ -50,6 +52,7 @@ object AiAgent {
         images: List<AiImage> = emptyList(),
         context: Context? = null,
         now: Long = System.currentTimeMillis(),
+        confirm: AiConfirm? = null,
         onStep: (String) -> Unit = {},
     ): TurnResult {
         val system = systemPrompt(now, context)
@@ -63,7 +66,7 @@ object AiAgent {
             if (reply.toolCalls.isEmpty()) return TurnResult(added, reply.text.trim(), fx)
             val results = reply.toolCalls.map { call ->
                 onStep(stepLabel(call.name))
-                ToolResult(call.id, call.name, AiTools.run(call, port, fx))
+                ToolResult(call.id, call.name, AiTools.run(call, port, fx, confirm))
             }
             added += AiMessage.Tool(results)
         }
@@ -81,6 +84,28 @@ object AiAgent {
         "tag_notes" -> "Tagging…"
         "set_reminder" -> "Setting a reminder…"
         "organize_notes" -> "Organising…"
+        "merge_notes" -> "Merging notes…"
+        "split_note" -> "Splitting a note…"
+        "move_items" -> "Moving items…"
+        "plan_steps" -> "Planning…"
+        "checklist_tools" -> "Tidying a checklist…"
+        "note_tools" -> "Working on notes…"
+        "tag_tools" -> "Changing a tag…"
+        "trash_tools" -> "Emptying the trash…"
+        "note_history" -> "Looking at the history…"
+        "open_screen" -> "Opening…"
+        "template_tools" -> "Using templates…"
+        "repeat_tools" -> "Setting a repeat…"
+        "replace_text" -> "Finding and replacing…"
+        "daily_note" -> "Opening today's daily note…"
+        "habit_tools" -> "Checking your habits…"
+        "journal_entry" -> "Opening your journal…"
+        "random_note" -> "Picking a note…"
+        "pin_in_tag" -> "Pinning…"
+        "when_done" -> "Setting when done…"
+        "snooze_reminder" -> "Snoozing…"
+        "set_cover" -> "Setting the cover…"
+        "saved_searches" -> "Saved searches…"
         else -> "Working…"
     }
 
@@ -94,63 +119,159 @@ object AiAgent {
         "Summarise my meeting notes from this month",
     )
 
-    /** The prompt library: presets grouped by what they help with. Picking one sends it. Same list on the web (PROMPT_LIBRARY). */
-    val PROMPT_LIBRARY: List<Pair<String, List<String>>> = listOf(
-        "Plan my day" to listOf(
+    /** The prompt library: presets grouped by what they help with. Picking one sends it; one that ends in "…" goes into the box to finish first. Same list on the web (PROMPT_LIBRARY). */
+    val PROMPT_LIBRARY: List<BuiltInPromptGroup> = listOf(
+        BuiltInPromptGroup("plan", "Plan my day", listOf(
             "What do I have to do this week?",
             "What's due today or overdue?",
             "Give me a daily briefing: reminders, open to-dos and what I wrote recently",
             "Collect every unticked to-do from my notes into one checklist",
             "Make a plan for my week from my notes and to-dos",
             "What did I say I would do but never finished?",
-        ),
-        "Find & recall" to listOf(
+        )),
+        BuiltInPromptGroup("find", "Find & recall", listOf(
             "Find my notes about travel and show them",
             "What did I write most recently?",
             "Show my pinned notes",
             "Find notes with phone numbers, addresses or links and show them",
             "What did I write about last month?",
             "Find notes that look like duplicates of each other",
-        ),
-        "Summarise" to listOf(
+        )),
+        BuiltInPromptGroup("summarise", "Summarise", listOf(
             "Summarise my meeting notes from this month",
             "Summarise everything I wrote this week",
             "What topics do I write about most?",
             "Pull out the key decisions from my meeting notes",
             "What ideas have I noted but not acted on?",
             "Summarise my latest note in three bullet points",
-        ),
-        "Organise & tidy" to listOf(
+        )),
+        BuiltInPromptGroup("organise", "Organise & tidy", listOf(
             "Tag all my recipe notes with Cooking",
             "Suggest tags for my untagged notes and add them",
             "Archive notes I haven't changed in over a year",
             "Pin my three most important notes",
             "Move empty or near-empty notes to the trash",
             "Tag my shopping and grocery notes with Shopping",
-        ),
-        "Create" to listOf(
+        )),
+        BuiltInPromptGroup("create", "Create", listOf(
             "Make a packing list for a 3-day beach trip",
             "Make a grocery list for a week of healthy dinners",
             "Make a checklist for moving house",
             "Plan a 3-day weekend trip itinerary as a note",
             "Write a meal plan for this week as a note",
             "Start a journal entry for today with a few reflection questions",
-        ),
-        "Reminders" to listOf(
+        )),
+        BuiltInPromptGroup("reminders", "Reminders", listOf(
             "Remind me tomorrow at 8 to call the bank",
             "Remind me tonight at 9 to plan tomorrow",
             "Remind me on Friday at 5 to review my week",
             "Which reminders do I have coming up?",
             "Add reminders to my notes that mention a date or deadline",
             "Clear reminders that are already in the past",
-        ),
-        "Rewrite" to listOf(
+        )),
+        BuiltInPromptGroup("rewrite", "Rewrite", listOf(
             "Fix the spelling and grammar in my latest note",
             "Turn my latest note into a checklist of action items",
             "Translate my latest note into Spanish as a new note",
             "Make a 5-question quiz from my latest note",
             "Rewrite my latest note to be shorter and clearer",
             "Turn my latest meeting note into a follow-up email draft",
-        ),
+        )),
+        BuiltInPromptGroup("home", "Home & money", listOf(
+            "Plan a week of meals from my recipe notes, with a shopping list, as a new note",
+            "Check my expense notes: totals by category and where I'm overspending",
+            "Compare the prices I've noted for the same items and show where it's cheapest",
+            "Find bills in my notes that are due soon and add reminders",
+            "Find warranty, passport and insurance dates in my notes and remind me before they expire",
+            "Which home and car services are due? Check my maintenance notes and add reminders",
+            "Make a packing list for my next trip from what I packed on past trips",
+        )),
+        BuiltInPromptGroup("people", "People & family", listOf(
+            "What do I know about …",
+            "Suggest gift ideas from what my notes say about …",
+            "Whose birthdays are coming up, and what gift ideas do my notes suggest?",
+            "Find promises like \"I'll get back to you\" in my notes and remind me to follow up",
+            "Turn my latest school circular into dates, reminders and a checklist",
+            "Summarise the books and movies I've logged and suggest what to read or watch next",
+        )),
+        BuiltInPromptGroup("reflect", "Reflect & review", listOf(
+            "Reflect gently on my journal notes from the past week: mood, themes and one small suggestion",
+            "Ask me a journaling question for today and start a journal note for it",
+            "Suggest notes to archive because they're done or out of date, and ask before archiving",
+            "Write my year in review from this year's notes: highlights, goals and what I learned, as a new note",
+            "Explain my latest note in simpler words",
+            "Break my latest idea note into milestones and a checklist",
+            "Turn the pros and cons in my latest note into a scored decision table",
+        )),
+        // One preset for every action the assistant can take (AiActions, testdata/ai-actions.json).
+        BuiltInPromptGroup("actions", "Every app action", AiActions.presets()),
     )
+
+    /** A library prompt that ends in "…" needs a name or topic: it goes into the box instead of being sent. */
+    fun needsCompletion(prompt: String): Boolean = prompt.endsWith("…")
+
+    /** Prompted journaling (AI idea 39): one question a day, shown on the assistant's start screen. Same list on the web (JOURNAL_QUESTIONS). */
+    val JOURNAL_QUESTIONS: List<String> = listOf(
+        "What made you smile today?",
+        "What is one thing you are grateful for right now, and why?",
+        "What drained your energy today, and what gave you energy?",
+        "What is something you learned this week?",
+        "Who did you enjoy spending time with recently?",
+        "What is a small win you had today?",
+        "What is on your mind that you haven't said out loud?",
+        "What would make tomorrow a good day?",
+        "What are you looking forward to this month?",
+        "What is something you would like to let go of?",
+        "When did you feel most like yourself this week?",
+        "What is a worry you can set down for today?",
+        "What did you do today that your future self will thank you for?",
+        "What is a habit you would like to build, and what is the first tiny step?",
+        "What is something kind someone did for you recently?",
+        "What is something kind you could do for someone tomorrow?",
+        "What surprised you today?",
+        "What is a decision you are putting off, and what is holding you back?",
+        "How did you look after your body today?",
+        "What is a place that makes you feel calm?",
+        "What would you tell yourself from a year ago?",
+        "What are three words that describe today?",
+        "What is a goal you are proud of making progress on?",
+        "What challenged you today, and how did you handle it?",
+        "What is a memory you would like to keep from this week?",
+        "What is something you are curious about lately?",
+        "Who would you like to reconnect with?",
+        "What does a perfect ordinary day look like for you?",
+        "What is one thing you can simplify this week?",
+        "What are you proud of that nobody else noticed?",
+        "What did you read, watch or hear lately that stayed with you?",
+        "How are you really feeling right now?",
+        "What boundary would make your life easier?",
+        "What is something you want more of in your life?",
+        "What is something you want less of in your life?",
+        "If today had a title, what would it be?",
+        "What is a fear that turned out smaller than you expected?",
+        "What would you do this weekend if nothing was required of you?",
+        "What is a skill you would love to learn, and why?",
+        "What did you notice today that you usually miss?",
+    )
+
+    /** Today's question: the same all day, a different one tomorrow. */
+    fun journalQuestion(now: Long = System.currentTimeMillis()): String {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear(); set(c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH))
+        }
+        val day = Math.floorDiv(utc.timeInMillis, 86_400_000L)
+        return JOURNAL_QUESTIONS[Math.floorMod(day, JOURNAL_QUESTIONS.size.toLong()).toInt()]
+    }
+
+    /** A reply as it should be read aloud in voice mode: no Markdown marks, links or code. Same as the web's speakable(). */
+    fun speakable(text: String): String = text
+        .replace(Regex("```[\\s\\S]*?```"), " ")
+        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        .replace(Regex("(?m)^\\s*#{1,6}\\s+"), "")
+        .replace(Regex("(?m)^\\s*[-*•]\\s+"), "")
+        .replace(Regex("(?m)^\\s*\\|.*\\|\\s*$"), "")
+        .replace(Regex("[*_`~]"), "")
+        .replace(Regex("\\n{2,}"), "\n")
+        .trim()
 }

@@ -131,6 +131,54 @@ object DriveExtras {
         }.getOrThrow()
     }
 
+    /** The text of the newest backup file in [folder], with its name; null when there is none. */
+    private fun newestBackup(token: String, folder: String): Pair<String, String>? {
+        val parent = folderId(token, folder.ifBlank { BackupSchedule.DEFAULT_FOLDER })
+        val newest = q(token, "'$parent' in parents and trashed = false and name contains 'MyKeep backup'", orderBy = "createdTime desc")
+            .filter { it.second.startsWith("MyKeep backup ") && it.second.endsWith(".json") }
+            .maxByOrNull { it.second } ?: return null
+        client.newCall(Request.Builder().url("$API/${newest.first}?alt=media").header("Authorization", "Bearer $token").build()).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IllegalStateException("Couldn't download ${newest.second}: " + GoogleApiAuth.explainHttpError("Google Drive", res.code, body))
+            return newest.second to body
+        }
+    }
+
+    /**
+     * The backup health check: downloads the newest backup, test-restores it without saving
+     * anything, and records the outcome with today's date.
+     */
+    suspend fun verifyWithToken(context: Context, token: String): BackupSchedule.Verdict = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val prefs = UserPreferencesRepository(app)
+        val folder = prefs.preferencesFlow.first().backupFolder
+        val verdict = run {
+            val found = newestBackup(token, folder)
+                ?: return@run BackupSchedule.Verdict(false, "No backup found in “${folder.ifBlank { BackupSchedule.DEFAULT_FOLDER }}”. Tap Back up now first.")
+            val manager = GoogleDriveSyncManager(
+                repository = ConnectGraph.repository(app),
+                preferencesRepository = prefs,
+                attachmentsDir = File(app.filesDir, "attachments"),
+            )
+            val stats = manager.testRestore(found.second)
+                ?: return@run BackupSchedule.Verdict(false, "${found.first} is damaged and couldn't be restored. Back up now and check again.")
+            val live = ConnectGraph.repository(app).getAllNotesOnce().count { !it.note.isTrashed }
+            BackupSchedule.verdict(stats, live)
+        }
+        prefs.setBackupVerified(System.currentTimeMillis(), verdict.ok, verdict.message)
+        verdict
+    }
+
+    /** Runs the health check with a token that needs no consent screen. */
+    suspend fun verifyNow(context: Context): Result<BackupSchedule.Verdict> = runCatching {
+        val token = when (val auth = GoogleApiAuth.request(context.applicationContext, listOf(GoogleScopes.DRIVE_FILE))) {
+            is GoogleAuthResult.Token -> auth.accessToken
+            is GoogleAuthResult.NeedsConsent -> throw IllegalStateException("Google Drive needs your permission: open MyKeep and tap Check backup.")
+            is GoogleAuthResult.Failed -> throw IllegalStateException(auth.message)
+        }
+        verifyWithToken(context, token)
+    }
+
     /** Checks once a day whether a weekly backup is due; runs while the app is closed too. */
     fun scheduleWeeklyBackup(context: Context, enabled: Boolean) = runCatching {
         val wm = WorkManager.getInstance(context)
@@ -151,7 +199,11 @@ object DriveExtras {
 class WeeklyBackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val prefs = UserPreferencesRepository(applicationContext).preferencesFlow.first()
-        if (!prefs.backupWeekly || !BackupSchedule.isDue(prefs.lastBackupAt)) return Result.success()
-        return if (DriveExtras.backupNow(applicationContext).isSuccess) Result.success() else Result.retry()
+        if (!prefs.backupWeekly) return Result.success()
+        if (BackupSchedule.isDue(prefs.lastBackupAt) && DriveExtras.backupNow(applicationContext).isFailure) return Result.retry()
+        // The monthly health check; a failure to reach Drive is tried again tomorrow.
+        val after = UserPreferencesRepository(applicationContext).preferencesFlow.first()
+        if (BackupSchedule.isVerifyDue(after.lastBackupVerifiedAt, after.lastBackupAt)) DriveExtras.verifyNow(applicationContext)
+        return Result.success()
     }
 }

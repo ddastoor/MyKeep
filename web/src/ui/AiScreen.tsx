@@ -2,33 +2,56 @@
 // add one; nothing else in the app shows AI. With a key: a chat that can search, create, change,
 // tag, remind and organise notes in any language, with the notes it used shown as cards and an
 // Undo for everything each answer changed. Same screen on Android (AiAssistantScreen.kt).
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
+import { AiUsageBadge, AiUsageSettings } from './AiUsageMeter'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
-import { PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { journalQuestion, needsCompletion, runTurn, speakable, STARTER_PROMPTS } from '../ai/agent'
+import { resolveLibrary, usePromptLibrary } from '../ai/promptLibrary'
+import { PromptLibraryEditor } from './PromptLibraryEditor'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
-import { undoEffects, type TurnEffects } from '../ai/tools'
-import { storePort } from '../ai/storePort'
+import { undoEffects, type Approval, type TurnEffects } from '../ai/tools'
+import { ACTIONS, byUse, contextGroups, notePresetUse, searchPresets } from '../ai/actions'
+import { addWishes, clearWishes, removeWish, subscribeWishes, wishes } from '../ai/wishList'
+import { storePort, storePortWithLocked } from '../ai/storePort'
+import { PinDialog } from './VaultScreens'
 import { isPrivate, sortedChecklist } from '../model'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 import { ConfirmDialog, Dialog, openNote } from './common'
 import { CameraDialog, canUseCamera, prepareImage } from './media'
+import { AiToolsDialog } from './AiToolsDialog'
 
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
   | { id: number; kind: 'user'; text: string; images: number }
   | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean }
   | { id: number; kind: 'error'; text: string }
-interface Chat { history: AiMessage[]; entries: ChatEntry[]; busy: string | null }
+/** A change or plan waiting for the user's Apply or Cancel. */
+interface Pending { approval: Approval; resolve: (ok: boolean) => void }
+interface Chat {
+  history: AiMessage[]; entries: ChatEntry[]; busy: string | null; pending?: Pending | null
+  /** "Include locked notes": off by default, for this chat only. */
+  includeLocked?: boolean
+}
 let chat: Chat = { history: [], entries: [], busy: null }
 const chatListeners = new Set<() => void>()
 let nextId = 1
 function setChat(patch: Partial<Chat>) { chat = { ...chat, ...patch }; chatListeners.forEach((l) => l()) }
 function useChat(): Chat { return useSyncExternalStore((l) => { chatListeners.add(l); return () => chatListeners.delete(l) }, () => chat) }
-export function clearChat() { setChat({ history: [], entries: [], busy: null }) }
+export function clearChat() { answer(false); setChat({ history: [], entries: [], busy: null, includeLocked: false }) }
+/** Answers the approval card, if one is showing. */
+function answer(ok: boolean) {
+  const p = chat.pending
+  if (!p) return
+  setChat({ pending: null })
+  p.resolve(ok)
+}
+function askApproval(approval: Approval): Promise<boolean> {
+  return new Promise((resolve) => setChat({ pending: { approval, resolve } }))
+}
 vault.subscribe(() => { if (!vault.isUnlocked() && chat.entries.length) clearChat() })
 
 let controller: AbortController | null = null
@@ -56,16 +79,19 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
   setChat({ entries: [...chat.entries, userEntry], busy: 'Thinking…' })
   controller = new AbortController()
   try {
-    const r = await runTurn(cfg, chat.history, text, storePort, {
+    const r = await runTurn(cfg, chat.history, text, chat.includeLocked ? storePortWithLocked : storePort, {
       images, signal: controller.signal, context: context ?? undefined,
       onStep: (label) => setChat({ busy: label }),
+      confirm: askApproval,
     })
+    addWishes(r.effects.wishes, text)
     // Keep the conversation short enough to stay cheap: the last 30 messages.
     const history = [...chat.history, ...r.messages].slice(-30)
     while (history.length && history[0].role !== 'user') history.shift()
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
     setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
+    else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
     const err = e as Error
     setChat({ entries: [...chat.entries, { id: nextId++, kind: 'error', text: err.name === 'AbortError' ? 'Stopped.' : err.message }], busy: null })
@@ -78,16 +104,20 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
 export function AiScreen() {
   const ai = vault.useAiState()
   const [settings, setSettings] = useState(false)
+  const [tools, setTools] = useState(false)
   if (!ai.sealed) return <AiSetup />
   return (
     <div data-testid="ai-screen" className="ai-screen">
       <div className="row" style={{ alignItems: 'center', gap: 8 }}>
         <h1 className="page-title" style={{ flex: 1 }}>AI assistant</h1>
+        <AiUsageBadge />
+        {ai.unlocked && <button type="button" className="btn tonal" title="AI tools: digest, plan my day, tidy-up, expenses, smart search…" data-testid="ai-tools" onClick={() => setTools(true)}><Icon name="dashboard" size={18} />AI tools</button>}
         {ai.unlocked && <button type="button" className="icon-btn" aria-label="Lock the AI key" title="Lock" data-testid="ai-lock" onClick={() => vault.lock()}><Icon name="lock" /></button>}
         <button type="button" className="icon-btn" aria-label="AI settings" title="AI settings" data-testid="ai-settings" onClick={() => setSettings(true)}><Icon name="settings" /></button>
       </div>
       {ai.unlocked ? <AiChat /> : <AiUnlock />}
       {settings && <AiSettingsDialog onClose={() => setSettings(false)} />}
+      {tools && <AiToolsDialog onClose={() => setTools(false)} />}
     </div>
   )
 }
@@ -218,6 +248,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
           {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`} without use</option>)}
         </select>
       </label>
+      <AiUsageSettings provider={ai.sealed.provider} />
       {ai.prefs.savedPrompts.length > 0 && <>
         <h3 className="section-label">Saved prompts</h3>
         <div className="chips" style={{ flexWrap: 'wrap' }}>
@@ -229,6 +260,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
         {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
         <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
       </div>
+      <WishList />
       <p className="muted" style={{ fontSize: 13 }}>Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.</p>
       {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
         onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
@@ -284,9 +316,12 @@ function AiChat() {
   const cameraInput = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy, c.pending])
   const dictation = useDictation(text, setText)
+  const closeLibraryEditor = useCallback(() => setEditLibrary(false), [])
+  const voice = useVoiceMode(setText, context)
   const [presetsAt, setPresetsAt] = useState<HTMLElement | null>(null)
+  const [editLibrary, setEditLibrary] = useState(false)
 
   const addImages = async (files: Iterable<Blob>) => {
     const out: { img: AiImage; url: string }[] = []
@@ -308,15 +343,17 @@ function AiChat() {
       {context && <div className="chips"><span className="chip selected">About: {context.title}<button type="button" className="icon-btn sm" aria-label="Stop using this note" onClick={() => setContext(null)}><Icon name="close" size={16} /></button></span></div>}
       {!c.entries.length && (
         <div className="panel" style={{ marginTop: 8 }}>
-          <p style={{ marginTop: 0 }}>Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.</p>
+          <p style={{ marginTop: 0 }}>Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive, merge, split and tidy up. I ask before big changes, and every change can be undone.</p>
           <div className="chips" style={{ flexWrap: 'wrap' }}>
             {STARTER_PROMPTS.map((p) => <button key={p} type="button" className="chip" onClick={() => submit(p)}>{p}</button>)}
           </div>
         </div>
       )}
+      {!c.entries.length && <JournalCard onReflect={() => submit('Reflect gently on my journal notes from the past week: mood, themes and one small suggestion')} />}
       <div className="ai-messages" aria-live="polite">
         {c.entries.map((e) => <ChatBubble key={e.id} entry={e} />)}
-        {c.busy && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
+        {c.pending && <ApprovalCard pending={c.pending} />}
+        {c.busy && !c.pending && <div className="ai-bubble ai" data-testid="ai-busy"><span className="ai-dots" aria-hidden="true" /> {c.busy} <button type="button" className="btn text" onClick={() => controller?.abort()}>Stop</button></div>}
         <div ref={end} />
       </div>
       {ai.prefs.savedPrompts.length > 0 && (
@@ -337,6 +374,11 @@ function AiChat() {
         <button type="button" className={`chip ai-presets-btn${presetsAt ? ' selected' : ''}`} aria-haspopup="menu" aria-expanded={!!presetsAt}
           title="Prompt library: pick a preset and it runs" data-testid="ai-presets"
           onClick={(e) => setPresetsAt(presetsAt ? null : e.currentTarget)}><Icon name="toc" size={18} /> Presets</button>
+        {voice.available && (
+          <button type="button" className={`icon-btn${voice.on ? ' ai-mic-on' : ''}`} aria-pressed={voice.on}
+            aria-label={voice.on ? 'Stop voice conversation' : 'Voice conversation'} title={voice.on ? 'Stop voice conversation' : 'Voice conversation: talk hands-free and hear the answers'}
+            data-testid="ai-voice" onClick={() => { dictation.stop(); voice.toggle() }}><Icon name="volume" /></button>
+        )}
         {dictation.available && (
           <button type="button" className={`icon-btn${dictation.listening ? ' ai-mic-on' : ''}`} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? 'Stop dictating' : 'Dictate'} title={dictation.listening ? 'Stop dictating' : 'Dictate: speak your request'}
@@ -345,19 +387,31 @@ function AiChat() {
         <button type="button" className="icon-btn" aria-label="Save this prompt" title="Save this prompt for later" disabled={!text.trim()} onClick={() => { vault.savePrompt(text); store.toast('Prompt saved') }}><Icon name="bookmark_add" /></button>
         <button type="submit" className="btn primary" disabled={!!c.busy || (!text.trim() && !images.length)} data-testid="ai-send">Send</button>
       </form>
-      {c.entries.length > 0 && <div style={{ textAlign: 'right' }}><button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button></div>}
+      <div className="row" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <IncludeLockedToggle on={!!c.includeLocked} provider={providerInfo(ai.sealed!.provider).name} />
+        {c.entries.length > 0 && <button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button>}
+      </div>
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
-      {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
-        onPick={(p) => { setPresetsAt(null); setText(p); submit(p) }} />}
+      {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} noteType={context ? (store.noteById(context.noteId)?.noteType ?? null) : null} onClose={() => setPresetsAt(null)}
+        onPick={(p) => { setPresetsAt(null); if (needsCompletion(p)) { setText(p.slice(0, -1)); requestAnimationFrame(() => { const el = input.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }) } else { setText(p); submit(p) } }}
+        onEdit={() => { setPresetsAt(null); setEditLibrary(true) }} />}
+      {editLibrary && <PromptLibraryEditor onClose={closeLibraryEditor} />}
       {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
   )
 }
 
 // ---------------- Prompt library (presets grouped by topic; picking one sends it) ----------------
-function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onClose: () => void }) {
+function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose, noteType = null }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onEdit: () => void; onClose: () => void; noteType?: 'TEXT' | 'CHECKLIST' | null }) {
   const ref = useRef<HTMLDivElement>(null)
+  const [query, setQuery] = useState('')
+  const all = resolveLibrary(usePromptLibrary()).filter((x) => x.prompts.length > 0).map((x) => ({ ...x, prompts: byUse(x.prompts, (p) => p.text) }))
+  // Presets that fit the note the assistant was opened from come first.
+  const fit = contextGroups(noteType)
+  const suggested = fit.length ? [...new Set(ACTIONS.filter((a) => fit.includes(a.group)).map((a) => a.preset))].map((text): { text: string; builtIn: boolean; id?: string } => ({ text, builtIn: true })) : []
+  const groups = suggested.length ? [{ id: 'suggested', name: 'For this note', icon: 'sparkle', builtIn: true, prompts: suggested, hiddenCount: 0 }, ...all] : all
+  const found = searchPresets(all, query)
   const [group, setGroup] = useState(0)
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: -9999, left: -9999 })
   // Opens above the Presets button (where the room usually is), else below; never over the button.
@@ -388,7 +442,7 @@ function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElem
         bs[i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length]?.focus()
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (document.activeElement as HTMLElement)?.getAttribute('role') === 'tab') {
         e.preventDefault()
-        const n = PROMPT_LIBRARY.length
+        const n = groups.length
         const next = (group + (e.key === 'ArrowRight' ? 1 : n - 1)) % n
         setGroup(next)
         requestAnimationFrame(() => ref.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus())
@@ -398,21 +452,36 @@ function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElem
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('resize', onClose)
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', onClose) }
-  }, [anchor, group, onClose])
-  const g = PROMPT_LIBRARY[group]
+  }, [anchor, group, groups.length, onClose])
+  const g = groups[Math.min(group, groups.length - 1)]
   return createPortal(
     <div className="menu ai-prompt-lib" ref={ref} style={pos} data-testid="ai-presets-menu">
       <div className="ai-presets-head">Prompt library</div>
+      <input className="input" type="search" placeholder="Search presets" aria-label="Search presets" value={query} data-testid="ai-presets-search"
+        style={{ margin: '0 12px 6px', width: 'calc(100% - 24px)' }} onChange={(e) => setQuery(e.target.value)} />
+      {query.trim() ? (
+        <div role="menu" aria-label="Matching presets">
+          {found.length ? found.map((p) => (
+            <button key={p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => { notePresetUse(p.text); onPick(p.text) }}><span>{p.text}</span></button>
+          )) : <p className="muted small" style={{ margin: '4px 12px' }}>No preset matches.</p>}
+        </div>
+      ) : <>
       <div className="ai-presets-tabs" role="tablist" aria-label="Preset groups">
-        {PROMPT_LIBRARY.map((x, i) => (
-          <button key={x.group} type="button" role="tab" aria-selected={i === group} tabIndex={i === group ? 0 : -1}
-            className={`chip${i === group ? ' selected' : ''}`} onClick={() => setGroup(i)}><Icon name={x.icon} size={16} /> {x.group}</button>
+        {groups.map((x, i) => (
+          <button key={x.id} type="button" role="tab" aria-selected={x === g} tabIndex={x === g ? 0 : -1}
+            className={`chip${x === g ? ' selected' : ''}`} onClick={() => setGroup(i)}><Icon name={x.icon} size={16} /> {x.name}</button>
         ))}
       </div>
-      <div role="menu" aria-label={g.group}>
-        {g.prompts.map((p) => (
-          <button key={p} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => onPick(p)}><span>{p}</span></button>
-        ))}
+      {g ? (
+        <div role="menu" aria-label={g.name}>
+          {g.prompts.map((p) => (
+            <button key={p.id ?? p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => { notePresetUse(p.text); onPick(p.text) }}><span>{p.text}</span></button>
+          ))}
+        </div>
+      ) : <p className="muted small" style={{ margin: '4px 12px' }}>Every preset is hidden. Edit the library to add your own or show them again.</p>}
+      </>}
+      <div className="ai-presets-foot">
+        <button type="button" data-testid="ai-presets-edit" onClick={onEdit}><Icon name="edit" size={18} /> Edit library</button>
       </div>
       {disabled && <p className="muted small" style={{ margin: '4px 12px 8px' }}>Wait for the current answer to finish.</p>}
     </div>,
@@ -470,15 +539,89 @@ function useDictation(text: string, setText: (t: string) => void) {
   return { available: !!Ctor, listening, start, stop }
 }
 
+// ---------------- Voice conversation (hands-free; same as Android's) ----------------
+/**
+ * Talk to the assistant: it listens for one request, sends it, reads the answer aloud and listens
+ * again, until turned off or nothing is heard twice in a row.
+ */
+function useVoiceMode(setText: (t: string) => void, context: { noteId: string; title: string } | null) {
+  const Ctor = speechCtor()
+  const available = !!Ctor && typeof window !== 'undefined' && 'speechSynthesis' in window
+  const [on, setOn] = useState(false)
+  const active = useRef(false)
+  const rec = useRef<SpeechRec | null>(null)
+  const ctx = useRef(context)
+  ctx.current = context
+
+  const stop = () => {
+    active.current = false
+    setOn(false)
+    try { rec.current?.stop() } catch { /* already stopped */ }
+    rec.current = null
+    if (available) speechSynthesis.cancel()
+  }
+  const listenOnce = () => new Promise<string>((resolve) => {
+    if (!Ctor) { resolve(''); return }
+    const r = new Ctor()
+    r.continuous = false
+    r.interimResults = true
+    r.lang = navigator.language || 'en-US'
+    let heard = ''
+    r.onresult = (e) => {
+      let all = ''
+      for (let i = 0; i < e.results.length; i++) all += e.results[i][0].transcript
+      heard = all.trim()
+      setText(heard)
+    }
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { store.toast('Allow the microphone for this site to talk to the AI'); stop() } }
+    r.onend = () => { rec.current = null; resolve(heard) }
+    try { r.start(); rec.current = r } catch { resolve('') }
+  })
+  const speak = (t: string) => new Promise<void>((resolve) => {
+    const u = new SpeechSynthesisUtterance(t)
+    u.lang = navigator.language || 'en-US'
+    u.onend = () => resolve()
+    u.onerror = () => resolve()
+    speechSynthesis.cancel()
+    speechSynthesis.speak(u)
+  })
+  const converse = async () => {
+    let misses = 0
+    while (active.current) {
+      const said = await listenOnce()
+      if (!active.current) break
+      if (!said) {
+        if (++misses >= 2) { stop(); store.toast('Voice conversation stopped: nothing heard'); break }
+        continue
+      }
+      misses = 0
+      setText('')
+      await send(said, [], ctx.current)
+      if (!active.current) break
+      const last = chat.entries[chat.entries.length - 1]
+      if (last && last.kind !== 'user') await speak(speakable(last.text) || 'Done.')
+    }
+  }
+  const toggle = () => {
+    if (active.current) { stop(); return }
+    active.current = true
+    setOn(true)
+    void converse()
+  }
+  useEffect(() => () => { active.current = false; try { rec.current?.stop() } catch { /* ignore */ } if (available) speechSynthesis.cancel() }, [available])
+  return { available, on, toggle }
+}
+
 function ChatBubble({ entry }: { entry: ChatEntry }) {
   if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
   if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}</div>
   const fx = entry.effects
-  const changed = fx.before.length + fx.created.length > 0
+  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) + (fx.templatesCreated?.length ?? 0) + (fx.pinToggles?.length ?? 0) > 0 || !!fx.searchesBefore
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
+      {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}
       {fx.sources.length > 0 && <div className="ai-sources">{fx.sources.slice(0, 12).map((id) => <SourceCard key={id} id={id} />)}</div>}
       {changed && (
         <div style={{ marginTop: 6 }}>
@@ -495,6 +638,67 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   )
 }
 
+/**
+ * "Include locked notes" in the prompt box. Off by default. Turning it on shows what that means
+ * for privacy and asks for the vault PIN when the vault is locked; only notes that are unlocked
+ * right now are used. Same switch on Android.
+ */
+function IncludeLockedToggle({ on, provider }: { on: boolean; provider: string }) {
+  const vaultSetUp = store.useStore((s) => !!s.vaultMaterial)
+  const unlocked = store.useStore((s) => s.vaultUnlocked)
+  const [warn, setWarn] = useState(false)
+  const [pin, setPin] = useState(false)
+  const enable = () => { setWarn(false); if (vaultSetUp && !unlocked) setPin(true); else setChat({ includeLocked: true }) }
+  return (
+    <>
+      <label className="chip" style={{ cursor: 'pointer' }} title="Let the assistant read and change locked notes that are unlocked now" data-testid="ai-include-locked-label">
+        <input type="checkbox" checked={on} data-testid="ai-include-locked" onChange={(e) => { if (e.target.checked) setWarn(true); else setChat({ includeLocked: false }) }} />
+        <Icon name="lock" size={16} /> Include locked notes
+      </label>
+      {warn && <ConfirmDialog title="Include locked notes?" confirmLabel="Include them"
+        message={`For this chat, locked notes that are unlocked right now (the vault, or a note you opened with its own password) are sent to ${provider} when the assistant needs them, and it can change them. Free API tiers may keep what you send and use it to improve their models, so only do this with a paid key or if you're fine with that. Changed notes stay locked.`}
+        onClose={() => setWarn(false)} onConfirm={enable} />}
+      {pin && <PinDialog mode="unlock" onClose={() => setPin(false)} onSubmit={async (p) => { if (await store.unlockVault(p)) { setPin(false); setChat({ includeLocked: true }); return null } return 'Wrong PIN' }} />}
+    </>
+  )
+}
+
+/** Asks before a merge, split or move, or shows a plan with what can and can't be done. */
+function ApprovalCard({ pending }: { pending: Pending }) {
+  const a = pending.approval
+  const plan = a.kind === 'plan'
+  return (
+    <div className="ai-bubble ai" role="group" aria-label={a.title} data-testid="ai-approval">
+      <b>{a.title}</b>
+      {a.lines.length > 0 && <ul className="ai-actions">{a.lines.map((l, i) => <li key={i}>{plan ? l : `• ${l}`}</li>)}</ul>}
+      {!plan && <p className="muted small" style={{ margin: '4px 0' }}>You can undo it afterwards.</p>}
+      <div className="row" style={{ gap: 8, marginTop: 6 }}>
+        <button type="button" className="btn primary" onClick={() => answer(true)} data-testid="ai-approve">{plan ? 'Run the doable steps' : 'Apply'}</button>
+        <button type="button" className="btn text" onClick={() => answer(false)} data-testid="ai-decline">Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+/** Steps the assistant couldn't do, for deciding what to build next. */
+function WishList() {
+  const list = useSyncExternalStore(subscribeWishes, wishes)
+  return (
+    <>
+      <h3 className="section-label">AI wish list</h3>
+      {list.length === 0 ? <p className="muted small" data-testid="ai-wishes-empty">Things you ask for that the assistant can't do yet show up here.</p> : (
+        <div data-testid="ai-wishes">
+          <ul className="ai-actions">{list.map((w) => (
+            <li key={w.step} title={`Asked: ${w.request}`}>{w.step} <span className="muted small">· {new Date(w.at).toLocaleDateString()}</span>
+              <button type="button" className="icon-btn sm" aria-label={`Remove ${w.step}`} onClick={() => removeWish(w.step)}><Icon name="close" size={16} /></button></li>
+          ))}</ul>
+          <button type="button" className="btn text" onClick={() => clearWishes()}>Clear the wish list</button>
+        </div>
+      )}
+    </>
+  )
+}
+
 function SourceCard({ id }: { id: string }) {
   const n = store.useStore((s) => s.stored.find((x) => x.id === id))
   if (!n || isPrivate(n)) return null
@@ -505,5 +709,26 @@ function SourceCard({ id }: { id: string }) {
       <b>{n.title.trim() || 'Untitled'}</b>
       <span className="muted">{n.isTrashed ? 'In trash · ' : n.isArchived ? 'Archived · ' : ''}{preview}</span>
     </button>
+  )
+}
+
+/** Prompted journaling: today's question, written up as a journal note in one tap. Same card on Android. */
+function JournalCard({ onReflect }: { onReflect: () => void }) {
+  const q = journalQuestion()
+  const write = async () => {
+    const tag = await store.ensureTagPath('Journal')
+    const day = new Date().toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+    const n = await store.createNote({ title: `Journal · ${day}`, body: `**${q}**\n\n`, tagIds: tag ? [tag.id] : [] }, 'Journal question')
+    location.hash = `#/notes?note=${encodeURIComponent(n.id)}`
+  }
+  return (
+    <div className="panel" style={{ marginTop: 8 }} data-testid="ai-journal">
+      <h3 className="section-label" style={{ marginTop: 0 }}><Icon name="journal" size={16} /> Today's journal question</h3>
+      <p style={{ margin: '4px 0 8px', fontSize: 17 }}>{q}</p>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn tonal" onClick={() => void write()} data-testid="ai-journal-write"><Icon name="edit" size={18} />Write it</button>
+        <button type="button" className="btn text" onClick={onReflect}>Reflect on my week</button>
+      </div>
+    </div>
   )
 }

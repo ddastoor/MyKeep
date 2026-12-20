@@ -28,8 +28,12 @@ export interface AiPrefs {
   savedPrompts: string[]
   /** Thinking effort picked for each model, keyed "provider:model". */
   efforts: Record<string, string>
+  /** Make the weekly digest note by itself every Sunday (when the key is unlocked). */
+  weeklyDigest: boolean
+  /** When the last automatic weekly digest was made. */
+  lastDigestAt: number
 }
-export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [], efforts: {} }
+export const DEFAULT_PREFS: AiPrefs = { idleMinutes: 15, savedPrompts: [], efforts: {}, weeklyDigest: false, lastDigestAt: 0 }
 
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))

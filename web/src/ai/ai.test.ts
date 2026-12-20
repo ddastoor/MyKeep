@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { newChecklistItem, newNote, uuid, type Note, type Tag } from '../model'
+import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
-import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
-import { runTurn, systemPrompt } from './agent'
+import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
+import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
+import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
+import type { SavedSearch } from '../domain/timeSavers'
+import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
 
-function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[] } {
+function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Note[]; tagList: Tag[]; snapshots: string[]; versionList: Record<string, NoteVersion[]>; templateList: NoteTemplate[]; searchList: SavedSearch[] } {
   const p = {
     notesList: notes, tagList: tags, snapshots: [] as string[],
     notes: () => p.notesList,
@@ -30,6 +33,45 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
       return parent
     },
     snapshot: async (note: Note, label: string) => { p.snapshots.push(`${note.id}:${label}`) },
+    merge: async (primaryId: string, otherIds: string[]) => {
+      const others = p.notesList.filter((n) => otherIds.includes(n.id))
+      p.notesList = p.notesList.map((n) => n.id === primaryId ? { ...n, body: [n.body, ...others.map((o) => o.body)].join('\n\n') } : otherIds.includes(n.id) ? { ...n, isTrashed: true } : n)
+    },
+    copyAttachments: async (list: Attachment[]) => list.map((a) => ({ ...a, id: uuid() })),
+    versionList: {} as Record<string, NoteVersion[]>,
+    deleteForever: async (ids: string[]) => { p.notesList = p.notesList.filter((n) => !ids.includes(n.id)) },
+    updateTag: async (id: string, patch: { name?: string; parentId?: string | null }) => { p.tagList = p.tagList.map((t) => (t.id === id ? { ...t, ...patch } : t)) },
+    deleteTag: async (id: string) => {
+      const t = p.tagList.find((x) => x.id === id)
+      p.tagList = p.tagList.filter((x) => x.id !== id).map((x) => (x.parentId === id ? { ...x, parentId: t?.parentId ?? null } : x))
+      p.notesList = p.notesList.map((n) => ({ ...n, tagIds: n.tagIds.filter((x) => x !== id) }))
+    },
+    versions: async (noteId: string) => p.versionList[noteId] ?? [],
+    templateList: [] as NoteTemplate[],
+    templates: () => p.templateList,
+    saveTemplate: async (t: NoteTemplate) => { p.templateList = [...p.templateList, t] },
+    deleteTemplate: async (id: string) => { p.templateList = p.templateList.filter((t) => t.id !== id) },
+    togglePinInTag: async (noteId: string, tagId: string) => {
+      p.notesList = p.notesList.map((n) => (n.id === noteId ? { ...n, pinnedInTags: (n.pinnedInTags ?? []).includes(tagId) ? n.pinnedInTags.filter((x) => x !== tagId) : [...(n.pinnedInTags ?? []), tagId] } : n))
+    },
+    setWhenDone: async (id: string, choice: string, expiresAt: number | null) => {
+      p.notesList = p.notesList.map((n) => (n.id === id ? { ...n, whenDone: choice === 'KEEP' ? null : choice, expiresAt } : n))
+    },
+    markDone: async (id: string) => {
+      p.notesList = p.notesList.map((n) => (n.id === id ? { ...n, doneAt: 1, ...(n.whenDone === 'ARCHIVE' ? { isArchived: true } : {}) } : n))
+    },
+    restoreWhenDone: async (b: Note) => {
+      p.notesList = p.notesList.map((n) => (n.id === b.id ? { ...n, whenDone: b.whenDone, expiresAt: b.expiresAt, doneAt: b.doneAt, destructAt: b.destructAt } : n))
+    },
+    searchList: [] as SavedSearch[],
+    savedSearches: () => p.searchList,
+    setSavedSearches: async (list: SavedSearch[]) => { p.searchList = list },
+    journal: async () => { const n = newNote({ title: 'Journal' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true } },
+    dailyNote: async () => {
+      const d = p.notesList.find((n) => n.title === 'Today')
+      if (d) return { id: d.id, created: false }
+      const n = newNote({ title: 'Today', noteType: 'CHECKLIST' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true }
+    },
   }
   return p
 }
@@ -302,6 +344,9 @@ describe('AI note presets', () => {
     expect(url.searchParams.get('dates')).toBe('20270102T093000/20270102T103000')
     expect(url.searchParams.get('text')).toBe('Dentist')
     expect(mailtoUrl('Hi there', 'A & B')).toBe('mailto:?subject=Hi%20there&body=A%20%26%20B')
+    expect(PRESETS.filter((p) => p.group === 'Everyday helpers').map((p) => p.id)).toEqual(
+      ['replies', 'bills', 'expiry', 'medicine', 'recipe', 'explain', 'code', 'decision', 'breakdown', 'followups', 'cleanup', 'circular', 'maintenance'])
+    expect(buildPresetPrompt(presetById('recipe'), 'for 6 people', [])).toContain('Rewrite it for 6 people')
   })
 })
 
@@ -347,5 +392,380 @@ describe('AI key vault', () => {
     expect(vault.needsReseal(now)).toBe(false)
     expect(await vault.unseal(now, password)).toBe('AIzaOLD')
     vault.deleteKey()
+  })
+})
+
+describe('AI tools across notes', () => {
+  const DAY = 86_400_000
+  const now = new Date(2027, 2, 14, 10, 0).getTime() // a Sunday
+  it('gathers only readable notes, the right ones for each tool', () => {
+    const notes = [
+      newNote({ id: 'r', title: 'Dal recipe', body: 'Ingredients: 2 cups lentils, 1 tsp salt', updatedAt: now - DAY }),
+      newNote({ id: 'x', title: 'Bill', body: 'Paid ₹1,200 electricity', updatedAt: now - 2 * DAY }),
+      newNote({ id: 'l', title: 'Bank', body: 'Paid ₹9,999', isLocked: true, updatedAt: now }),
+      newNote({ id: 'u', title: '', body: 'call the plumber about the tap', updatedAt: now - 40 * DAY }),
+      newNote({ id: 'm', title: 'Last year', body: 'Holi with family', createdAt: new Date(2026, 2, 14, 9).getTime(), updatedAt: new Date(2026, 2, 14, 9).getTime() }),
+    ]
+    expect(gather('digest', notes, now).map((n) => n.id)).toEqual(['r', 'x'])
+    expect(gather('expenses', notes, now).map((n) => n.id)).toEqual(['x'])
+    expect(gather('titles', notes, now).map((n) => n.id)).toEqual(['u'])
+    expect(gather('memory', notes, now).map((n) => n.id)).toEqual(['m'])
+    expect(gather('grocery', notes, now, ['r', 'l']).map((n) => n.id)).toEqual(['r'])
+    expect(candidates('grocery', notes)[0].id).toBe('r')
+    expect(JSON.stringify(gather('tidy', notes, now))).not.toContain('9,999')
+    expect(buildContext('digest', gather('digest', notes, now), () => '', now)).toContain('[r] Dal recipe')
+  })
+  it('reads suggestions, keeping only known ids, and search filters', () => {
+    const r = parseWorkflowResult(JSON.stringify({ message: null, suggestions: [
+      { action: 'merge', ids: ['a', 'b'], reason: 'Same list' },
+      { action: 'archive', ids: ['zz'], reason: 'Unknown id' },
+      { action: 'title', ids: ['a'], value: 'Groceries', reason: 'List of food' },
+      { action: 'delete', ids: ['a'], reason: 'Never allowed' },
+    ], filters: { words: ['car'], from: '2026-03-01', to: '2026-03-31', type: 'banana' } }), new Set(['a', 'b']))!
+    expect(r.suggestions!.map((s) => s.action)).toEqual(['merge', 'title'])
+    expect(r.filters).toMatchObject({ words: ['car'], from: '2026-03-01', type: null, where: 'notes' })
+    const notes = [
+      newNote({ id: 'c1', title: 'Car service', createdAt: new Date(2026, 2, 10).getTime(), updatedAt: new Date(2026, 2, 10).getTime() }),
+      newNote({ id: 'c2', title: 'Car insurance', createdAt: new Date(2026, 5, 1).getTime(), updatedAt: new Date(2026, 5, 1).getTime() }),
+      newNote({ id: 'c3', title: 'Car secrets', isLocked: true, createdAt: new Date(2026, 2, 10).getTime(), updatedAt: new Date(2026, 2, 10).getTime() }),
+    ]
+    expect(applyFilters(r.filters!, notes, () => '').map((n) => n.id)).toEqual(['c1'])
+  })
+  it('approved suggestions run through the tools and undo together', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Milk', body: 'milk' }), newNote({ id: 'b', title: 'Milk 2', body: 'eggs' }), newNote({ id: 'c', title: '', body: 'x' })])
+    const fx = emptyEffects()
+    expect(await applySuggestion({ action: 'merge', ids: ['a', 'b'], value: null, from: null, color: null, reason: '' }, port, fx)).toBeNull()
+    expect(await applySuggestion({ action: 'title', ids: ['c'], value: 'Plumber', from: null, color: null, reason: '' }, port, fx)).toBeNull()
+    expect(port.notesList.find((n) => n.id === 'b')!.isTrashed).toBe(true)
+    expect(port.notesList.find((n) => n.id === 'c')!.title).toBe('Plumber')
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'b')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.id === 'a')!.body).toBe('milk')
+    expect(port.notesList.find((n) => n.id === 'c')!.title).toBe('')
+  })
+  it('the weekly digest is due once a week, from Sunday', () => {
+    expect(lastSunday(now)).toBe(new Date(2027, 2, 14).getTime())
+    expect(digestDue(true, 0, now)).toBe(true)
+    expect(digestDue(true, now - 3600_000, now)).toBe(false)
+    expect(digestDue(true, now - 2 * DAY, now)).toBe(true)
+    expect(digestDue(false, 0, now)).toBe(false)
+    expect(lastSunday(new Date(2027, 2, 17, 8).getTime())).toBe(new Date(2027, 2, 14).getTime())
+  })
+})
+
+describe('AI merge, split, move and plans', () => {
+  const att = (id: string, caption: string, createdAt = 1): Attachment => ({ id, type: 'IMAGE', caption, mimeType: 'image/jpeg', durationMs: 0, createdAt, transcript: '' })
+  const yes = (log: Approval[]) => async (a: Approval) => { log.push(a); return true }
+
+  it('merges notes into a new one with items, ticks, images and tags, trashes the originals, and undoes', async () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Groceries', noteType: 'CHECKLIST', createdAt: 1, tagIds: ['t1'], checklist: [newChecklistItem('Milk', { isChecked: true }), newChecklistItem('Eggs', { sortOrder: 1 })], attachments: [att('i1', 'receipt')] }),
+      newNote({ id: 'b', title: 'More groceries', noteType: 'CHECKLIST', createdAt: 2, tagIds: ['t2'], checklist: [newChecklistItem('eggs'), newChecklistItem('Bread', { sortOrder: 1 })] }),
+    ])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'], title: 'Shopping' }), port, fx, yes(asked)) as { merged: { id: string } }
+    expect(asked[0].title).toContain('Merge 2 notes')
+    const m = port.notesList.find((n) => n.id === r.merged.id)!
+    expect(m.title).toBe('Shopping')
+    expect(m.checklist.map((c) => [c.text, c.isChecked])).toEqual([['Milk', true], ['Eggs', false], ['Bread', false]])
+    expect(m.attachments).toHaveLength(1)
+    expect(m.attachments[0].id).not.toBe('i1')
+    expect(m.tagIds.sort()).toEqual(['t1', 't2'])
+    expect(port.notesList.filter((n) => n.isTrashed).map((n) => n.id).sort()).toEqual(['a', 'b'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isTrashed).toBe(false)
+    expect(port.notesList.find((n) => n.id === m.id)!.isTrashed).toBe(true)
+  })
+
+  it('changes nothing when the user declines, and never merges locked notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' }), newNote({ id: 'p', title: 'Secret', isLocked: true })])
+    const fx = emptyEffects()
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx, async () => false) as { declined: boolean }
+    expect(r.declined).toBe(true)
+    expect(port.notesList).toHaveLength(3)
+    const locked = await runTool(call('merge_notes', { ids: ['a', 'p'] }), port, fx, async () => true) as { error: string }
+    expect(locked.error).toMatch(/locked/)
+    expect(JSON.stringify(locked)).not.toContain('Secret')
+  })
+
+  it('splits a note into parts keeping ticks and every image', async () => {
+    const port = fakePort([newNote({ id: 'x', title: 'Weekend', noteType: 'CHECKLIST', colorKey: 'BLUE', tagIds: ['t'], checklist: [newChecklistItem('Buy milk', { isChecked: true }), newChecklistItem('Call mum', { sortOrder: 1 })], attachments: [att('i1', 'a'), att('i2', 'b')] })])
+    const fx = emptyEffects()
+    const r = await runTool(call('split_note', { id: 'x', parts: [{ title: 'Shopping', items: ['Buy milk'] }, { title: 'Calls', items: ['Call mum'], attachments: [1] }] }), port, fx, yes([])) as { created: { id: string }[] }
+    const [a, b] = r.created.map((c) => port.notesList.find((n) => n.id === c.id)!)
+    expect(a.checklist[0]).toMatchObject({ text: 'Buy milk', isChecked: true })
+    expect(a.attachments.map((x) => x.caption)).toEqual(['a'])
+    expect(b.attachments.map((x) => x.caption)).toEqual(['b'])
+    expect(b.colorKey).toBe('BLUE')
+    expect(b.tagIds).toEqual(['t'])
+    expect(port.notesList.find((n) => n.id === 'x')!.isTrashed).toBe(true)
+  })
+
+  it('moves items, text and images between notes, and undo puts them back', async () => {
+    const from = newNote({ id: 'f', title: 'Inbox', body: 'Intro\n\nMove this part\n\nEnd', noteType: 'CHECKLIST', checklist: [newChecklistItem('Paint fence', { isChecked: true }), newChecklistItem('Pay rent', { sortOrder: 1 })], attachments: [att('i1', 'photo')] })
+    const to = newNote({ id: 't', title: 'House', noteType: 'CHECKLIST', checklist: [newChecklistItem('Fix tap')] })
+    const port = fakePort([from, to])
+    const fx = emptyEffects()
+    await runTool(call('move_items', { from: 'f', to: 't', items: ['fence'], text: 'Move this part', attachments: [0] }), port, fx, yes([]))
+    const f = port.notesList.find((n) => n.id === 'f')!
+    const t = port.notesList.find((n) => n.id === 't')!
+    expect(f.checklist.map((c) => c.text)).toEqual(['Pay rent'])
+    expect(f.body).toBe('Intro\n\nEnd')
+    expect(f.attachments).toHaveLength(0)
+    expect(t.checklist.map((c) => [c.text, c.isChecked])).toEqual([['Fix tap', false], ['Paint fence', true]])
+    expect(t.body).toBe('Move this part')
+    expect(t.attachments.map((x) => x.id)).toEqual(['i1'])
+    expect(port.snapshots).toEqual(['f:Before AI', 't:Before AI'])
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'f')!.attachments).toHaveLength(1)
+    expect(port.notesList.find((n) => n.id === 't')!.checklist).toHaveLength(1)
+  })
+
+  it('a plan marks steps, puts the ones it can\'t do on the wish list, and covers the later changes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A' }), newNote({ id: 'b', title: 'B' })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('plan_steps', { steps: [{ step: 'Merge A and B', doable: true }, { step: 'Email it to Sam', doable: false, why_not: 'the app can\'t send email', workaround: 'Draft the email as a note' }, { step: 'Print it', doable: false }] }), port, fx, yes(asked)) as { approved: boolean; do_now: string[]; skip: string[] }
+    expect(asked[0].kind).toBe('plan')
+    expect(asked[0].title).toBe('I can do 2 of 3 steps')
+    expect(asked[0].lines[1]).toMatch(/^✗ Email it to Sam/)
+    expect(r.do_now).toEqual(['Merge A and B', 'Draft the email as a note'])
+    expect(r.skip).toEqual(['Print it'])
+    expect(fx.wishes).toEqual(['Email it to Sam', 'Print it'])
+    await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx, yes(asked))
+    expect(asked).toHaveLength(1)
+    const none = await runTool(call('plan_steps', { steps: [{ step: 'Order pizza', doable: false }] }), port, emptyEffects(), yes(asked)) as { approved: boolean }
+    expect(none.approved).toBe(false)
+    expect(asked).toHaveLength(1)
+  })
+
+  it('with Include locked notes on, unlocked locked notes can be used, stay locked when merged, and password notes are never merged', async () => {
+    const notes = [
+      newNote({ id: 'a', title: 'Trip budget', body: 'flights', isLocked: true }),
+      newNote({ id: 'b', title: 'Trip hotels', body: 'hotel' }),
+      newNote({ id: 's', title: 'Trip passwords', body: 'pw', sensitiveKey: 'k' }),
+      newNote({ id: 'c', title: 'Trip sealed', body: 'still locked', isLocked: true }),
+    ]
+    const port = Object.assign(fakePort(notes), { canUsePrivate: (n: Note) => n.id !== 'c' })
+    expect(searchNotes(port, { query: 'trip' }).notes.map((n) => n.id).sort()).toEqual(['a', 'b', 's'])
+    expect(searchNotes(port, { query: 'trip' }).locked_notes_not_searched).toBe(1)
+    const fx = emptyEffects()
+    const r = await runTool(call('merge_notes', { ids: ['a', 'b'] }), port, fx) as { merged: { id: string } }
+    expect(port.notesList.find((n) => n.id === r.merged.id)!.isLocked).toBe(true)
+    const pw = await runTool(call('merge_notes', { ids: [r.merged.id, 's'] }), port, fx) as { error: string }
+    expect(pw.error).toMatch(/own password/)
+    expect(((await runTool(call('get_note', { id: 'c' }), port, fx)) as { error: string }).error).toMatch(/locked/)
+    expect(searchNotes(fakePort(notes), { query: 'trip' }).notes.map((n) => n.id)).toEqual(['b'])
+  })
+})
+
+describe('voice conversation', () => {
+  it('reads replies without Markdown marks', () => {
+    expect(speakable('## Today\n- **Call** the [bank](https://x.y)\n- Pay `rent`')).toBe('Today\nCall the bank\nPay rent')
+  })
+
+})
+
+describe('AI app actions', () => {
+  it('tidies a checklist and undoes it', async () => {
+    const port = fakePort([newNote({ id: 'l', title: 'Shop', noteType: 'CHECKLIST', checklist: [newChecklistItem('pears', { isChecked: true }), newChecklistItem('apples', { sortOrder: 1 }), newChecklistItem('Bread', { sortOrder: 2, isChecked: true })] })])
+    const fx = emptyEffects()
+    await runTool(call('checklist_tools', { id: 'l', action: 'sort_az' }), port, fx)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['apples', 'Bread', 'pears'])
+    await runTool(call('checklist_tools', { id: 'l', action: 'delete_checked' }), port, fx)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['apples'])
+    await undoEffects(fx, port)
+    expect(sortedChecklist(port.notesList[0]).map((c) => c.text)).toEqual(['pears', 'apples', 'Bread'])
+  })
+
+  it('duplicates a note with its images, and locks notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Plan', body: 'x', attachments: [{ id: 'i', type: 'IMAGE', caption: '', mimeType: '', durationMs: 0, createdAt: 0, transcript: '' }] })])
+    const fx = emptyEffects()
+    const r = await runTool(call('note_tools', { ids: ['a'], action: 'duplicate' }), port, fx) as { created: { id: string }[] }
+    const copy = port.notesList.find((n) => n.id === r.created[0].id)!
+    expect(copy.title).toBe('Plan (Copy)')
+    expect(copy.attachments[0].id).not.toBe('i')
+    await runTool(call('note_tools', { ids: ['a'], action: 'lock' }), port, fx)
+    expect(port.notesList.find((n) => n.id === 'a')!.isLocked).toBe(true)
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.isLocked).toBe(false)
+  })
+
+  it('renames and moves tags with undo; deleting a tag or notes for good asks first', async () => {
+    const tags: Tag[] = [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }, { id: 'p', name: 'Proj', parentId: null, colorHex: 0, createdAt: 0 }]
+    const port = fakePort([newNote({ id: 'a', title: 'A', tagIds: ['p'] }), newNote({ id: 't', title: 'Old', isTrashed: true }), newNote({ id: 'k', title: 'Secret', isTrashed: true, isLocked: true })], tags)
+    const fx = emptyEffects()
+    await runTool(call('tag_tools', { action: 'rename', tag: 'Proj', name: 'Projects' }), port, fx)
+    await runTool(call('tag_tools', { action: 'move', tag: 'Projects', parent: 'Work' }), port, fx)
+    expect(port.tagPath('p')).toBe('Work › Projects')
+    await undoEffects(fx, port)
+    expect(port.tagPath('p')).toBe('Proj')
+    const asked: Approval[] = []
+    const no = await runTool(call('tag_tools', { action: 'delete', tag: 'Proj' }), port, emptyEffects(), async (x) => { asked.push(x); return false }) as { declined: boolean }
+    expect(no.declined).toBe(true)
+    expect(port.tagList).toHaveLength(2)
+    const fx2 = emptyEffects()
+    fx2.planApproved = true
+    await runTool(call('trash_tools', { action: 'empty_trash' }), port, fx2, async (x) => { asked.push(x); return true })
+    expect(asked.map((x) => x.title)).toEqual(['Delete the tag Proj?', 'Delete 1 note for good?'])
+    expect(port.notesList.map((n) => n.id).sort()).toEqual(['a', 'k'])
+    expect(fx2.permanent).toHaveLength(1)
+  })
+
+  it('lists and restores versions, and opens screens', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Now', body: 'new' })])
+    port.versionList.a = [{ id: 'v', noteId: 'a', titleSnapshot: 'Then', bodySnapshot: 'old', checklistJsonSnapshot: '[]', changeLabel: 'Edited', savedAt: 1 }]
+    const fx = emptyEffects()
+    const l = await runTool(call('note_history', { id: 'a', action: 'list' }), port, fx) as { versions: { version: number }[] }
+    expect(l.versions[0].version).toBe(1)
+    await runTool(call('note_history', { id: 'a', action: 'restore', version: 1 }), port, fx)
+    expect(port.notesList[0].body).toBe('old')
+    await runTool(call('open_screen', { screen: 'trash' }), port, fx)
+    expect(fx.screen).toBe('trash')
+  })
+})
+
+describe('every AI action has an entry and a preset (testdata/ai-actions.json)', () => {
+  const choices = (t: (typeof TOOLS)[number]): string[] | null => {
+    const props = (t.parameters as { properties: Record<string, { enum?: string[] }> }).properties
+    return props.action?.enum ?? props.screen?.enum ?? null
+  }
+  it('covers every tool and every action, and nothing else', () => {
+    const want = TOOLS.flatMap((t) => choices(t)?.map((a) => `${t.name}:${a}`) ?? [t.name]).sort()
+    const have = ACTIONS.map((a) => (a.action ? `${a.tool}:${a.action}` : a.tool)).sort()
+    expect(have).toEqual(want)
+  })
+  it('gives every action a preset in a known group, and the library shows them all', () => {
+    for (const a of ACTIONS) {
+      expect(a.preset.trim().length, a.tool).toBeGreaterThan(5)
+      expect(ACTION_GROUPS).toContain(a.group)
+    }
+    expect(PROMPT_LIBRARY.find((g) => g.id === 'actions')!.prompts).toEqual(actionPresets())
+  })
+  it('finds presets by words and sorts the most used first', () => {
+    const groups = [{ prompts: [{ text: 'Sort my grocery list A to Z' }, { text: 'Empty my trash' }] }]
+    expect(searchPresets(groups, 'grocery sort').map((p) => p.text)).toEqual(['Sort my grocery list A to Z'])
+    notePresetUse('Empty my trash')
+    expect(byUse(groups[0].prompts, (p) => p.text)[0].text).toBe('Empty my trash')
+    expect(contextGroups('CHECKLIST')).toContain('Checklists')
+  })
+})
+
+describe('AI app actions, batch 2', () => {
+  it('uses and saves templates, and undo removes what it made', async () => {
+    const port = fakePort([newNote({ id: 'w', title: 'Week plan', body: 'Mon', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gym', { isChecked: true })] })])
+    port.templateList = [{ id: 't', name: 'Meeting notes', description: '', category: 'Work', defaultTitle: 'Meeting', defaultBody: 'Agenda', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'BLUE', isBuiltIn: true }]
+    const fx = emptyEffects()
+    const r = await runTool(call('template_tools', { action: 'use', name: 'meeting' }), port, fx) as { created: { id: string } }
+    expect(port.notesList.find((n) => n.id === r.created.id)!.body).toBe('Agenda')
+    await runTool(call('template_tools', { action: 'save', id: 'w', name: 'Weekly' }), port, fx)
+    expect(JSON.parse(port.templateList[1].defaultChecklistJson)[0]).toMatchObject({ text: 'Gym', isChecked: false })
+    await undoEffects(fx, port)
+    expect(port.templateList).toHaveLength(1)
+  })
+
+  it('sets a weekly repeat, resets now and turns it off', async () => {
+    const port = fakePort([newNote({ id: 'l', title: 'Chores', noteType: 'CHECKLIST', checklist: [newChecklistItem('Bins', { isChecked: true })] })])
+    const fx = emptyEffects()
+    await runTool(call('repeat_tools', { id: 'l', action: 'weekly', day: 'Monday' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBe('WEEKLY:2')
+    expect(fx.actions[0]).toContain('every Monday')
+    await runTool(call('repeat_tools', { id: 'l', action: 'reset_now' }), port, fx)
+    expect(port.notesList[0].checklist[0].isChecked).toBe(false)
+    await runTool(call('repeat_tools', { id: 'l', action: 'off' }), port, fx)
+    expect(port.notesList[0].recurrenceRule).toBeNull()
+  })
+
+  it('finds and replaces across notes after asking, never in locked notes, and undoes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Call Bob', body: 'bob said hi' }), newNote({ id: 'b', title: 'List', noteType: 'CHECKLIST', checklist: [newChecklistItem('Gift for Bob')] }), newNote({ id: 'k', title: 'Bob secret', isLocked: true })])
+    const fx = emptyEffects()
+    const asked: Approval[] = []
+    const r = await runTool(call('replace_text', { find: 'bob', replace: 'Robert' }), port, fx, async (x) => { asked.push(x); return true }) as { notes: number; matches: number }
+    expect(r).toEqual({ notes: 2, matches: 3 })
+    expect(asked[0].title).toContain('in 2 notes')
+    expect(port.notesList.find((n) => n.id === 'a')!.body).toBe('Robert said hi')
+    expect(port.notesList.find((n) => n.id === 'k')!.title).toBe('Bob secret')
+    await undoEffects(fx, port)
+    expect(port.notesList.find((n) => n.id === 'a')!.title).toBe('Call Bob')
+  })
+
+  it('opens today\'s daily note, making it once', async () => {
+    const port = fakePort([])
+    const fx = emptyEffects()
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(true)
+    expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(false)
+    expect(fx.open).toBeTruthy()
+  })
+})
+
+describe('AI app actions, batch 3', () => {
+  it('adds, lists and ticks habits, and opens a random note', async () => {
+    const port = fakePort([newNote({ id: 'n', title: 'Idea' })])
+    const fx = emptyEffects()
+    const r = await runTool(call('habit_tools', { action: 'add', name: 'Walk' }), port, fx) as { added: { id: string } }
+    await runTool(call('habit_tools', { action: 'tick', id: r.added.id }), port, fx)
+    const l = await runTool(call('habit_tools', { action: 'list' }), port, fx) as { habits: { name: string; done_today: boolean; streak: number }[] }
+    expect(l.habits).toEqual([expect.objectContaining({ name: 'Walk', done_today: true, streak: 1 })])
+    await runTool(call('random_note', {}), port, fx)
+    expect(fx.open).toBe('n')
+    await runTool(call('journal_entry', {}), port, fx)
+    expect(fx.created).toHaveLength(2)
+  })
+})
+
+describe('AI app actions, batch 4', () => {
+  it('pins a note in a tag and undo unpins it', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Top', tagIds: ['w'] })], [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }])
+    const fx = emptyEffects()
+    await runTool(call('pin_in_tag', { id: 'a', tag: 'Work', pinned: true }), port, fx)
+    expect(port.notesList[0].pinnedInTags).toEqual(['w'])
+    await undoEffects(fx, port)
+    expect(port.notesList[0].pinnedInTags).toEqual([])
+  })
+})
+
+describe('AI app actions, batch 5', () => {
+  it('sets what happens when done, marks done, and undo puts it all back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Trip' })])
+    const fx = emptyEffects()
+    await runTool(call('when_done', { id: 'a', action: 'archive', ends: '2030-01-02' }), port, fx)
+    expect(port.notesList[0].whenDone).toBe('ARCHIVE')
+    expect(port.notesList[0].expiresAt).not.toBeNull()
+    await runTool(call('when_done', { id: 'a', action: 'mark_done' }), port, fx)
+    expect(port.notesList[0].isArchived).toBe(true)
+    await undoEffects(fx, port)
+    expect(port.notesList[0]).toMatchObject({ whenDone: null, expiresAt: null, doneAt: null, isArchived: false })
+  })
+  it('snoozes reminders and sets covers, never on locked notes', async () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Call', reminderTimeMillis: 5 }),
+      newNote({ id: 'l', title: 'Secret', isLocked: true, reminderTimeMillis: 5 }),
+      newNote({ id: 'p', title: 'Photo', attachments: [{ id: 'img1', type: 'IMAGE', caption: '', mimeType: 'image/png', durationMs: 0, createdAt: 0, transcript: '' }] }),
+    ])
+    const fx = emptyEffects()
+    const r = await runTool(call('snooze_reminder', { ids: ['a', 'l'], minutes: 30 }), port, fx) as { snoozed: number }
+    expect(r.snoozed).toBe(1)
+    expect(port.notesList[0].reminderTimeMillis).toBeGreaterThan(Date.now() + 29 * 60_000)
+    expect(port.notesList[1].reminderTimeMillis).toBe(5)
+    await runTool(call('set_cover', { id: 'p', cover: 'image' }), port, fx)
+    await runTool(call('set_cover', { id: 'a', cover: 'ocean' }), port, fx)
+    expect(port.notesList[2].coverKey).toBe('img:img1')
+    expect(port.notesList[0].coverKey).toBe('grad:ocean')
+    expect(await runTool(call('set_cover', { id: 'a', cover: 'image' }), port, emptyEffects())).toHaveProperty('error')
+    await undoEffects(fx, port)
+    expect(port.notesList[0].reminderTimeMillis).toBe(5)
+    expect(port.notesList[0].coverKey ?? null).toBeNull()
+    expect(port.notesList[2].coverKey ?? null).toBeNull()
+  })
+  it('saves, lists and deletes saved searches, and undo restores them', async () => {
+    const port = fakePort([], [{ id: 'w', name: 'Work', parentId: null, colorHex: 0, createdAt: 0 }])
+    const fx = emptyEffects()
+    await runTool(call('saved_searches', { action: 'save', name: 'Work ideas', query: 'idea', tag: 'Work' }), port, fx)
+    expect(port.searchList).toMatchObject([{ name: 'Work ideas', query: 'idea', tagId: 'w' }])
+    const listed = await runTool(call('saved_searches', { action: 'list' }), port, fx) as { searches: { tag: string }[] }
+    expect(listed.searches[0].tag).toBe('Work')
+    await undoEffects(fx, port)
+    expect(port.searchList).toEqual([])
   })
 })

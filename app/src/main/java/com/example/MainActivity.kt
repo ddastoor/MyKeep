@@ -64,6 +64,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         NotificationChannels.ensureCreated(this)
         com.example.domain.DeviceName.init(applicationContext)
+        com.example.ai.AiUsage.attach(applicationContext)
 
         val db = MyKeepDatabase.getInstance(applicationContext)
         val repository = NotesRepository(db.dao())
@@ -72,6 +73,7 @@ class MainActivity : FragmentActivity() {
             repository = repository,
             preferencesRepository = prefs,
             attachmentsDir = File(applicationContext.filesDir, "attachments"),
+            promptLibrary = com.example.ai.PromptLibraryStore.get(applicationContext),
         )
         val takeoutEngine = TakeoutImportEngine(
             repository = repository,

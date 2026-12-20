@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
 import * as store from '../store'
@@ -156,13 +156,20 @@ export function Toasts() {
 }
 
 // ---------------- Misc ----------------
+/** For a <label> that wraps a hidden file input: Enter or Space opens the file picker, like a button. */
+export function keyOpensFilePicker(e: ReactKeyboardEvent<HTMLElement>) {
+  if (e.key !== 'Enter' && e.key !== ' ') return
+  e.preventDefault()
+  e.currentTarget.querySelector('input')?.click()
+}
+
 export function VersionChip() {
   const v = __APP_VERSION__
   const url = `https://github.com/${__GITHUB_REPO__}/releases/download/v${v}/MyKeep-v${v}.apk`
   return (
     <a className="version-chip" href={url} target="_blank" rel="noopener noreferrer" data-testid="app-version-link"
       title={`Version ${v}. Downloads the Android APK for this version from GitHub.`}
-      aria-label={`Version ${v}. Opens the APK download for this version on GitHub.`}>
+      aria-label={`v${v}: opens the Android APK download for this version on GitHub`}>
       v{v}
     </a>
   )

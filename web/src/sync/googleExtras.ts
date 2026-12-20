@@ -5,9 +5,9 @@
 import * as store from '../store'
 import { authorize, googleApi, hasScopes, hasValidToken } from './drive'
 import { DRIVE_FILE_SCOPE } from './googleDocs'
-import { buildBundle } from './bundle'
+import { buildBundle, testRestore } from './bundle'
 import { sheetTable, toCsv, type AgendaEvent } from '../domain/integrations'
-import { backupFileName, backupsToPrune, isBackupDue, BACKUP_KEEP } from '../domain/reliability'
+import { backupFileName, backupsToPrune, backupVerdict, isBackupDue, isVerifyDue, BACKUP_KEEP } from '../domain/reliability'
 import type { Note } from '../model'
 
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
@@ -103,4 +103,43 @@ export async function backupIfDue() {
   const s = store.getState().settings
   if (!s.backupWeekly || !hasValidToken() || !hasScopes([DRIVE_FILE_SCOPE]) || !isBackupDue(s.lastBackupAt)) return
   try { await backupNow(false) } catch (e) { await store.updateSettings({ lastBackupError: e instanceof Error ? e.message : String(e) }) }
+}
+
+/**
+ * The backup health check: downloads the newest backup from the Drive folder, test-restores it
+ * without saving anything, and records the outcome with today's date.
+ */
+export async function verifyBackupNow(interactive: boolean): Promise<{ ok: boolean; message: string }> {
+  if (interactive) await authorize([DRIVE_FILE_SCOPE])
+  else if (!hasScopes([DRIVE_FILE_SCOPE])) throw new Error('Press Check backup once to allow Drive access.')
+  const s = store.getState()
+  const record = async (ok: boolean, message: string) => {
+    await store.updateSettings({ lastBackupVerifiedAt: Date.now(), lastBackupVerifyOk: ok, lastBackupVerifyMessage: message })
+    return { ok, message }
+  }
+  const folderName = s.settings.backupFolder.trim() || 'MyKeep Backups'
+  const folderId = await findOrCreateFolder(folderName)
+  const list = await googleApi<{ files: DriveItem[] }>(`${FILES}?${new URLSearchParams({
+    q: `'${folderId}' in parents and trashed = false and name contains 'MyKeep backup'`, fields: 'files(id,name,createdTime)', orderBy: 'createdTime desc', pageSize: '20',
+  })}`, {}, 'Google Drive')
+  const newest = list.files.find((f) => /^MyKeep backup .*\.json$/.test(f.name))
+  if (!newest) return record(false, `No backup found in “${folderName}”. Press Back up now first.`)
+  let text: string
+  try {
+    text = await googleApi<string>(`${FILES}/${newest.id}?alt=media`, {}, 'Google Drive', 'text')
+  } catch (e) {
+    return record(false, `Couldn't download ${newest.name}: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  let stats
+  try { stats = testRestore(text) } catch { return record(false, `${newest.name} is damaged and couldn't be restored. Back up now and check again.`) }
+  const live = s.stored.filter((n) => !n.isTrashed).length
+  const v = backupVerdict(stats, live)
+  return record(v.ok, v.message)
+}
+
+/** Runs the monthly backup health check when it's due. */
+export async function verifyBackupIfDue() {
+  const s = store.getState().settings
+  if (!s.backupWeekly || !hasValidToken() || !hasScopes([DRIVE_FILE_SCOPE]) || !isVerifyDue(s.lastBackupVerifiedAt, s.lastBackupAt)) return
+  try { await verifyBackupNow(false) } catch { /* tried again next time */ }
 }

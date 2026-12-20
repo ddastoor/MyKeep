@@ -16,6 +16,7 @@ import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +55,11 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.TipsAndUpdates
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -168,9 +173,14 @@ fun AiAssistantScreen(
     onOpenNote: (String) -> Unit,
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Prompted journaling: start a journal note with today's question. */
+    onWriteJournal: (String) -> Unit = {},
+    /** For "Include locked notes": whether the vault has a PIN and is locked now, and how to unlock it. */
+    vault: AiVaultAccess = AiVaultAccess(),
 ) {
     val state by keys.state.collectAsState()
     var settings by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
     LaunchedEffect(state.unlocked) {
         while (state.unlocked) { delay(30_000); keys.lockIfIdle() }
     }
@@ -178,15 +188,18 @@ fun AiAssistantScreen(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(if (state.configured) "AI assistant" else "Add an AI key", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (state.unlocked) IconButton(onClick = { tools = true }, modifier = Modifier.testTag("ai_tools")) { Icon(Icons.Default.Dashboard, contentDescription = "AI tools") }
             if (state.unlocked) IconButton(onClick = { keys.lock() }, modifier = Modifier.testTag("ai_lock")) { Icon(Icons.Default.Lock, contentDescription = "Lock the AI key") }
             if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
         }
+        if (state.configured) AiUsageLine(Modifier.padding(start = 16.dp, bottom = 4.dp))
         when {
             !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
             !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
-            else -> AiChat(controller, keys, notes, onOpenNote, onMessage)
+            else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
         }
     }
+    if (tools) AiToolsSheet(keys, controller, notes, onOpenNote, onMessage, onDismiss = { tools = false })
     if (settings) AiSettingsDialog(keys, onClose = { settings = false }, onDeleted = { controller.clear(); onMessage("AI key deleted") })
 }
 
@@ -356,6 +369,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                         )
                     }
                 }
+                AiUsageSettingsSection(state.provider)
                 if (state.savedPrompts.isNotEmpty()) {
                     Text("Saved prompts (tap to remove)", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -370,6 +384,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                     if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
                     OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
                 }
+                WishList(state.wishes, onRemove = keys::removeWish, onClear = keys::clearWishes)
                 Text("Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.", style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -439,16 +454,20 @@ private fun AiChat(
     notes: List<NoteWithDetails>,
     onOpenNote: (String) -> Unit,
     onMessage: (String) -> Unit,
+    onWriteJournal: (String) -> Unit,
+    vault: AiVaultAccess,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chat by controller.state.collectAsState()
     val keyState by keys.state.collectAsState()
     var text by rememberSaveable { mutableStateOf(controller.takeDraft()) }
+    var showLibraryEditor by rememberSaveable { mutableStateOf(false) }
+    if (showLibraryEditor) PromptLibraryEditor(store = PromptLibraryStore.get(context), onMessage = onMessage, onClose = { showLibraryEditor = false })
     val images = remember { mutableStateListOf<AiImage>() }
     val listState = rememberLazyListState()
     val byId = remember(notes) { notes.associateBy { it.note.id } }
-    LaunchedEffect(chat.entries.size, chat.busy) { if (chat.entries.isNotEmpty()) listState.animateScrollToItem(chat.entries.size + 1) }
+    LaunchedEffect(chat.entries.size, chat.busy, chat.pending) { if (chat.entries.isNotEmpty()) listState.animateScrollToItem(chat.entries.size + if (chat.pending != null) 2 else 1) }
 
     fun addImage(load: () -> AiImage?) {
         scope.launch {
@@ -468,6 +487,52 @@ private fun AiChat(
         val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
         if (r.resultCode == android.app.Activity.RESULT_OK && !said.isNullOrEmpty()) text = if (text.isBlank()) said else text.trimEnd() + " " + said
     }
+    // Voice conversation: listen for one request, send it, read the answer aloud, listen again.
+    // Same as the web's; it stops when turned off or when the speech dialog is cancelled.
+    var voice by remember { mutableStateOf(false) }
+    var spokenUpTo by remember { mutableStateOf(chat.entries.lastOrNull()?.id ?: 0L) }
+    var listenAgain by remember { mutableStateOf(0) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val tts = remember { mutableStateOf<android.speech.tts.TextToSpeech?>(null) }
+    val voiceListen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (voice && r.resultCode == android.app.Activity.RESULT_OK && !said.isNullOrEmpty()) controller.send(said) else voice = false
+    }
+    fun listenForVoice() {
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Talk to MyKeep")
+        }
+        runCatching { voiceListen.launch(intent) }.onFailure { voice = false; onMessage("Speech recognition isn't available on this phone") }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { tts.value?.run { stop(); shutdown() }; tts.value = null }
+    }
+    LaunchedEffect(voice) {
+        if (!voice) { tts.value?.stop(); return@LaunchedEffect }
+        spokenUpTo = chat.entries.lastOrNull()?.id ?: 0L
+        if (tts.value == null) {
+            tts.value = android.speech.tts.TextToSpeech(context) { }.apply {
+                setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) { mainHandler.post { listenAgain++ } }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { mainHandler.post { listenAgain++ } }
+                })
+            }
+        }
+        listenForVoice()
+    }
+    LaunchedEffect(listenAgain) { if (voice && listenAgain > 0) listenForVoice() }
+    LaunchedEffect(chat.entries.size, chat.busy, voice) {
+        val last = chat.entries.lastOrNull()
+        if (!voice || chat.busy != null || last == null || last is ChatEntry.User || last.id <= spokenUpTo) return@LaunchedEffect
+        spokenUpTo = last.id
+        val words = AiAgent.speakable(when (last) { is ChatEntry.Ai -> last.text; is ChatEntry.Error -> last.text; else -> "" }).ifEmpty { "Done." }
+        val engine = tts.value
+        if (engine == null || engine.speak(words, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "ai-${last.id}") != android.speech.tts.TextToSpeech.SUCCESS) listenAgain++
+    }
+
     fun submit(t: String = text) {
         if (t.isBlank() && images.isEmpty()) return
         controller.send(t, images.toList())
@@ -485,17 +550,30 @@ private fun AiChat(
                 if (chat.entries.isEmpty()) {
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive and tidy up. Every change can be undone.")
+                            Text("Ask in any language. I can search your notes, answer questions about them, create notes and checklists, set reminders, tag, pin, archive, merge, split and tidy up. I ask before big changes, and every change can be undone.")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiAgent.STARTER_PROMPTS.forEach { p -> AssistChip(onClick = { submit(p) }, label = { Text(p) }) }
+                            }
+                        }
+                    }
+                    // Prompted journaling: today's question, written up as a journal note in one tap. Same card on the web.
+                    val question = remember { AiAgent.journalQuestion() }
+                    Card(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("ai_journal")) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Today's journal question", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(question, style = MaterialTheme.typography.bodyLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { onWriteJournal(question) }, modifier = Modifier.testTag("ai_journal_write")) { Text("Write it") }
+                                TextButton(onClick = { submit("Reflect gently on my journal notes from the past week: mood, themes and one small suggestion") }) { Text("Reflect on my week") }
                             }
                         }
                     }
                 }
             }
             items(chat.entries, key = { it.id }) { e -> ChatBubble(e, byId, onOpenNote, onUndo = { entry -> controller.undo(entry) { onMessage("AI changes undone") } }) }
+            chat.pending?.let { p -> item(key = "approval") { ApprovalCard(p.approval, onAnswer = controller::answer) } }
             item {
-                chat.busy?.let { step ->
+                chat.busy?.takeIf { chat.pending == null }?.let { step ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_busy")) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(step, modifier = Modifier.weight(1f, fill = false))
@@ -505,6 +583,7 @@ private fun AiChat(
             }
         }
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            IncludeLockedChip(chat.includeLocked, keyState.provider?.label ?: "the AI provider", vault, onChange = controller::setIncludeLocked)
             if (keyState.savedPrompts.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(keyState.savedPrompts) { p -> AssistChip(onClick = { submit(p) }, label = { Text(p, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp)) }) }
@@ -520,6 +599,8 @@ private fun AiChat(
                 maxLines = 5, modifier = Modifier.fillMaxWidth().testTag("ai_input"),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+              // The tools wrap onto a second line on narrow phones so Send always keeps its room.
+              FlowRow(Modifier.weight(1f), itemVerticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add a photo")
                 }
@@ -536,33 +617,66 @@ private fun AiChat(
                     }
                     runCatching { dictate.launch(intent) }.onFailure { onMessage("Speech recognition isn't available on this phone") }
                 }, modifier = Modifier.testTag("ai_mic")) { Icon(Icons.Default.Mic, contentDescription = "Dictate") }
+                IconButton(onClick = { voice = !voice }, modifier = Modifier.testTag("ai_voice")) {
+                    Icon(
+                        if (voice) Icons.Default.RecordVoiceOver else Icons.Default.VolumeUp,
+                        contentDescription = if (voice) "Stop voice conversation" else "Voice conversation",
+                        tint = if (voice) MaterialTheme.colorScheme.primary else androidx.compose.material3.LocalContentColor.current,
+                    )
+                }
                 // Prompt library: pick a group, then a preset; it goes into the box and is sent.
                 Box {
                     var presetsOpen by remember { mutableStateOf(false) }
-                    var presetGroup by remember { mutableStateOf(-1) }
-                    IconButton(onClick = { presetGroup = -1; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
+                    var presetGroup by remember { mutableStateOf<String?>(null) }
+                    val libraryStore = remember { PromptLibraryStore.get(context) }
+                    val library by libraryStore.state.collectAsState()
+                    var presetQuery by remember { mutableStateOf("") }
+                    val uses = remember(presetsOpen) { PresetUses.all(context) }
+                    val all = remember(library, uses) { PromptLibrary.resolve(library).filter { it.prompts.isNotEmpty() }.map { g -> g.copy(prompts = PresetUses.byUse(g.prompts, uses) { it.text }) } }
+                    // Presets that fit the note the assistant was opened from come first.
+                    val fit = AiActions.contextGroups(chat.context?.let { byId[it.noteId]?.note?.noteType })
+                    val suggested = AiActions.ALL.filter { it.group in fit }.map { it.preset }.distinct().map { LibraryPrompt(it, builtIn = true) }
+                    val groups = if (suggested.isEmpty()) all else listOf(LibraryGroup("suggested", "For this note", true, suggested, 0)) + all
+                    fun pick(p: String) {
+                        presetsOpen = false
+                        PresetUses.note(context, p)
+                        if (AiAgent.needsCompletion(p)) text = p.dropLast(1) else { text = p; submit(p) }
+                    }
+                    IconButton(onClick = { presetGroup = null; presetQuery = ""; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
                         Icon(Icons.Default.TipsAndUpdates, contentDescription = "Prompt library")
                     }
                     DropdownMenu(
                         expanded = presetsOpen, onDismissRequest = { presetsOpen = false },
                         modifier = Modifier.widthIn(max = 340.dp).testTag("ai_presets_menu"),
                     ) {
-                        if (presetGroup < 0) {
+                        val open = groups.firstOrNull { it.id == presetGroup }
+                        if (open == null) {
                             Text("Prompt library", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                            AiAgent.PROMPT_LIBRARY.forEachIndexed { i, (group, _) ->
-                                DropdownMenuItem(text = { Text(group) }, onClick = { presetGroup = i },
+                            OutlinedTextField(
+                                value = presetQuery, onValueChange = { presetQuery = it }, placeholder = { Text("Search presets") }, singleLine = true,
+                                modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth().testTag("ai_presets_search"),
+                            )
+                            if (presetQuery.isNotBlank()) {
+                                val found = PresetUses.search(all, presetQuery)
+                                found.forEach { p -> DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = { pick(p.text) }, modifier = Modifier.testTag("ai_preset")) }
+                                if (found.isEmpty()) Text("No preset matches.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            } else groups.forEach { g ->
+                                DropdownMenuItem(text = { Text(g.name) }, onClick = { presetGroup = g.id },
                                     trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) })
                             }
+                            if (groups.isEmpty()) Text("Every preset is hidden.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            androidx.compose.material3.HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Edit library", color = MaterialTheme.colorScheme.primary) },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                onClick = { presetsOpen = false; showLibraryEditor = true },
+                                modifier = Modifier.testTag("ai_presets_edit"),
+                            )
                         } else {
-                            val (group, prompts) = AiAgent.PROMPT_LIBRARY[presetGroup]
-                            DropdownMenuItem(text = { Text(group, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = -1 },
+                            DropdownMenuItem(text = { Text(open.name, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = null },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back to groups") })
-                            prompts.forEach { p ->
-                                DropdownMenuItem(text = { Text(p) }, enabled = chat.busy == null, onClick = {
-                                    presetsOpen = false
-                                    text = p
-                                    submit(p)
-                                })
+                            open.prompts.forEach { p ->
+                                DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = { pick(p.text) }, modifier = Modifier.testTag("ai_preset"))
                             }
                         }
                     }
@@ -573,12 +687,116 @@ private fun AiChat(
                 if (chat.entries.isNotEmpty()) IconButton(onClick = { controller.clear() }, modifier = Modifier.testTag("ai_new_chat")) {
                     Icon(Icons.Default.AddComment, contentDescription = "New chat")
                 }
-                Spacer(Modifier.weight(1f))
+              }
                 FilledIconButton(onClick = { submit() }, enabled = chat.busy == null && (text.isNotBlank() || images.isNotEmpty()), modifier = Modifier.testTag("ai_send")) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                 }
             }
         }
+    }
+}
+
+/** How the assistant can reach the vault for "Include locked notes". */
+data class AiVaultAccess(
+    val hasPin: Boolean = false,
+    val unlocked: Boolean = false,
+    /** Checks the PIN and unlocks the vault; true when it worked. */
+    val unlock: suspend (String) -> Boolean = { false },
+)
+
+/**
+ * "Include locked notes" in the prompt box. Off by default. Turning it on shows what that means
+ * for privacy and asks for the vault PIN when the vault is locked; only notes unlocked right now
+ * are used. Same switch on the web.
+ */
+@Composable
+private fun IncludeLockedChip(on: Boolean, provider: String, vault: AiVaultAccess, onChange: (Boolean) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var warn by remember { mutableStateOf(false) }
+    var askPin by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    androidx.compose.material3.FilterChip(
+        selected = on,
+        onClick = { if (on) onChange(false) else warn = true },
+        label = { Text("Include locked notes") },
+        leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)) },
+        modifier = Modifier.testTag("ai_include_locked"),
+    )
+    if (warn) {
+        AlertDialog(
+            onDismissRequest = { warn = false },
+            title = { Text("Include locked notes?") },
+            text = { Text("For this chat, locked notes that are unlocked right now (the vault, or a note you opened with its own password) are sent to $provider when the assistant needs them, and it can change them. Free API tiers may keep what you send and use it to improve their models, so only do this with a paid key or if you're fine with that. Changed notes stay locked.") },
+            confirmButton = {
+                TextButton(onClick = { warn = false; if (vault.hasPin && !vault.unlocked) askPin = true else onChange(true) }, modifier = Modifier.testTag("ai_include_locked_confirm")) { Text("Include them") }
+            },
+            dismissButton = { TextButton(onClick = { warn = false }) { Text("Cancel") } },
+        )
+    }
+    if (askPin) {
+        AlertDialog(
+            onDismissRequest = { askPin = false; pin = "" },
+            title = { Text("Unlock the vault") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pin, onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6); pinError = null }, label = { Text("Vault PIN") }, singleLine = true,
+                        isError = pinError != null, supportingText = pinError?.let { { Text(it) } },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.testTag("ai_vault_pin"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (vault.unlock(pin)) { askPin = false; pin = ""; onChange(true) } else { pinError = "Wrong PIN"; pin = "" }
+                    }
+                }, enabled = pin.length >= 4) { Text("Unlock") }
+            },
+            dismissButton = { TextButton(onClick = { askPin = false; pin = "" }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Asks before a merge, split or move, or shows a plan with what can and can't be done. Same card on the web. */
+@Composable
+private fun ApprovalCard(a: AiApproval, onAnswer: (Boolean) -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp),
+        modifier = Modifier.fillMaxWidth().testTag("ai_approval"),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(a.title, style = MaterialTheme.typography.titleSmall)
+            a.lines.forEach { Text(if (a.plan) it else "• $it", style = MaterialTheme.typography.bodyMedium) }
+            if (!a.plan) Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { onAnswer(true) }, modifier = Modifier.testTag("ai_approve")) { Text(if (a.plan) "Run the doable steps" else "Apply") }
+                TextButton(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+/** Steps the assistant couldn't do, for deciding what to build next. Same list on the web. */
+@Composable
+private fun WishList(wishes: List<AiWish>, onRemove: (String) -> Unit, onClear: () -> Unit) {
+    Text("AI wish list", style = MaterialTheme.typography.labelLarge)
+    if (wishes.isEmpty()) {
+        Text("Things you ask for that the assistant can't do yet show up here.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_wishes_empty"))
+        return
+    }
+    Column(Modifier.testTag("ai_wishes"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        wishes.forEach { w ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(w.step, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { onRemove(w.step) }) { Icon(Icons.Default.Close, "Remove ${w.step}", Modifier.size(16.dp)) }
+            }
+        }
+        TextButton(onClick = onClear) { Text("Clear the wish list") }
     }
 }
 
@@ -620,6 +838,7 @@ private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpen
                         }
                     }
                 }
+                if (e.effects.permanent.isNotEmpty()) Text("Undo can't bring back: ${e.effects.permanent.joinToString("; ")}.", style = MaterialTheme.typography.bodySmall)
                 if (e.effects.changed) {
                     if (e.undone) Text("Undone", style = MaterialTheme.typography.bodySmall)
                     else TextButton(onClick = { onUndo(e) }, modifier = Modifier.testTag("ai_undo")) {

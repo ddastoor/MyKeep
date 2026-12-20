@@ -192,3 +192,27 @@ export function backupsToPrune<T extends { name: string; createdTime?: string }>
     .sort((a, b) => (b.createdTime ?? b.name).localeCompare(a.createdTime ?? a.name))
   return sorted.slice(keep)
 }
+
+// ---------------- Backup health check ----------------
+/** How often the newest Drive backup is downloaded and test-restored (same as Android). */
+export const VERIFY_EVERY_MS = 30 * 86_400_000
+
+export function isVerifyDue(lastVerifiedAt: number | null, lastBackupAt: number | null, now = Date.now()): boolean {
+  if (!lastBackupAt) return false
+  return !lastVerifiedAt || now - lastVerifiedAt >= VERIFY_EVERY_MS
+}
+
+/** What a test restore of a backup found. */
+export interface BackupStats { notes: number; tags: number; lockedNotes: number; hasVault: boolean; exportedAt: number }
+
+/**
+ * The verdict on a backup that parsed and restored in a dry run: fine, or the reason it isn't.
+ * Shared wording with Android's BackupSchedule.verdict.
+ */
+export function backupVerdict(s: BackupStats, liveNotesNow: number): { ok: boolean; message: string } {
+  const notes = `${s.notes} note${s.notes === 1 ? '' : 's'}`
+  if (s.notes === 0 && liveNotesNow > 0) return { ok: false, message: 'The newest backup has no notes in it. Back up now and check again.' }
+  if (s.lockedNotes > 0 && !s.hasVault) return { ok: false, message: `The newest backup has ${s.lockedNotes} locked note${s.lockedNotes === 1 ? '' : 's'} but no vault key, so they couldn't be opened after a restore. Back up now and check again.` }
+  if (liveNotesNow >= 10 && s.notes < liveNotesNow / 2) return { ok: false, message: `The newest backup has only ${notes}, but you have ${liveNotesNow} now. Back up now and check again.` }
+  return { ok: true, message: `Restore test passed: ${notes} and ${s.tags} tag${s.tags === 1 ? '' : 's'} can be brought back.` }
+}

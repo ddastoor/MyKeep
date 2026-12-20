@@ -4,6 +4,7 @@
 // absent field means "unknown, keep what you have", never "empty".
 import { DEFAULT_TAG_COLOR, newNote, type Attachment, type AttachmentType, type Note, type Tag, type Tombstone } from '../model'
 import type { VaultKeyMaterial } from '../vault'
+import type { PromptLibraryData } from '../ai/promptLibrary'
 import { isConflict, snapshotOf } from '../domain/reliability'
 
 export const BUNDLE_FILE = 'mykeep_vault.json'
@@ -80,6 +81,8 @@ export interface DriveSyncBundle {
   sharedLists?: DriveSharedListDto[] | null
   /** Shared-list files a device stopped syncing (id = Drive file id). */
   stoppedSharedLists?: Tombstone[] | null
+  /** The editable AI prompt library (see ai/promptLibrary.ts); absent means "unknown, keep yours". */
+  promptLibrary?: PromptLibraryData | null
 }
 export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
@@ -179,7 +182,7 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
   }
 }
 
-export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[], extra: Pick<DriveSyncBundle, 'sharedLists' | 'stoppedSharedLists'> = {}): DriveSyncBundle {
+export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[], extra: Pick<DriveSyncBundle, 'sharedLists' | 'stoppedSharedLists' | 'promptLibrary'> = {}): DriveSyncBundle {
   return {
     ...extra,
     schemaVersion: SCHEMA_VERSION,
@@ -291,5 +294,23 @@ export function mergeBundle(local: MergeInput, remote: DriveSyncBundle, now = Da
     vault: remote.vault ?? null,
     tagMap,
     conflicts,
+  }
+}
+
+/**
+ * A dry-run restore of a backup into an empty device: parses it and runs the same merge a restore
+ * uses, without saving anything. Throws when the file isn't a MyKeep backup.
+ */
+export function testRestore(json: string): { notes: number; tags: number; lockedNotes: number; hasVault: boolean; exportedAt: number } {
+  const remote = JSON.parse(json) as DriveSyncBundle
+  if (typeof remote !== 'object' || remote == null || !Array.isArray(remote.notes)) throw new Error("This file isn't a MyKeep backup")
+  const m = mergeBundle({ notes: [], tags: [], tombstones: [] }, remote)
+  const live = m.upserted.filter((n) => !n.isTrashed)
+  return {
+    notes: live.length,
+    tags: m.newTags.length,
+    lockedNotes: live.filter((n) => n.isLocked).length,
+    hasVault: !!(remote.vault?.keySalt && remote.vault?.wrappedKey),
+    exportedAt: Number(remote.exportedAt) || 0,
   }
 }

@@ -6,10 +6,14 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiActions
 import com.example.ai.AiAgent
+import com.example.ai.AiApproval
 import com.example.ai.AiAssistantController
 import com.example.ai.AiAssistantScreen
 import com.example.ai.AiConfig
@@ -24,12 +28,18 @@ import com.example.ai.AiProvider
 import com.example.ai.AiProviders
 import com.example.ai.AiTools
 import com.example.ai.HttpReply
+import com.example.ai.IncludeLockedPort
 import com.example.ai.OkHttpAi
 import com.example.ai.RepositoryAiPort
+import com.example.ai.AiWorkflow
+import com.example.ai.AiWorkflows
+import com.example.ai.SearchFilters
 import com.example.ai.ToolCall
 import com.example.ai.ToolResult
 import com.example.ai.TurnEffects
 import com.example.data.local.MyKeepDatabase
+import com.example.data.local.AttachmentEntity
+import com.example.data.local.AttachmentType
 import com.example.data.local.NoteType
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
@@ -54,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.util.Calendar
 import java.util.UUID
 
@@ -86,7 +97,7 @@ class AiAssistantTest {
         db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
             .allowMainThreadQueries().setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run).build()
         repo = NotesRepository(db.dao(), MutableStateFlow(VaultSession.State()))
-        port = RepositoryAiPort(repo) { id, at -> reminders += id to at }
+        port = RepositoryAiPort(repo, scheduleReminder = { id, at -> reminders += id to at })
     }
 
     @After
@@ -155,6 +166,299 @@ class AiAssistantTest {
         assertTrue(after.versions.any { it.changeLabel == "Before AI" })
         AiTools.undo(fx, port)
         assertEquals(listOf("Milk", "Eggs"), repo.getNoteOnce(id)!!.sortedChecklist.map { it.text })
+    }
+
+    @Test
+    fun `merges notes into a new one keeping ticks, images and tags, trashes the originals, and undoes`() = runBlocking {
+        val tag = repo.ensureTagPath("Food")!!
+        val a = repo.createNote(title = "Groceries", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Milk", true), ChecklistSnapshotItem("Eggs", false)), tagIds = listOf(tag.id))
+        Thread.sleep(2)
+        val b = repo.createNote(title = "More", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("eggs", false), ChecklistSnapshotItem("Bread", false)))
+        repo.addAttachment(AttachmentEntity(id = "img1", noteId = a, type = AttachmentType.IMAGE, localPath = "/x/receipt.jpg"))
+        val fx = TurnEffects()
+        val asked = mutableListOf<AiApproval>()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b))).put("title", "Shopping")), port, fx) { asked += it; true }
+        assertTrue(asked.single().title.contains("Merge 2 notes"))
+        val id = r.getJSONObject("merged").getString("id")
+        val m = repo.getNoteOnce(id)!!
+        assertEquals("Shopping", m.note.title)
+        assertEquals(listOf("Milk" to true, "Eggs" to false, "Bread" to false), m.sortedChecklist.map { it.text to it.isChecked })
+        assertEquals("/x/receipt.jpg", m.attachments.single().localPath)
+        assertEquals(listOf(tag.id), m.tags.map { it.id })
+        assertTrue(repo.getNoteOnce(a)!!.note.isTrashed && repo.getNoteOnce(b)!!.note.isTrashed)
+        assertEquals(1, repo.getNoteOnce(a)!!.attachments.size)
+        AiTools.undo(fx, port)
+        assertFalse(repo.getNoteOnce(a)!!.note.isTrashed)
+        assertTrue(repo.getNoteOnce(id)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `nothing changes when the user declines, and locked notes are never merged`() = runBlocking {
+        val a = repo.createNote(title = "A")
+        val b = repo.createNote(title = "B")
+        val p = repo.createNote(title = "Secret", isLocked = true)
+        val fx = TurnEffects()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), port, fx) { false }
+        assertTrue(r.getBoolean("declined"))
+        assertEquals(3, repo.getAllNotesOnce().size)
+        val locked = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, p)))), port, fx) { true }
+        assertTrue(locked.getString("error").contains("locked"))
+        assertFalse(locked.toString().contains("Secret"))
+    }
+
+    @Test
+    fun `splits a note keeping ticks and every image`() = runBlocking {
+        val x = repo.createNote(title = "Weekend", noteType = NoteType.CHECKLIST, colorKey = "BLUE", checklistItems = listOf(ChecklistSnapshotItem("Buy milk", true), ChecklistSnapshotItem("Call mum", false)))
+        repo.addAttachment(AttachmentEntity(id = "i1", noteId = x, type = AttachmentType.IMAGE, localPath = "/x/a.jpg", createdAt = 1))
+        repo.addAttachment(AttachmentEntity(id = "i2", noteId = x, type = AttachmentType.IMAGE, localPath = "/x/b.jpg", createdAt = 2))
+        val fx = TurnEffects()
+        val parts = JSONArray().put(JSONObject().put("title", "Shopping").put("items", JSONArray(listOf("Buy milk"))))
+            .put(JSONObject().put("title", "Calls").put("items", JSONArray(listOf("Call mum"))).put("attachments", JSONArray(listOf(1))))
+        val r = AiTools.run(call("split_note", JSONObject().put("id", x).put("parts", parts)), port, fx) { true }
+        val made = (0 until r.getJSONArray("created").length()).map { repo.getNoteOnce(r.getJSONArray("created").getJSONObject(it).getString("id"))!! }
+        assertEquals("Buy milk" to true, made[0].sortedChecklist.single().let { it.text to it.isChecked })
+        val att = repo.getNoteOnce(x)!!.attachments.sortedBy { it.createdAt }
+        assertEquals(listOf(att[0].localPath), made[0].attachments.map { it.localPath })
+        assertEquals(listOf(att[1].localPath), made[1].attachments.map { it.localPath })
+        assertEquals("BLUE", made[1].note.colorKey)
+        assertTrue(repo.getNoteOnce(x)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `moves items, text and images between notes, and undo puts them back`() = runBlocking {
+        val f = repo.createNote(title = "Inbox", body = "Intro\n\nMove this part\n\nEnd", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Paint fence", true), ChecklistSnapshotItem("Pay rent", false)))
+        val t = repo.createNote(title = "House", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Fix tap", false)))
+        repo.addAttachment(AttachmentEntity(id = "p1", noteId = f, type = AttachmentType.IMAGE, localPath = "/x/p.jpg"))
+        val fx = TurnEffects()
+        AiTools.run(call("move_items", JSONObject().put("from", f).put("to", t).put("items", JSONArray(listOf("fence"))).put("text", "Move this part").put("attachments", JSONArray(listOf(0)))), port, fx) { true }
+        val from = repo.getNoteOnce(f)!!
+        val to = repo.getNoteOnce(t)!!
+        assertEquals(listOf("Pay rent"), from.sortedChecklist.map { it.text })
+        assertEquals("Intro\n\nEnd", from.note.body)
+        assertTrue(from.attachments.isEmpty())
+        assertEquals(listOf("Fix tap" to false, "Paint fence" to true), to.sortedChecklist.map { it.text to it.isChecked })
+        assertEquals("Move this part", to.note.body)
+        assertEquals(listOf("p1"), to.attachments.map { it.id })
+        AiTools.undo(fx, port)
+        assertEquals(listOf("p1"), repo.getNoteOnce(f)!!.attachments.map { it.id })
+        assertTrue(repo.getNoteOnce(t)!!.attachments.isEmpty())
+        assertEquals(2, repo.getNoteOnce(f)!!.sortedChecklist.size)
+        assertEquals(1, repo.getNoteOnce(t)!!.sortedChecklist.size)
+    }
+
+    @Test
+    fun `a plan marks steps, wish-lists the ones it can't do, and covers the later changes`() = runBlocking {
+        val a = repo.createNote(title = "A")
+        val b = repo.createNote(title = "B")
+        val fx = TurnEffects()
+        val asked = mutableListOf<AiApproval>()
+        val steps = JSONArray()
+            .put(JSONObject().put("step", "Merge A and B").put("doable", true))
+            .put(JSONObject().put("step", "Email it to Sam").put("doable", false).put("why_not", "the app can't send email").put("workaround", "Draft the email as a note"))
+            .put(JSONObject().put("step", "Print it").put("doable", false))
+        val r = AiTools.run(call("plan_steps", JSONObject().put("steps", steps)), port, fx) { asked += it; true }
+        assertTrue(asked.single().plan)
+        assertEquals("I can do 2 of 3 steps", asked.single().title)
+        assertTrue(asked.single().lines[1].startsWith("✗ Email it to Sam"))
+        assertEquals(listOf("Merge A and B", "Draft the email as a note"), r.getJSONArray("do_now").let { j -> (0 until j.length()).map { j.getString(it) } })
+        assertEquals(listOf("Email it to Sam", "Print it"), fx.wishes)
+        AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), port, fx) { asked += it; true }
+        assertEquals(1, asked.size)
+        val none = AiTools.run(call("plan_steps", JSONObject().put("steps", JSONArray().put(JSONObject().put("step", "Order pizza").put("doable", false)))), port, TurnEffects()) { asked += it; true }
+        assertFalse(none.getBoolean("approved"))
+        assertEquals(1, asked.size)
+        val keys = keyStore()
+        keys.addWishes(fx.wishes, "merge and email")
+        assertEquals(listOf("Email it to Sam", "Print it"), keys.state.value.wishes.map { it.step })
+        keys.removeWish("Print it")
+        assertEquals(listOf("Email it to Sam"), keys.state.value.wishes.map { it.step })
+    }
+
+    @Test
+    fun `with Include locked notes on, unlocked locked notes can be used, stay locked when merged, and password notes are never merged`() = runBlocking {
+        val a = repo.createNote(title = "Trip budget", body = "flights", isLocked = true)
+        val b = repo.createNote(title = "Trip hotels", body = "hotel")
+        val s = repo.createNote(title = "Trip passwords", body = "pw")
+        repo.updateNote(s) { it.copy(sensitiveKey = "k") }
+        val open = IncludeLockedPort(RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, canOpen = { true }))
+        val found = AiTools.searchNotes(open, JSONObject().put("query", "trip")).getJSONArray("notes")
+        assertEquals(setOf(a, b, s), (0 until found.length()).map { found.getJSONObject(it).getString("id") }.toSet())
+        assertEquals(listOf(b), AiTools.searchNotes(port, JSONObject().put("query", "trip")).getJSONArray("notes").let { j -> (0 until j.length()).map { j.getJSONObject(it).getString("id") } })
+        val fx = TurnEffects()
+        val r = AiTools.run(call("merge_notes", JSONObject().put("ids", JSONArray(listOf(a, b)))), open, fx)
+        assertTrue(repo.getNoteOnce(r.getJSONObject("merged").getString("id"))!!.note.isLocked)
+        val pw = AiTools.run(call("split_note", JSONObject().put("id", s).put("parts", JSONArray().put(JSONObject().put("title", "x")).put(JSONObject().put("title", "y")))), open, fx)
+        assertTrue(pw.getString("error").contains("own password"))
+    }
+
+    @Test
+    fun `every AI tool and action has an entry and a preset, the same list as testdata`() {
+        fun choices(t: com.example.ai.ToolSpec): List<String>? {
+            val props = t.parameters.getJSONObject("properties")
+            val e = (props.optJSONObject("action") ?: props.optJSONObject("screen"))?.optJSONArray("enum") ?: return null
+            return (0 until e.length()).map { e.getString(it) }
+        }
+        val want = AiTools.TOOLS.flatMap { t -> choices(t)?.map { "${t.name}:$it" } ?: listOf(t.name) }.sorted()
+        val have = AiActions.ALL.map { if (it.action != null) "${it.tool}:${it.action}" else it.tool }.sorted()
+        assertEquals(want, have)
+        AiActions.ALL.forEach { assertTrue(it.preset, it.preset.trim().length > 5 && it.group in AiActions.GROUPS) }
+        val file = listOf("../testdata/ai-actions.json", "testdata/ai-actions.json").map { File(it) }.first { it.exists() }
+        val json = JSONObject(file.readText())
+        val shared = json.getJSONArray("actions").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            .map { com.example.ai.AiAction(it.getString("tool"), it.optString("action").ifEmpty { null }, it.getString("group"), it.getString("preset")) }
+        assertEquals(shared, AiActions.ALL)
+        assertEquals(json.getJSONArray("groups").let { g -> (0 until g.length()).map { g.getString(it) } }, AiActions.GROUPS)
+        assertEquals(AiActions.presets(), AiAgent.PROMPT_LIBRARY.first { it.id == "actions" }.prompts)
+    }
+
+    @Test
+    fun `tidies a checklist, copies and locks notes, renames tags, and undo puts them back`() = runBlocking {
+        val l = repo.createNote(title = "Shop", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("pears", true), ChecklistSnapshotItem("apples", false), ChecklistSnapshotItem("Bread", true)))
+        val fx = TurnEffects()
+        AiTools.run(call("checklist_tools", JSONObject().put("id", l).put("action", "sort_az")), port, fx)
+        assertEquals(listOf("apples", "Bread", "pears"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        AiTools.run(call("checklist_tools", JSONObject().put("id", l).put("action", "delete_checked")), port, fx)
+        assertEquals(listOf("apples"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        val r = AiTools.run(call("note_tools", JSONObject().put("ids", JSONArray(listOf(l))).put("action", "duplicate")), port, fx)
+        val copy = repo.getNoteOnce(r.getJSONArray("created").getJSONObject(0).getString("id"))!!
+        assertEquals("Shop (Copy)", copy.note.title)
+        val tag = repo.ensureTagPath("Proj")!!
+        AiTools.run(call("tag_tools", JSONObject().put("action", "rename").put("tag", "Proj").put("name", "Projects")), port, fx)
+        AiTools.run(call("tag_tools", JSONObject().put("action", "move").put("tag", "Projects").put("parent", "Work")), port, fx)
+        assertEquals("Work/Projects", AiTools.tagPath(tag.id, repo.getAllTagsOnce()))
+        AiTools.run(call("open_screen", JSONObject().put("screen", "trash")), port, fx)
+        assertEquals("trash", fx.screen)
+        AiTools.undo(fx, port)
+        assertEquals(listOf("pears", "apples", "Bread"), repo.getNoteOnce(l)!!.sortedChecklist.map { it.text })
+        assertEquals("Proj", AiTools.tagPath(tag.id, repo.getAllTagsOnce()))
+        assertTrue(repo.getNoteOnce(copy.note.id)!!.note.isTrashed)
+    }
+
+    @Test
+    fun `deleting a tag or notes for good asks first, and locked notes stay in the trash`() = runBlocking {
+        repo.ensureTagPath("Old")
+        val t = repo.createNote(title = "Gone")
+        val k = repo.createNote(title = "Secret", isLocked = true)
+        repo.updateNoteFlags(listOf(t, k), isTrashed = true)
+        val asked = mutableListOf<AiApproval>()
+        val no = AiTools.run(call("tag_tools", JSONObject().put("action", "delete").put("tag", "Old")), port, TurnEffects()) { asked += it; false }
+        assertTrue(no.getBoolean("declined"))
+        assertEquals(1, repo.getAllTagsOnce().size)
+        val fx = TurnEffects()
+        AiTools.run(call("trash_tools", JSONObject().put("action", "empty_trash")), port, fx) { asked += it; true }
+        assertEquals(listOf("Delete the tag Old?", "Delete 1 note for good?"), asked.map { it.title })
+        assertNull(repo.getNoteOnce(t))
+        assertNotNull(repo.getNoteOnce(k))
+        assertEquals(1, fx.permanent.size)
+    }
+
+    @Test
+    fun `batch 2 - templates, repeats, find and replace, and the daily note`() = runBlocking {
+        val fx = TurnEffects()
+        val w = repo.createNote(title = "Week plan", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Gym", true)))
+        AiTools.run(call("template_tools", JSONObject().put("action", "save").put("id", w).put("name", "Weekly")), port, fx)
+        val r = AiTools.run(call("template_tools", JSONObject().put("action", "use").put("name", "weekly")), port, fx)
+        val made = repo.getNoteOnce(r.getJSONObject("created").getString("id"))!!
+        assertEquals("Gym" to false, made.sortedChecklist.single().let { it.text to it.isChecked })
+        AiTools.run(call("repeat_tools", JSONObject().put("id", w).put("action", "weekly").put("day", "Monday")), port, fx)
+        assertEquals("WEEKLY:2", repo.getNoteOnce(w)!!.note.recurrenceRule)
+        AiTools.run(call("repeat_tools", JSONObject().put("id", w).put("action", "reset_now")), port, fx)
+        assertFalse(repo.getNoteOnce(w)!!.sortedChecklist.single().isChecked)
+        val a = repo.createNote(title = "Call Bob", body = "bob said hi")
+        repo.createNote(title = "Bob secret", isLocked = true)
+        val asked = mutableListOf<AiApproval>()
+        val rep = AiTools.run(call("replace_text", JSONObject().put("find", "bob").put("replace", "Robert")), port, fx) { asked += it; true }
+        assertEquals(1, rep.getInt("notes"))
+        assertEquals("Robert said hi", repo.getNoteOnce(a)!!.note.body)
+        assertTrue(asked.isEmpty())
+        val d1 = AiTools.run(call("daily_note", JSONObject()), port, fx)
+        val d2 = AiTools.run(call("daily_note", JSONObject()), port, fx)
+        assertTrue(d1.getBoolean("created"))
+        assertFalse(d2.getBoolean("created"))
+        AiTools.undo(fx, port)
+        assertEquals("Call Bob", repo.getNoteOnce(a)!!.note.title)
+        assertEquals("bob said hi", repo.getNoteOnce(a)!!.note.body)
+        assertNull(repo.getNoteOnce(w)!!.note.recurrenceRule)
+        assertTrue(port.templates().none { it.name == "Weekly" })
+    }
+
+    @Test
+    fun `batch 3 - habits, journal and a random note`() = runBlocking {
+        val n = repo.createNote(title = "Idea")
+        val fx = TurnEffects()
+        val r = AiTools.run(call("habit_tools", JSONObject().put("action", "add").put("name", "Walk")), port, fx)
+        AiTools.run(call("habit_tools", JSONObject().put("action", "tick").put("id", r.getJSONObject("added").getString("id"))), port, fx)
+        val h = AiTools.run(call("habit_tools", JSONObject().put("action", "list")), port, fx).getJSONArray("habits").getJSONObject(0)
+        assertEquals("Walk", h.getString("name"))
+        assertTrue(h.getBoolean("done_today"))
+        assertEquals(1, h.getInt("streak"))
+        AiTools.run(call("random_note", JSONObject()), port, fx)
+        assertEquals(n, fx.open)
+        assertTrue(AiTools.run(call("journal_entry", JSONObject()), port, fx).getBoolean("created"))
+        assertFalse(AiTools.run(call("journal_entry", JSONObject()), port, fx).getBoolean("created"))
+    }
+
+    @Test
+    fun `batch 4 - pins a note in a tag and undo unpins it`() = runBlocking {
+        val tag = repo.ensureTagPath("Work")!!
+        val a = repo.createNote(title = "Top", tagIds = listOf(tag.id))
+        val fx = TurnEffects()
+        AiTools.run(call("pin_in_tag", JSONObject().put("id", a).put("tag", "Work").put("pinned", true)), port, fx)
+        assertTrue(tag.id in com.example.domain.EditingTools.pinnedTagIds(repo.getNoteOnce(a)!!.note.pinnedInTags))
+        AiTools.undo(fx, port)
+        assertFalse(tag.id in com.example.domain.EditingTools.pinnedTagIds(repo.getNoteOnce(a)!!.note.pinnedInTags))
+    }
+
+    @Test
+    fun `batch 5 - when done, mark done, and undo puts it all back`() = runBlocking {
+        val a = repo.createNote(title = "Trip")
+        val fx = TurnEffects()
+        AiTools.run(call("when_done", JSONObject().put("id", a).put("action", "archive").put("ends", "2030-01-02")), port, fx)
+        assertEquals(com.example.domain.WhenDone.ARCHIVE, repo.getNoteOnce(a)!!.note.whenDone)
+        assertNotNull(repo.getNoteOnce(a)!!.note.expiresAt)
+        AiTools.run(call("when_done", JSONObject().put("id", a).put("action", "mark_done")), port, fx)
+        assertTrue(repo.getNoteOnce(a)!!.note.isArchived)
+        AiTools.undo(fx, port)
+        val n = repo.getNoteOnce(a)!!.note
+        assertNull(n.whenDone); assertNull(n.expiresAt); assertNull(n.doneAt); assertFalse(n.isArchived)
+    }
+
+    @Test
+    fun `batch 5 - snoozes reminders and sets covers, never on locked notes`() = runBlocking {
+        val a = repo.createNote(title = "Call")
+        val locked = repo.createNote(title = "Secret", isLocked = true)
+        listOf(a, locked).forEach { id -> repo.updateNote(id) { it.copy(reminderTimeMillis = 5L) } }
+        val p = repo.createNote(title = "Photo")
+        val img = com.example.data.local.AttachmentEntity(noteId = p, type = com.example.data.local.AttachmentType.IMAGE, localPath = "x.png")
+        repo.addAttachment(img)
+        val fx = TurnEffects()
+        val r = AiTools.run(call("snooze_reminder", JSONObject().put("ids", JSONArray(listOf(a, locked))).put("minutes", 30)), port, fx)
+        assertEquals(1, r.getInt("snoozed"))
+        assertTrue(repo.getNoteOnce(a)!!.note.reminderTimeMillis!! > System.currentTimeMillis() + 29 * 60_000)
+        assertEquals(5L, repo.getNoteOnce(locked)!!.note.reminderTimeMillis)
+        AiTools.run(call("set_cover", JSONObject().put("id", p).put("cover", "image")), port, fx)
+        AiTools.run(call("set_cover", JSONObject().put("id", a).put("cover", "ocean")), port, fx)
+        assertEquals("img:${img.id}", repo.getNoteOnce(p)!!.note.coverKey)
+        assertEquals("grad:ocean", repo.getNoteOnce(a)!!.note.coverKey)
+        assertTrue(AiTools.run(call("set_cover", JSONObject().put("id", a).put("cover", "image")), port, TurnEffects()).has("error"))
+        AiTools.undo(fx, port)
+        assertEquals(5L, repo.getNoteOnce(a)!!.note.reminderTimeMillis)
+        assertNull(repo.getNoteOnce(a)!!.note.coverKey)
+        assertNull(repo.getNoteOnce(p)!!.note.coverKey)
+    }
+
+    @Test
+    fun `batch 5 - saves, lists and deletes saved searches, and undo restores them`() = runBlocking {
+        var saved = listOf<com.example.domain.SavedSearch>()
+        val sp = RepositoryAiPort(repo, scheduleReminder = { _, _ -> }, loadSearches = { saved }, storeSearches = { saved = it })
+        val tag = repo.ensureTagPath("Work")!!
+        val fx = TurnEffects()
+        AiTools.run(call("saved_searches", JSONObject().put("action", "save").put("name", "Work ideas").put("query", "idea").put("tag", "Work")), sp, fx)
+        assertEquals(listOf(Triple("Work ideas", "idea", tag.id)), saved.map { Triple(it.name, it.query, it.tagId) })
+        val listed = AiTools.run(call("saved_searches", JSONObject().put("action", "list")), sp, fx)
+        assertEquals("Work", listed.getJSONArray("searches").getJSONObject(0).getString("tag"))
+        AiTools.undo(fx, sp)
+        assertTrue(saved.isEmpty())
     }
 
     @Test
@@ -435,9 +739,84 @@ class AiAssistantTest {
             assertEquals(g[1], p.hint, unescape(g[4]))
             assertEquals(g[1], p.instruction, unescape(g[6]))
             assertEquals(g[1], p.usesImages, g[5].contains("usesImages: true"))
+            assertEquals(g[1], p.photosToo, g[5].contains("photosToo: true"))
             assertEquals(g[1], p.input.name.lowercase().takeIf { p.input != AiPreset.Input.NONE }, Regex("needsInput: '(\\w+)'").find(g[5])?.groupValues?.get(1))
         }
         assertTrue(AiPresets.buildPrompt(AiPreset.TONE, "Friendly", emptyList()).contains("a Friendly tone"))
+        assertTrue(AiPresets.buildPrompt(AiPreset.RECIPE, "for 6 people", emptyList()).contains("Rewrite it for 6 people"))
+        assertEquals(13, AiPreset.entries.count { it.group == AiPreset.Group.EVERYDAY })
+    }
+
+    // ---------------- AI tools across notes ----------------
+
+    @Test
+    fun `the AI tools match the web's, word for word`() {
+        val file = listOf(java.io.File("../web/src/ai/workflows.ts"), java.io.File("web/src/ai/workflows.ts")).first { it.exists() }
+        val block = file.readText().substringAfter("export const WORKFLOWS: Workflow[] = [").substringBefore("\n]\n")
+        val web = Regex("""\{ id: '(\w+)', group: '([^']+)', icon: '\w+', output: '(\w+)', label: '((?:[^'\\]|\\.)*)', hint: '((?:[^'\\]|\\.)*)'(.*?),\n    instruction: '((?:[^'\\]|\\.)*)' \}""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(block).map { it.groupValues }.toList()
+        fun unescape(x: String) = x.replace("\\'", "'")
+        assertEquals(AiWorkflow.entries.map { it.id }, web.map { it[1] })
+        web.forEach { g ->
+            val w = AiWorkflow.entries.first { it.id == g[1] }
+            assertEquals(g[1], w.group.label, g[2])
+            assertEquals(g[1], w.output.name.lowercase(), g[3])
+            assertEquals(g[1], w.label, unescape(g[4]))
+            assertEquals(g[1], w.hint, unescape(g[5]))
+            assertEquals(g[1], w.instruction, unescape(g[7]))
+            assertEquals(g[1], w.pick, g[6].contains("pick: true"))
+        }
+    }
+
+    @Test
+    fun `AI tools gather only readable notes, read suggestions and filters, and approved changes undo`() = runBlocking {
+        val day = 86_400_000L
+        val now = java.util.Calendar.getInstance().apply { clear(); set(2027, 2, 14, 10, 0) }.timeInMillis
+        val r = repo.createNote(title = "Dal recipe", body = "Ingredients: 2 cups lentils, 1 tsp salt")
+        val bill = repo.createNote(title = "Bill", body = "Paid ₹1,200 electricity")
+        repo.createNote(title = "Bank", body = "Paid ₹9,999", isLocked = true)
+        val untitled = repo.createNote(title = "", body = "call the plumber about the tap")
+        val notes = port.notes().map { d -> d.copy(note = d.note.copy(updatedAt = now - day, createdAt = now - day)) }
+        assertEquals(setOf(r, bill, untitled), AiWorkflows.gather(AiWorkflow.DIGEST, notes, now).map { it.note.id }.toSet())
+        assertEquals(listOf(bill), AiWorkflows.gather(AiWorkflow.EXPENSES, notes, now).map { it.note.id })
+        assertEquals(listOf(untitled), AiWorkflows.gather(AiWorkflow.TITLES, notes, now).map { it.note.id })
+        assertEquals(listOf(r), AiWorkflows.gather(AiWorkflow.GROCERY, notes, now, listOf(r)).map { it.note.id })
+        assertEquals(r, AiWorkflows.candidates(AiWorkflow.GROCERY, notes).first().note.id)
+        assertFalse(AiWorkflows.buildContext(AiWorkflow.TIDY, AiWorkflows.gather(AiWorkflow.TIDY, notes, now), emptyList(), now).contains("9,999"))
+
+        val parsed = AiWorkflows.parse(
+            """{"suggestions":[{"action":"merge","ids":["$r","$bill"],"reason":"x"},{"action":"archive","ids":["zz"]},{"action":"title","ids":["$untitled"],"value":"Plumber"},{"action":"delete","ids":["$r"]}],"filters":{"words":["oil"],"from":"2026-03-01","type":"banana"}}""",
+            setOf(r, bill, untitled),
+        )!!
+        assertEquals(listOf("merge", "title"), parsed.suggestions!!.map { it.action })
+        assertEquals(SearchFilters(listOf("oil"), "2026-03-01", null, null, null, "notes"), parsed.filters)
+
+        val fx = TurnEffects()
+        assertNull(AiWorkflows.apply(parsed.suggestions!![1], port, fx))
+        assertEquals("Plumber", repo.getNoteOnce(untitled)!!.note.title)
+        AiTools.undo(fx, port)
+        assertEquals("", repo.getNoteOnce(untitled)!!.note.title)
+
+        assertEquals(java.util.Calendar.getInstance().apply { clear(); set(2027, 2, 14) }.timeInMillis, AiWorkflows.lastSunday(now + 3 * day))
+        assertTrue(AiWorkflows.digestDue(true, 0, now))
+        assertFalse(AiWorkflows.digestDue(true, now - 3_600_000, now))
+        assertTrue(AiWorkflows.digestDue(true, now - 2 * day, now))
+        assertFalse(AiWorkflows.digestDue(false, 0, now))
+    }
+
+    @Test
+    fun `smart search asks the model for filters and finds notes by words and dates`() = runBlocking {
+        repo.createNote(title = "Car service", body = "Oil change due")
+        repo.createNote(title = "Groceries", body = "Milk")
+        fakeHttp(geminiText("""{"filters":{"words":["oil"],"from":null,"to":null,"tag":null,"type":null,"where":"notes"}}"""))
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "AIzaKEY")
+        val res = AiWorkflows.run(cfg, AiWorkflow.SEARCH, port.notes(), port.tags(), input = "notes about the car")
+        assertEquals(listOf("Car service"), res.noteIds!!.map { id -> repo.getNoteOnce(id)!!.note.title })
+    }
+
+    @Test
+    fun `voice conversation reads replies without Markdown marks`() {
+        assertEquals("Today\nCall the bank\nPay rent", AiAgent.speakable("## Today\n- **Call** the [bank](https://x.y)\n- Pay `rent`"))
     }
 
     // ---------------- Key storage ----------------
@@ -487,5 +866,48 @@ class AiAssistantTest {
         composeRule.onNodeWithTag("ai_unlock").assertExists()
         assertTrue(controller.state.value.entries.isEmpty())
         assertNotNull(keys.state.value.provider)
+    }
+
+    @Test
+    fun `AI tools show the digest first and saved as a note, titles are approved`() {
+        val keys = keyStore()
+        keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
+        val controller = AiAssistantController(keys, port, scope) {}
+        val untitled = runBlocking { repo.createNote(title = "", body = "ring the plumber about the tap") }
+        fakeHttp(
+            geminiText("""{"title":"Weekly digest","text":"## This week\n- Plumber","items":null}"""),
+            geminiText("""{"suggestions":[{"action":"title","ids":["$untitled"],"value":"Call the plumber","reason":"About the plumber"}]}"""),
+        )
+        var opened: String? = null
+        composeRule.setContent {
+            AiAssistantScreen(keys, controller, runBlocking { repo.getAllNotesOnce() }, onBack = {}, onOpenNote = { opened = it }, onMessage = {})
+        }
+        composeRule.onNodeWithTag("ai_tools").performClick()
+        composeRule.onNodeWithTag("ai_tool_digest").performClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("ai_tool_result").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("ai_tool_save").performClick()
+        composeRule.waitUntil(5_000) { opened != null }
+        assertEquals("Weekly digest", runBlocking { repo.getNoteOnce(opened!!)!!.note.title })
+
+        composeRule.onNodeWithTag("ai_tools").performClick()
+        composeRule.onNodeWithTag("ai_tool_titles").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("ai_tool_approve").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("ai_tool_approve").performClick()
+        composeRule.waitUntil(5_000) { runBlocking { repo.getNoteOnce(untitled)!!.note.title } == "Call the plumber" }
+    }
+
+    @Test
+    fun `prompt library editor shows your presets and hides a built-in`() {
+        val store = com.example.ai.PromptLibraryStore(context.getSharedPreferences("plib_ui_test", Context.MODE_PRIVATE))
+        val work = store.addGroup("Work")
+        store.addPrompt(work, "List my open work tasks")
+        composeRule.setContent { com.example.ai.PromptLibraryEditor(store = store, onMessage = {}, onClose = {}) }
+        composeRule.onAllNodesWithTag("plib_hide")[0].performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("What do I have to do this week?"), store.current.hidden)
+        composeRule.onNodeWithTag("plib_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("plib_new_group"))
+        composeRule.onNodeWithText("List my open work tasks").assertExists()
+        // The group-name and preset dialogs hold a text field, which never goes idle under
+        // Robolectric; their actions are covered by the store and sync tests.
     }
 }

@@ -105,6 +105,79 @@ test('prompt library: pick a group and a preset, and it is sent', async ({ page 
   await expect(menu).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
+  // A preset that needs a name goes into the box to finish, unsent.
+  await page.getByTestId('ai-presets').click()
+  await menu.getByRole('tab', { name: 'People & family' }).click()
+  await menu.getByRole('menuitem', { name: 'What do I know about …' }).click()
+  await expect(page.getByTestId('ai-input')).toHaveValue('What do I know about ')
+  await expect(page.getByTestId('ai-input')).toBeFocused()
+  expect(sent.length).toBe(1)
+})
+
+test('prompt library editing: own groups and presets, edit, hide and show built-ins', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Done.')])
+  await addKey(page)
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  const ed = page.getByTestId('prompt-library-editor')
+  await expect(ed).toBeVisible()
+
+  // A new group, with a preset in it.
+  await ed.getByTestId('plib-new-group').click()
+  await ed.getByTestId('plib-new-group-name').fill('Work')
+  await ed.getByTestId('plib-new-group-save').click()
+  await ed.getByTestId('plib-text').fill('List my open work tasks')
+  await ed.getByTestId('plib-save').click()
+  const work = ed.locator('[data-group="Work"]')
+  await expect(work.getByTestId('plib-item')).toHaveText('List my open work tasks')
+
+  // Edit it, then edit a built-in (which hides it and keeps your copy).
+  await work.getByTestId('plib-edit').click()
+  await ed.getByTestId('plib-text').fill('List my open work tasks by project')
+  await ed.getByTestId('plib-save').click()
+  await expect(work.getByTestId('plib-item')).toHaveText('List my open work tasks by project')
+  const plan = ed.locator('[data-group="Plan my day"]')
+  await plan.getByTestId('plib-item').filter({ hasText: "What's due today or overdue?" }).getByTestId('plib-edit').click()
+  await ed.getByTestId('plib-text').fill("What's due today?")
+  await ed.getByTestId('plib-save').click()
+  await expect(plan).toContainText("What's due today? · yours")
+  await expect(plan).not.toContainText('or overdue')
+
+  // Hide a built-in, then bring it back from the hidden list.
+  await plan.getByTestId('plib-item').filter({ hasText: 'What do I have to do this week?' }).getByTestId('plib-hide').click()
+  await expect(plan).not.toContainText('What do I have to do this week?')
+  await ed.getByTestId('plib-show-hidden').click()
+  await expect(ed).toContainText('Hidden presets (2)')
+  await ed.getByRole('button', { name: 'Show', exact: true }).first().click()
+  await expect(ed).toContainText('Hidden presets (1)')
+
+  // The picker shows the changes; picking your own preset sends it.
+  await ed.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.getByTestId('ai-presets').click()
+  const menu = page.getByTestId('ai-presets-menu')
+  await menu.getByRole('tab', { name: 'Work' }).click()
+  await menu.getByRole('menuitem', { name: 'List my open work tasks by project' }).click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Done.')
+  expect(JSON.stringify(sent[0])).toContain('List my open work tasks by project')
+
+  // Deleting the group deletes its presets; the library survives a reload.
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  await work.getByTestId('plib-delete-group').click()
+  await ed.getByTestId('plib-delete-group-ok').click()
+  await expect(work).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByTestId('ai-unlock').or(page.getByTestId('ai-chat'))).toBeVisible()
+  if (await page.getByTestId('ai-unlock').isVisible()) {
+    await page.getByTestId('ai-password').fill('secret123')
+    await page.getByTestId('ai-unlock-submit').click()
+  }
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  await expect(ed).toContainText("What's due today? · yours")
+  await expect(ed).toContainText('Hidden presets (1)')
+  await expect(work).toHaveCount(0)
 })
 
 test('assistant acts on a request, shows the note and can undo it', async ({ page }) => {
@@ -221,4 +294,189 @@ test('✨ drafts an email with an Open in email link, and found dates go to Goog
   await page.getByRole('button', { name: 'Discard' }).click()
   await page.getByTestId('ai-preset-dates').click()
   await expect(page.getByTestId('ai-add-calendar')).toHaveAttribute('href', /calendar\.google\.com.*dates=20310304T100000/)
+})
+
+test('✨ everyday helpers: bill due dates become reminder notes', async ({ page }) => {
+  await fresh(page)
+  const y = new Date().getFullYear() + 1
+  await mockGemini(page, [{ candidates: [{ content: { parts: [{ text: JSON.stringify({ title: null, text: '- **Power company**: 1,200, due 10 Jan', items: null, tags: null, reminders: [{ what: 'Pay Power company (1,200)', at: `${y}-01-08T09:00` }, { what: 'Power company due today', at: `${y}-01-10T09:00` }], message: null }) }] } }] }])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Electricity bill', 'Amount due 1,200 by 10 January.')
+  await card(page, 'Electricity bill').click()
+  await page.getByTestId('editor-ai').click()
+  await expect(page.getByRole('heading', { name: 'Everyday helpers' })).toBeVisible()
+  await page.getByTestId('ai-preset-bills').click()
+  await expect(page.getByTestId('ai-note-result')).toContainText('Power company')
+  await expect(page.getByTestId('ai-set-reminder')).toHaveCount(2)
+  await page.getByTestId('ai-reminder-notes').click()
+  await expect(page.getByText('Added 2 reminder notes')).toBeVisible()
+})
+
+test('daily journal question becomes a journal note', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [])
+  await addKey(page)
+  const q = await page.getByTestId('ai-journal').locator('p').innerText()
+  expect(q.endsWith('?')).toBe(true)
+  await page.getByTestId('ai-journal-write').click()
+  await expect(page.getByTestId('note-editor')).toContainText(q)
+})
+
+test('sensitive data alert offers to lock a note with a password, and can be dismissed', async ({ page }) => {
+  await fresh(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Router', 'Wifi password: hunter22')
+  await card(page, 'Router').click()
+  // Without an AI key the alert stays hidden, like every AI feature.
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await expect(page.getByTestId('sensitive-alert')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await mockGemini(page, [])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await card(page, 'Router').click()
+  await expect(page.getByTestId('sensitive-alert')).toContainText('a password or PIN')
+  await page.getByTestId('sensitive-dismiss').click()
+  await expect(page.getByTestId('sensitive-alert')).toHaveCount(0)
+})
+
+test('AI tools: a digest is saved as a note, auto-titles are approved and undone, smart search finds by date', async ({ page }) => {
+  await fresh(page)
+  // Answers each tool from what it was sent, so suggestions can use the real note ids.
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = JSON.stringify(req.postDataJSON())
+    let answer: unknown
+    if (body.includes('weekly digest')) answer = { title: 'Weekly digest · this week', text: '## This week\n- Plumber and the car', items: null }
+    else if (body.includes('have no title')) {
+      const id = /\[([\w-]+)\] \(untitled\)/.exec(body)![1]
+      answer = { suggestions: [{ action: 'title', ids: [id], value: 'Call the plumber', reason: 'About the plumber' }] }
+    } else answer = { filters: { words: ['oil'], from: '2020-01-01', to: '2099-12-31', tag: null, type: null, where: 'notes' } }
+    await route.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] } })
+  })
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, '', 'ring the plumber about the dripping tap')
+  await newTextNote(page, 'Car service', 'Oil change due')
+  await page.goto('./#/ai')
+  await page.getByTestId('ai-tools').click()
+  await page.getByTestId('ai-tool-digest').click()
+  await expect(page.getByTestId('ai-tool-result')).toContainText('Plumber and the car')
+  await page.getByTestId('ai-tool-save').click()
+  await expect(page.getByTestId('ai-tools-dialog')).toHaveCount(0)
+
+  await page.getByTestId('ai-tools').click()
+  await page.getByTestId('ai-tool-titles').click()
+  await expect(page.getByTestId('ai-tool-suggestions')).toContainText('Call the plumber')
+  await page.getByTestId('ai-tool-approve').click()
+  await expect(page.getByTestId('ai-tool-suggestions')).toContainText('Done')
+  await page.getByTestId('ai-tool-undo').click()
+  await expect(page.getByTestId('ai-tool-body')).toContainText('Undone')
+  await page.getByRole('button', { name: 'Back' }).click()
+
+  await page.getByTestId('ai-tool-search').click()
+  await page.getByTestId('ai-tool-input').fill('notes about the car')
+  await page.getByTestId('ai-tool-run').click()
+  await expect(page.getByTestId('ai-tool-hit')).toHaveCount(1)
+  await expect(page.getByTestId('ai-tool-hit')).toContainText('Car service')
+})
+
+test('assistant plans, asks before merging, merges notes and can undo; skipped steps go on the wish list', async ({ page }) => {
+  await fresh(page)
+  await newTextNote(page, 'Paris ideas', 'Louvre on Monday')
+  await newTextNote(page, 'Paris food', 'Try the crêpes')
+  let round = 0
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') { await route.fulfill({ json: { models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] } }); return }
+    const body = req.postDataJSON()
+    round++
+    if (round === 1) { await route.fulfill({ json: fn('search_notes', { query: 'Paris' }) }); return }
+    if (round === 2) {
+      const res = body.contents.flatMap((c: any) => c.parts).find((p: any) => p.functionResponse).functionResponse.response
+      ;(page as any).foundIds = res.result.notes.map((n: any) => n.id)
+      await route.fulfill({ json: fn('plan_steps', { steps: [{ step: 'Merge the Paris notes', doable: true }, { step: 'Book a hotel', doable: false, why_not: 'the app can\'t book things' }] }) })
+      return
+    }
+    if (round === 3) { await route.fulfill({ json: fn('merge_notes', { ids: (page as any).foundIds, title: 'Paris trip' }) }); return }
+    await route.fulfill({ json: text('Merged them. Booking a hotel isn\'t something I can do; it is on your AI wish list.') })
+  })
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Merge my Paris notes and book a hotel')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-approval')).toContainText('I can do 1 of 2 steps')
+  await expect(page.getByTestId('ai-approval')).toContainText('✗ Book a hotel')
+  await page.getByTestId('ai-approve').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Merged 2 notes into “Paris trip”')
+  await expect(page.getByTestId('ai-approval')).toHaveCount(0)
+  await settle(page)
+  await page.getByTestId('ai-undo').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Undone')
+  await page.getByTestId('ai-settings').click()
+  await expect(page.getByTestId('ai-wishes')).toContainText('Book a hotel')
+})
+
+test('voice conversation: hears a request, sends it, reads the answer aloud and listens again', async ({ page }) => {
+  await page.addInitScript(() => {
+    const phrases = ['what is due today']
+    class FakeRec {
+      continuous = true; interimResults = false; lang = ''
+      onresult: ((e: unknown) => void) | null = null; onend: (() => void) | null = null; onerror: (() => void) | null = null
+      start() {
+        const t = phrases.shift()
+        ;(window as unknown as { listens: number }).listens = ((window as unknown as { listens?: number }).listens ?? 0) + 1
+        setTimeout(() => {
+          if (t) this.onresult?.({ resultIndex: 0, results: [{ 0: { transcript: t }, isFinal: true }] })
+          this.onend?.()
+        }, 50)
+      }
+      stop() { /* ends by itself */ }
+    }
+    const spoken: string[] = []
+    Object.assign(window, {
+      SpeechRecognition: FakeRec, webkitSpeechRecognition: FakeRec, spoken,
+      SpeechSynthesisUtterance: class { text: string; lang = ''; onend?: () => void; onerror?: () => void; constructor(t: string) { this.text = t } },
+    })
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: { cancel() {}, speak(u: { text: string; onend?: () => void }) { spoken.push(u.text); setTimeout(() => u.onend?.(), 20) } } })
+  })
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Nothing is **due** today.')])
+  await addKey(page)
+  await page.getByTestId('ai-voice').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Nothing is due today.')
+  await expect.poll(() => page.evaluate(() => (window as unknown as { spoken: string[] }).spoken)).toEqual(['Nothing is due today.'])
+  expect(JSON.stringify(sent[0])).toContain('what is due today')
+  // It listened again after speaking; hearing nothing twice turns it off.
+  await expect(page.getByTestId('ai-voice')).toHaveAttribute('aria-pressed', 'false')
+  expect(await page.evaluate(() => (window as unknown as { listens: number }).listens)).toBe(3)
+})
+
+test('Include locked notes is off by default and warns about privacy before turning on', async ({ page }) => {
+  await fresh(page)
+  await mockGemini(page, [])
+  await addKey(page)
+  const toggle = page.getByTestId('ai-include-locked')
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(page.getByRole('dialog')).toContainText('Free API tiers may keep what you send')
+  await page.getByRole('button', { name: 'Include them' }).click()
+  await expect(toggle).toBeChecked()
+  await page.getByTestId('ai-include-locked').click()
+  await expect(toggle).not.toBeChecked()
+})
+
+test('prompt library: every app action has a preset, and search finds one', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Done.')])
+  await addKey(page)
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-search').fill('empty my trash')
+  await expect(page.getByTestId('ai-preset')).toHaveCount(1)
+  await page.getByTestId('ai-preset').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Done.')
+  expect(JSON.stringify(sent[0].contents)).toContain('Empty my trash')
+  const names = sent[0].tools[0].functionDeclarations.map((f: any) => f.name)
+  for (const t of ['checklist_tools', 'note_tools', 'tag_tools', 'trash_tools', 'note_history', 'open_screen']) expect(names).toContain(t)
 })

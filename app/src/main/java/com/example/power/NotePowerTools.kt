@@ -1,5 +1,8 @@
 package com.example.power
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.selection.selectable
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -455,7 +458,8 @@ internal fun ColorDot(colorKey: String, selected: Boolean, onClick: () -> Unit) 
             .size(32.dp)
             .background(tint.background(isDark), RoundedCornerShape(16.dp))
             .then(if (selected) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(16.dp)) else Modifier)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = "${tint.displayName} colour" }
             .testTag("color_dot_$colorKey"),
         contentAlignment = Alignment.Center,
     ) {

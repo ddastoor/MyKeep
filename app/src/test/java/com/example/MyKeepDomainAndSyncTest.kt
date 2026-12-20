@@ -260,6 +260,39 @@ class MyKeepDomainAndSyncTest {
     }
 
     @Test
+    fun `backup test-restore counts notes and the recovery kit travels with the vault key`() = runTest {
+        repository.createNote(title = "One", body = "a")
+        repository.createNote(title = "Two", body = "b")
+        val key = prefsRepo.setVaultPin("2468")
+        val code = prefsRepo.createVaultRecovery(key)
+        val manager = GoogleDriveSyncManager(repository, prefsRepo, FakeGoogleDriveApi())
+        val json = manager.exportLocalBundleJson()
+        val stats = manager.testRestore(json)!!
+        assertEquals(2, stats.notes)
+        assertTrue(com.example.domain.BackupSchedule.verdict(stats, 2).ok)
+        assertEquals(null, manager.testRestore("{not json"))
+
+        // Another device that already has the vault key picks up the kit, and the code opens the vault there.
+        val otherStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            produceFile = { File(tempDir, "other.preferences_pb") }
+        )
+        val otherPrefs = UserPreferencesRepository(otherStore)
+        val otherDb = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            GoogleDriveSyncManager(NotesRepository(otherDb.dao()), otherPrefs, FakeGoogleDriveApi()).mergeRemoteBundleJson(json)
+            assertTrue(otherPrefs.preferencesFlow.first().vaultRecoveryCreatedAt > 0)
+            val recovered = otherPrefs.recoverVault(code, "1357")
+            assertNotNull(recovered)
+            assertTrue(recovered!!.encoded.contentEquals(key.encoded))
+            assertTrue(otherPrefs.verifyVaultPin("1357"))
+            assertEquals(null, otherPrefs.recoverVault(com.example.data.vault.VaultRecovery.newCode(), "1111"))
+        } finally {
+            otherDb.close()
+        }
+    }
+
+    @Test
     fun `notes come back from Drive after the app is reinstalled`() = runTest {
         val fakeApi = FakeGoogleDriveApi()
         val first = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
@@ -485,6 +518,63 @@ class MyKeepDomainAndSyncTest {
         assertEquals("Weekly (edited)", note.note.title)
         assertEquals("DAILY:1", note.note.recurrenceRule)
         assertEquals(listOf("keep_me"), note.attachments.map { it.id })
+    }
+
+    @Test
+    fun `the prompt library travels with Drive sync and the newer copy wins`() = runTest {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val library = com.example.ai.PromptLibraryStore(ctx.getSharedPreferences("plib_sync_test", android.content.Context.MODE_PRIVATE))
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, FakeGoogleDriveApi(), promptLibrary = library)
+        // Never edited: left out of the bundle, so another device's library isn't overwritten.
+        assertTrue(!syncManager.exportLocalBundleJson().contains("promptLibrary"))
+        // The web app's library (with a malformed entry, which is dropped).
+        syncManager.mergeRemoteBundleJson(
+            """{"schemaVersion":2,"tags":[],"notes":[],"promptLibrary":{"updatedAt":100,
+            "groups":[{"id":"g1","name":"Work"},{"id":null,"name":"x"}],
+            "prompts":[{"id":"p1","groupId":"g1","text":"List my work tasks"},{"id":"p2","groupId":"gone","text":"x"}],
+            "hidden":["Show my pinned notes"]}}"""
+        )
+        val groups = com.example.ai.PromptLibrary.resolve(library.current)
+        assertEquals(listOf("List my work tasks"), groups.last().prompts.map { it.text })
+        assertEquals("Work", groups.last().name)
+        assertTrue(groups.first { it.id == "find" }.prompts.none { it.text == "Show my pinned notes" })
+        // An older copy, or a bundle without a library, changes nothing.
+        syncManager.mergeRemoteBundleJson("""{"schemaVersion":2,"tags":[],"notes":[],"promptLibrary":{"updatedAt":50,"groups":[],"prompts":[],"hidden":[]}}""")
+        syncManager.mergeRemoteBundleJson("""{"schemaVersion":2,"tags":[],"notes":[]}""")
+        assertEquals(100L, library.current.updatedAt)
+        // An edit here is newer and goes out with the next sync.
+        library.addPrompt("plan", "Plan my Saturday")
+        assertTrue(library.current.updatedAt > 100L)
+        assertTrue(syncManager.exportLocalBundleJson().contains("Plan my Saturday"))
+    }
+
+    @Test
+    fun `prompt library edits make own groups and presets, and hide or replace built-ins`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = ctx.getSharedPreferences("plib_edit_test", android.content.Context.MODE_PRIVATE)
+        val store = com.example.ai.PromptLibraryStore(prefs)
+        val g = store.addGroup("  Home ")
+        val p = store.addPrompt(g, "Make a cleaning rota")
+        store.editPrompt(p, "Make a weekly cleaning rota", g)
+        store.replaceBuiltIn("What's due today or overdue?", "plan", "What's due today?")
+        store.hideBuiltIn("Show my pinned notes")
+        var groups = com.example.ai.PromptLibrary.resolve(store.current)
+        assertEquals("Home", groups.last().name)
+        assertEquals(listOf("Make a weekly cleaning rota"), groups.last().prompts.map { it.text })
+        val plan = groups.first { it.id == "plan" }
+        assertTrue(plan.prompts.none { it.text == "What's due today or overdue?" })
+        assertEquals("What's due today?", plan.prompts.last().text)
+        assertEquals(2, com.example.ai.PromptLibrary.hiddenBuiltIns(store.current).size)
+        // Kept on the phone.
+        assertEquals(store.current, com.example.ai.PromptLibraryStore(prefs).current)
+        store.showBuiltIn("Show my pinned notes")
+        store.deleteGroup(g)
+        groups = com.example.ai.PromptLibrary.resolve(store.current)
+        assertTrue(groups.none { it.name == "Home" })
+        assertTrue(store.current.prompts.none { it.groupId == g })
+        assertEquals(1, com.example.ai.PromptLibrary.hiddenBuiltIns(store.current).size)
+        store.showAllBuiltIns()
+        assertTrue(store.current.hidden.isEmpty())
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.data.local.AttachmentEntity
 import com.example.data.local.ChecklistItemEntity
 import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
@@ -7,11 +8,13 @@ import com.example.data.local.TagEntity
 import com.example.data.repository.ChecklistSnapshotItem
 import com.example.data.repository.NotesRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -19,7 +22,29 @@ import kotlinx.coroutines.launch
 class RepositoryAiPort(
     private val repository: NotesRepository,
     private val scheduleReminder: suspend (noteId: String, at: Long?) -> Unit,
+    /** Whether a private note's key is open now; the vault session by default. */
+    private val canOpen: (com.example.data.local.NoteEntity) -> Boolean = { n -> com.example.data.vault.VaultSession.state.value.let { s -> s.keyFor(n) != null || (n.sensitiveKey == null && s.unlocked) } },
+    /** Mark done; the app passes its runner (with notifications), tests use the plain database rule. */
+    private val markDone: (suspend (String) -> Unit)? = null,
+    private val loadSearches: suspend () -> List<com.example.domain.SavedSearch> = { emptyList() },
+    private val storeSearches: suspend (List<com.example.domain.SavedSearch>) -> Unit = {},
 ) : AiNotesPort {
+    override suspend fun setWhenDone(noteId: String, choice: com.example.domain.WhenDone.Choice, expiresAt: Long?) =
+        repository.rawDao.setWhenDone(noteId, choice.storedValue, expiresAt.takeIf { choice != com.example.domain.WhenDone.Choice.KEEP })
+    override suspend fun markDone(noteId: String) {
+        markDone?.let { return it(noteId) }
+        val note = repository.getNoteOnce(noteId)?.note ?: return
+        val now = System.currentTimeMillis()
+        when (val d = com.example.domain.WhenDone.decide(note, now)) {
+            com.example.domain.WhenDone.Decision.Archive -> repository.rawDao.archiveAsDone(noteId, now)
+            is com.example.domain.WhenDone.Decision.StartCountdown -> repository.rawDao.setDone(noteId, now, d.destructAt)
+            else -> repository.rawDao.setDone(noteId, now, null)
+        }
+    }
+    override suspend fun setCover(noteId: String, coverKey: String?) { repository.updateNote(noteId, touch = false) { it.copy(coverKey = coverKey) } }
+    override suspend fun savedSearches() = loadSearches()
+    override suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) = storeSearches(list)
+
     override suspend fun notes(): List<NoteWithDetails> = repository.getAllNotesOnce()
     override suspend fun tags(): List<TagEntity> = repository.getAllTagsOnce()
     override suspend fun ensureTag(path: String): TagEntity? = repository.ensureTagPath(path)
@@ -66,13 +91,74 @@ class RepositoryAiPort(
 
     override suspend fun snapshot(noteId: String, label: String) = repository.recordSnapshot(noteId, label)
 
+    override suspend fun merge(primaryId: String, otherIds: List<String>) { repository.mergeNotes(primaryId, otherIds) }
+
     override suspend fun restore(before: NoteWithDetails) {
         val current = repository.getNoteOnce(before.note.id) ?: return
         repository.saveNoteEdits(before.note, before.sortedChecklist, recordVersion = true, versionLabel = "Undid AI change")
         setTags(before.note.id, before.tags.map { it.id })
+        // Attachments moved to another note come back here.
+        before.attachments.filter { a -> current.attachments.none { it.id == a.id } }.forEach { repository.addAttachment(it.copy(noteId = before.note.id)) }
         if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
     }
+
+    override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String, locked: Boolean): String {
+        val id = repository.createNote(title = title, body = body, noteType = noteType, colorKey = colorKey, checklistItems = items, tagIds = tagIds, isLocked = locked)
+        repository.recordSnapshot(id, label)
+        return id
+    }
+
+    override suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
+        attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
+    }
+
+    override suspend fun deleteForever(ids: List<String>) { ids.forEach { repository.deleteNotePermanently(it) } }
+    override suspend fun updateTag(tagId: String, name: String, parentId: String?) {
+        val t = repository.getAllTagsOnce().firstOrNull { it.id == tagId } ?: return
+        repository.renameOrReparentTag(tagId, name, parentId, t.colorHex)
+    }
+    override suspend fun deleteTag(tagId: String) = repository.deleteTagSafely(tagId)
+    override suspend fun lock(noteId: String): Boolean = repository.updateNoteFlags(listOf(noteId), isLocked = true)
+
+    override suspend fun templates() = repository.templatesFlow.first()
+    override suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity) = repository.saveCustomTemplate(t)
+    override suspend fun deleteTemplate(id: String) = repository.deleteTemplate(id)
+    override suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?) = repository.setRecurrence(noteId, recurrence)
+    override suspend fun togglePinInTag(noteId: String, tagId: String) { repository.togglePinnedInTag(noteId, tagId) }
+    override suspend fun createHabit(name: String): String =
+        repository.createNote(title = name.trim(), body = "", sourceFingerprint = com.example.domain.Insights.HABIT, colorKey = "GREEN")
+    override suspend fun journal(): Pair<String, Boolean> {
+        val now = System.currentTimeMillis()
+        repository.findByFingerprint(com.example.domain.Insights.journalKey(now))?.takeIf { !it.isTrashed }?.let { return it.id to false }
+        val tag = repository.ensureTagPath("Journal")
+        val id = repository.createNote(
+            title = com.example.domain.Insights.journalTitle(now), body = "${com.example.domain.Insights.journalPrompt(now)}\n\n",
+            sourceFingerprint = com.example.domain.Insights.journalKey(now), tagIds = listOfNotNull(tag?.id),
+        )
+        return id to true
+    }
+    override suspend fun dailyNote(): Pair<String, Boolean> {
+        val now = System.currentTimeMillis()
+        val all = repository.getAllNotesOnce()
+        com.example.domain.DailyNote.findToday(all, now)?.let { return it.note.id to false }
+        val carried = com.example.domain.DailyNote.carryOver(com.example.domain.DailyNote.previous(all, now), "")
+        val id = repository.createNote(
+            title = com.example.domain.DailyNote.title(now), noteType = NoteType.CHECKLIST,
+            checklistItems = carried.map { ChecklistSnapshotItem(it.text, false, it.indentLevel) },
+            sourceFingerprint = com.example.domain.DailyNote.key(now),
+        )
+        return id to true
+    }
+
+    override fun isUnlockedNow(d: NoteWithDetails): Boolean = d.note.isPrivate && canOpen(d.note)
+
+    override suspend fun moveAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
+        attachments.forEach { repository.addAttachment(it.copy(noteId = toNoteId)) }
+    }
 }
+
+/** A merge, split, move or plan waiting for the user's answer. */
+class PendingApproval(val approval: AiApproval, internal val answer: CompletableDeferred<Boolean>)
 
 sealed interface ChatEntry {
     val id: Long
@@ -89,6 +175,10 @@ data class ChatState(
     val context: AiAgent.Context? = null,
     /** Text to put in the prompt box when the screen opens. */
     val draft: String = "",
+    /** A change or plan waiting for Apply / Run or Cancel. */
+    val pending: PendingApproval? = null,
+    /** "Include locked notes": off by default, for this chat only. */
+    val includeLocked: Boolean = false,
 )
 
 /**
@@ -99,6 +189,12 @@ class AiAssistantController(
     private val keys: AiKeyStore,
     private val port: AiNotesPort,
     private val scope: CoroutineScope,
+    /** Puts a note in the Private Vault; false when there's no vault set up. */
+    private val lockNote: suspend (String) -> Boolean = { false },
+    /** Shows a message, with an Open button when a note id is given. */
+    private val onMessage: (String, String?) -> Unit = { _, _ -> },
+    /** Shows a screen the assistant asked for (see [AiTools.SCREENS]). */
+    private val openScreen: (String) -> Unit = {},
     private val openNote: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -109,9 +205,48 @@ class AiAssistantController(
 
     init {
         scope.launch { keys.state.collect { if (!it.unlocked && (_state.value.entries.isNotEmpty() || history.isNotEmpty())) clear() } }
+        scope.launch { keys.state.collect { if (it.unlocked) maybeWeeklyDigest() } }
     }
 
+    // ---------------- AI tools ----------------
+    /** The port the AI tools read notes from and approve suggestions through. */
+    val notesPort: AiNotesPort get() = port
+
+    /** Saves an AI tool's answer as a note; returns its id and whether it went into the vault. */
+    suspend fun saveWorkflowNote(w: AiWorkflow, r: WorkflowResult, locked: Boolean): Pair<String, Boolean> {
+        val id = port.create(r.title ?: w.label, r.text.orEmpty(), r.items.orEmpty(), emptyList(), "DEFAULT", false, null)
+        return id to (locked && lockNote(id))
+    }
+
+    private var digestRunning = false
+    /** Makes this week's digest note when it's due, the key is unlocked and the user turned it on. */
+    fun maybeWeeklyDigest(now: Long = System.currentTimeMillis()) {
+        val s = keys.state.value
+        if (digestRunning || !AiWorkflows.digestDue(s.weeklyDigest, s.lastDigestAt, now)) return
+        val cfg = keys.config() ?: return
+        digestRunning = true
+        scope.launch {
+            try {
+                val r = AiWorkflows.run(cfg, AiWorkflow.DIGEST, port.notes(), port.tags(), now = now)
+                keys.markDigestMade(now)
+                val (id, _) = saveWorkflowNote(AiWorkflow.DIGEST, r, false)
+                onMessage("Your weekly digest is ready", id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NothingToDo) {
+                // Nothing written this week still counts as done.
+                keys.markDigestMade(now)
+            } catch (_: Exception) {
+                // A failed call tries again the next time the key is unlocked.
+            } finally {
+                digestRunning = false
+            }
+        }
+    }
+
+
     fun clear() {
+        answer(false)
         job?.cancel()
         history = emptyList()
         _state.value = ChatState(context = _state.value.context)
@@ -121,7 +256,23 @@ class AiAssistantController(
     fun takeDraft(): String = _state.value.draft.also { d -> if (d.isNotEmpty()) _state.update { it.copy(draft = "") } }
 
     fun stop() {
+        answer(false)
         job?.cancel()
+    }
+
+    fun setIncludeLocked(on: Boolean) = _state.update { it.copy(includeLocked = on) }
+
+    /** Answers the approval card, if one is showing. */
+    fun answer(ok: Boolean) {
+        val p = _state.value.pending ?: return
+        _state.update { it.copy(pending = null) }
+        p.answer.complete(ok)
+    }
+
+    private suspend fun askApproval(approval: AiApproval): Boolean {
+        val p = PendingApproval(approval, CompletableDeferred())
+        _state.update { it.copy(pending = p) }
+        return try { p.answer.await() } finally { _state.update { s -> if (s.pending === p) s.copy(pending = null) else s } }
     }
 
     fun send(text: String, images: List<AiImage> = emptyList()) {
@@ -131,7 +282,8 @@ class AiAssistantController(
         _state.update { it.copy(entries = it.entries + ChatEntry.User(nextId++, q, images.size), busy = "Thinking…") }
         job = scope.launch {
             try {
-                val r = AiAgent.runTurn(cfg, history, q, port, images, _state.value.context) { step -> _state.update { it.copy(busy = step) } }
+                val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval) { step -> _state.update { it.copy(busy = step) } }
+                keys.addWishes(r.effects.wishes, q)
                 // Keep the conversation short enough to stay cheap: the last 30 messages.
                 val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
                 history = kept
@@ -143,7 +295,7 @@ class AiAssistantController(
                     }
                 }
                 _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects), busy = null) }
-                r.effects.open?.let(openNote)
+                r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
             } catch (e: Exception) {

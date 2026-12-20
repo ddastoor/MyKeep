@@ -2,6 +2,9 @@
 
 package com.example.ui.screens
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +114,9 @@ private val InkPalette = listOf(
     Color(0xFF3A5A8C), // Ink Blue
     Color(0xFFFFFDF9), // Eraser Paper
 )
+
+/** What a screen reader says for each [InkPalette] swatch. */
+private val InkNames = listOf("Black ink", "Terracotta ink", "Green ink", "Ochre ink", "Blue ink", "Eraser")
 
 @Composable
 fun DrawingCanvasScreen(
@@ -225,7 +231,8 @@ fun DrawingCanvasScreen(
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                         shape = CircleShape,
                                     )
-                                    .clickable { selectedColor = color }
+                                    .selectable(selected = isSelected, role = androidx.compose.ui.semantics.Role.RadioButton) { selectedColor = color }
+                                    .semantics { contentDescription = InkNames.getOrElse(idx) { "Ink ${idx + 1}" } }
                                     .testTag("ink_color_$idx"),
                             )
                         }

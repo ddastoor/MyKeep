@@ -35,6 +35,10 @@ baselines while several people change the UI:
 - `CLIPPED_TEXT` – text cut off without an ellipsis.
 - `SQUEEZED_ACTION` – a button crushed to a sliver by its neighbours.
 - `OFFSCREEN_ACTION` – a button pushed outside the window where no scroll container can reach it.
+- `UNLABELLED_ACTION` – a button with no text or content description, which a screen reader can only call "button".
+
+`ThemeContrastTest` checks that every text colour in the light and dark themes, and on every note colour, reaches
+WCAG AA contrast (4.5:1). The web app runs axe-core on its main screens in both themes (`web/tests/a11y.spec.ts`).
 
 Violations fail the test (pass `-PlayoutLintStrict=false` to only report them) and are written to `app/build/screenshots/layout-lint.txt`.
 

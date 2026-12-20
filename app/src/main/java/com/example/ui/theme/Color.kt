@@ -12,9 +12,9 @@ val PaperOutlineSubtle = Color(0xFFECE4D8)
 
 val EditorialInk = Color(0xFF1F1D1A)
 val EditorialInkSecondary = Color(0xFF5E584E)
-val EditorialInkMuted = Color(0xFF8A8275)
+val EditorialInkMuted = Color(0xFF6F675B)
 
-val TerracottaPrimary = Color(0xFFC2593F)
+val TerracottaPrimary = Color(0xFFA9472F)
 val TerracottaContainer = Color(0xFFFBE4DD)
 val OnTerracottaContainer = Color(0xFF47180D)
 

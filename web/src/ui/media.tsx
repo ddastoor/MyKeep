@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
-import { Dialog, formatDuration } from './common'
+import { Dialog, formatDuration, keyOpensFilePicker } from './common'
 import type { Attachment } from '../model'
 import * as store from '../store'
 import { AUDIO_BITS_PER_SECOND, MAX_VIDEO_BYTES, MAX_VIDEO_MS, VIDEO_BITS_PER_SECOND, VIDEO_HEIGHT, VIDEO_WIDTH, pickVideoMime } from '../domain/video'
@@ -408,7 +408,7 @@ export function CameraDialog({ onClose, onSave, initialMode = 'photo', photoOnly
     <button type="button" className="btn text" onClick={() => setShot(null)}>Retake</button>
     <button type="button" className="btn primary" data-testid="webcam-save" disabled={saving} onClick={() => void save({ kind: 'photo', blob: shot })}>Attach photo</button>
   </> : <>
-    {phone && <label className="btn text" style={{ cursor: 'pointer' }}>Camera app<input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void prepareImage(f).then((b) => save({ kind: 'photo', blob: b })) }} /></label>}
+    {phone && <label className="btn text" style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={keyOpensFilePicker}>Camera app<input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void prepareImage(f).then((b) => save({ kind: 'photo', blob: b })) }} /></label>}
     <button type="button" className="btn text" onClick={onClose}>Cancel</button>
     <button type="button" className="btn primary" data-testid="webcam-capture" disabled={!stream} onClick={capture}><Icon name="camera" size={18} /><span>Capture</span></button>
   </>) : clip ? <>
@@ -516,7 +516,7 @@ export function ScanDialog({ onClose, onSave }: { onClose: () => void; onSave: (
   }
   return (
     <Dialog title="Scan a document" onClose={onClose} wide testId="scan-dialog" footer={<>
-      <label className="btn text" style={{ cursor: 'pointer' }}>From files<input type="file" accept="image/*" multiple hidden data-testid="scan-files" onChange={(e) => { void pickFiles(e.target.files); e.target.value = '' }} /></label>
+      <label className="btn text" style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={keyOpensFilePicker}>From files<input type="file" accept="image/*" multiple hidden data-testid="scan-files" onChange={(e) => { void pickFiles(e.target.files); e.target.value = '' }} /></label>
       <span style={{ flex: 1 }} />
       <button type="button" className="btn" data-testid="scan-capture" disabled={!stream || full} onClick={() => void capture()}><Icon name="camera" size={18} /><span>{pages.length ? 'Next page' : 'Capture page'}</span></button>
       <button type="button" className="btn primary" data-testid="scan-save" disabled={!pages.length} onClick={() => void onSave(pages)}>Save {pages.length || ''} {pages.length === 1 ? 'page' : 'pages'}</button>

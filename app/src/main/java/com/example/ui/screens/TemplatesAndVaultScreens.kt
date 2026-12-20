@@ -7,6 +7,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -274,6 +275,8 @@ fun VaultSecurityScreen(
     onClearPin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onMakeRecoveryKit: suspend () -> String? = { null },
+    onRecoverVault: suspend (String, String) -> Boolean = { _, _ -> false },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -310,6 +313,7 @@ fun VaultSecurityScreen(
                 .wrapContentWidth(Alignment.CenterHorizontally)
                 .widthIn(max = FormMaxWidth)
                 .navigationBarsPadding()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -469,6 +473,13 @@ fun VaultSecurityScreen(
                     }
                 }
             }
+            com.example.ui.components.VaultRecoveryCard(
+                hasPin = preferences.hasVaultPin,
+                vaultUnlocked = vaultUnlocked,
+                recoveryCreatedAt = preferences.vaultRecoveryCreatedAt,
+                onMakeKit = onMakeRecoveryKit,
+                onRecover = onRecoverVault,
+            )
         }
     }
 }

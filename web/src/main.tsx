@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import { loadPromptLibrary } from './ai/promptLibrary'
 import { App } from './App'
 import * as store from './store'
 import { startAutoSync } from './sync/drive'
@@ -13,6 +14,7 @@ listenForExtensionClips()
 
 store.init().then(async () => {
   await loadSharedLists()
+  loadPromptLibrary()
   startAutoSync()
   void startReminders()
   void startPower()
