@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
-import { fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
+import { chatModels, fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
@@ -206,6 +206,20 @@ describe('AI providers', () => {
   it('explains errors in plain words', () => {
     expect(explainError('gemini', 429, '{}')).toMatch(/rate limit/)
     expect(explainError('openai', 401, '{}')).toMatch(/refused the key/)
+  })
+})
+
+describe('Model list', () => {
+  it('keeps the chat models a key can use, aliases first then newest', () => {
+    expect(chatModels('openai', [{ id: 'gpt-4o' }, { id: 'whisper-1' }, { id: 'gpt-4o-realtime-preview' }, { id: 'text-embedding-3-small' }, { id: 'o3' }, { id: 'gpt-6-luna' }, { id: 'dall-e-3' }]))
+      .toEqual(['o3', 'gpt-6-luna', 'gpt-4o'])
+    expect(chatModels('anthropic', [{ id: 'claude-haiku-5-5' }, { id: 'claude-opus-5-5' }])).toEqual(['claude-opus-5-5', 'claude-haiku-5-5'])
+    expect(chatModels('gemini', [
+      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },
+    ])).toEqual(['gemini-flash-latest', 'gemini-2.5-flash'])
   })
 })
 

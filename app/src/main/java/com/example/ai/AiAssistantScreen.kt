@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Dashboard
@@ -325,7 +327,7 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
                         saveError = null
                         if (test?.first != true && !runTest()) return@launch
                         aiAuthenticate(context, "Protect your AI key", onSuccess = {
-                            if (keys.save(provider, model, key)) { key = ""; onSaved() }
+                            if (keys.save(provider, model, key)) { if (models.isNotEmpty()) keys.setModels(models); key = ""; onSaved() }
                             else saveError = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
                         }, onError = { saveError = it })
                     }
@@ -366,7 +368,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                     if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
                     OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
                 }
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                state.provider?.let { p -> ModelPicker(keys, p, model, onPick = { model = it; keys.setModel(it) }) }
                 state.provider?.let { p -> EffortField(keys, p, model.trim().ifEmpty { p.defaultModel }) }
                 state.provider?.let { p -> BackupKeyField(keys, p) }
                 Text("Lock after this long without use", style = MaterialTheme.typography.labelLarge)
@@ -450,6 +452,74 @@ private fun BackupKeyField(keys: AiKeyStore, provider: AiProvider) {
             ) { Text(if (busy) "Checking…" else "Save backup key") }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
+    }
+}
+
+/**
+ * The Model menu: every chat model the saved key can use, listed live from the service (like
+ * `client.models.list()`) and cached for a day, with Refresh and a typed name for anything else.
+ * Same as ModelPicker in web/src/ui/AiScreen.tsx.
+ */
+@Composable
+private fun ModelPicker(keys: AiKeyStore, provider: AiProvider, model: String, onPick: (String) -> Unit) {
+    val state by keys.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val current = model.trim().ifEmpty { provider.defaultModel }
+    val listed = state.models.ifEmpty { provider.models }
+    val options = if (current in listed) listed else listOf(current) + listed
+
+    fun refresh() {
+        val cfg = keys.config() ?: run { error = "Unlock the assistant to list your models."; return }
+        if (cfg.provider != provider) return
+        scope.launch {
+            loading = true; error = null
+            when (val r = AiProviders.testKey(provider, cfg.apiKey)) {
+                is AiProviders.KeyTest.Ok -> if (r.models.isEmpty()) error = "The service listed no chat models for this key." else keys.setModels(r.models)
+                is AiProviders.KeyTest.Failed -> error = r.reason
+            }
+            loading = false
+        }
+    }
+    LaunchedEffect(provider, state.unlocked) {
+        if (state.unlocked && (state.models.isEmpty() || System.currentTimeMillis() - state.modelsAt > 24 * 60 * 60 * 1000L)) refresh()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Model", style = MaterialTheme.typography.labelLarge)
+        if (typing) {
+            OutlinedTextField(
+                value = typed, onValueChange = { typed = it }, label = { Text("Model name") }, singleLine = true,
+                trailingIcon = { TextButton(onClick = { if (typed.isNotBlank()) onPick(typed.trim()); typing = false }) { Text("Use") } },
+                modifier = Modifier.fillMaxWidth().testTag("ai_model_typed"),
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().testTag("ai_settings_model")) { Text(current, Modifier.weight(1f)); Text("▾") }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                        options.forEach { m -> DropdownMenuItem(text = { Text(m) }, onClick = { onPick(m); open = false }) }
+                        DropdownMenuItem(text = { Text("Other (type a name)…") }, onClick = { typed = current; typing = true; open = false }, modifier = Modifier.testTag("ai_model_other"))
+                    }
+                }
+                IconButton(onClick = { refresh() }, enabled = !loading, modifier = Modifier.testTag("ai_models_refresh")) { Icon(Icons.Default.Refresh, "Refresh the model list") }
+            }
+        }
+        Text(
+            when {
+                loading -> "Listing the models your key can use…"
+                error != null -> error!!
+                state.models.isNotEmpty() -> "${state.models.size} models from your key, updated ${android.text.format.DateUtils.getRelativeTimeSpanString(state.modelsAt)}."
+                else -> "Suggested models. Unlock the assistant to list every model your key can use."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (error != null && !loading) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("ai_models_status"),
+        )
     }
 }
 

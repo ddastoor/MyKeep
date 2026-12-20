@@ -97,6 +97,10 @@ data class AiKeyState(
     val wishes: List<AiWish> = emptyList(),
     /** A backup key for the same service is saved (used when the main key runs out of credits or quota). */
     val hasBackup: Boolean = false,
+    /** Models the saved key can use, as last listed by the service (empty until listed). */
+    val models: List<String> = emptyList(),
+    /** When [models] was listed. */
+    val modelsAt: Long = 0L,
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -123,6 +127,10 @@ class AiKeyStore(
         model = prefs.getString(K_MODEL, "").orEmpty(),
         savedAt = prefs.getLong(K_SAVED_AT, 0L),
         hasBackup = prefs.contains(K_BACKUP_DATA),
+        models = prefs.getString(K_MODELS, null)?.let { s ->
+            runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrNull()
+        }.orEmpty(),
+        modelsAt = prefs.getLong(K_MODELS_AT, 0L),
         unlocked = apiKey != null,
         idleMinutes = prefs.getInt(K_IDLE, 15),
         savedPrompts = prefs.getString(K_PROMPTS, null)?.let { s ->
@@ -154,6 +162,8 @@ class AiKeyStore(
             .putLong(K_SAVED_AT, clock())
             // The keystore key was just replaced, so an old backup key could never be opened again.
             .remove(K_BACKUP_IV).remove(K_BACKUP_DATA)
+            // A new key may reach different models; list them again.
+            .remove(K_MODELS).remove(K_MODELS_AT)
             .apply()
         backupKey = null
         apiKey = key.trim()
@@ -216,7 +226,7 @@ class AiKeyStore(
 
     /** Removes the key from this phone for good. */
     fun delete() {
-        prefs.edit().remove(K_PROVIDER).remove(K_MODEL).remove(K_IV).remove(K_DATA).remove(K_SAVED_AT).remove(K_BACKUP_IV).remove(K_BACKUP_DATA).apply()
+        prefs.edit().remove(K_PROVIDER).remove(K_MODEL).remove(K_IV).remove(K_DATA).remove(K_SAVED_AT).remove(K_BACKUP_IV).remove(K_BACKUP_DATA).remove(K_MODELS).remove(K_MODELS_AT).apply()
         cipher.reset()
         lock()
     }
@@ -224,6 +234,12 @@ class AiKeyStore(
     fun setModel(model: String) {
         val p = _state.value.provider ?: return
         prefs.edit().putString(K_MODEL, model.trim().ifEmpty { p.defaultModel }).apply()
+        emit()
+    }
+
+    /** Caches the models the key can use (from [AiProviders.testKey]). */
+    fun setModels(models: List<String>) {
+        prefs.edit().putString(K_MODELS, JSONArray(models).toString()).putLong(K_MODELS_AT, clock()).apply()
         emit()
     }
 
@@ -302,6 +318,8 @@ class AiKeyStore(
         private const val K_WEEKLY_DIGEST = "weekly_digest"
         private const val K_LAST_DIGEST = "last_digest_at"
         private const val K_WISHES = "wish_list"
+        private const val K_MODELS = "model_list"
+        private const val K_MODELS_AT = "model_list_at"
 
         fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 

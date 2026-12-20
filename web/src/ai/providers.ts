@@ -457,22 +457,49 @@ export async function callModel(cfg: AiConfig, system: string, messages: AiMessa
   }
 }
 
-/** Checks a key without spending any quota: lists the provider's models. */
+/**
+ * The models a key can chat with, from the provider's own list (what `client.models.list()` prints),
+ * without ones that only embed, draw, speak or transcribe. The -latest aliases come first, then
+ * newest versions first.
+ */
+export function chatModels(provider: ProviderId, raw: any[]): string[] {
+  let ids: string[]
+  if (provider === 'gemini') {
+    ids = raw.filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent')).map((m) => String(m.name).replace(/^models\//, ''))
+      .filter((id) => /^gemini-/.test(id) && !/embedding|tts|image|audio|live|aqa|robotics|computer-use/.test(id))
+  } else if (provider === 'openai') {
+    ids = raw.map((m) => String(m.id)).filter((id) => /^(gpt-|o\d|chatgpt)/.test(id) && !/audio|realtime|tts|transcribe|image|search|embedding|instruct/.test(id))
+  } else {
+    ids = raw.map((m) => String(m.id)).filter((id) => /^claude-/.test(id))
+  }
+  const latest = (id: string) => (/-latest$/.test(id) ? 0 : 1)
+  return [...new Set(ids)].sort((a, b) => latest(a) - latest(b) || b.localeCompare(a, 'en', { numeric: true }))
+}
+
+/** Checks a key without spending any quota: lists the provider's models (all pages). */
 export async function testKey(provider: ProviderId, apiKey: string): Promise<{ ok: true; models: string[] } | { ok: false; reason: string }> {
-  const { url, headers } = provider === 'gemini'
-    ? { url: 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', headers: { 'x-goog-api-key': apiKey } }
+  const headers: Record<string, string> = provider === 'gemini'
+    ? { 'x-goog-api-key': apiKey }
     : provider === 'openai'
-      ? { url: 'https://api.openai.com/v1/models', headers: { Authorization: `Bearer ${apiKey}` } }
-      : { url: 'https://api.anthropic.com/v1/models?limit=100', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } }
-  let res: Response
-  try { res = await httpFetch(url, { headers }) } catch { return { ok: false, reason: "Couldn't reach the AI service. Check your connection." } }
-  const text = await res.text()
-  if (!res.ok) return { ok: false, reason: explainError(provider, res.status, text) }
-  try {
-    const j = JSON.parse(text)
-    const list: string[] = provider === 'gemini'
-      ? (j.models ?? []).filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent')).map((m: any) => String(m.name).replace(/^models\//, ''))
-      : (j.data ?? []).map((m: any) => String(m.id))
-    return { ok: true, models: list }
-  } catch { return { ok: true, models: [] } }
+      ? { Authorization: `Bearer ${apiKey}` }
+      : { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
+  const raw: any[] = []
+  let page = ''
+  for (let i = 0; i < 10; i++) {
+    const url = provider === 'gemini'
+      ? `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`
+      : provider === 'openai'
+        ? 'https://api.openai.com/v1/models'
+        : `https://api.anthropic.com/v1/models?limit=1000${page ? `&after_id=${encodeURIComponent(page)}` : ''}`
+    let res: Response
+    try { res = await httpFetch(url, { headers }) } catch { return { ok: false, reason: "Couldn't reach the AI service. Check your connection." } }
+    const text = await res.text()
+    if (!res.ok) return { ok: false, reason: explainError(provider, res.status, text) }
+    let j: any
+    try { j = JSON.parse(text) } catch { break }
+    raw.push(...(provider === 'gemini' ? j.models ?? [] : j.data ?? []))
+    page = provider === 'gemini' ? j.nextPageToken ?? '' : provider === 'anthropic' && j.has_more ? j.last_id ?? '' : ''
+    if (!page) break
+  }
+  return { ok: true, models: chatModels(provider, raw) }
 }

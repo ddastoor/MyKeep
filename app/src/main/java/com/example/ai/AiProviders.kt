@@ -540,26 +540,58 @@ object AiProviders {
     }
 
     /** Checks a key without spending any quota: lists the provider's models. */
-    suspend fun testKey(provider: AiProvider, apiKey: String): KeyTest {
-        val (url, headers) = when (provider) {
-            AiProvider.GEMINI -> "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" to mapOf("x-goog-api-key" to apiKey)
-            AiProvider.OPENAI -> "https://api.openai.com/v1/models" to mapOf("Authorization" to "Bearer $apiKey")
-            AiProvider.ANTHROPIC -> "https://api.anthropic.com/v1/models?limit=100" to mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01")
+    /** Keeps only the chat models from a models.list reply: newest first, "-latest" aliases on top. */
+    fun chatModels(provider: AiProvider, raw: List<JSONObject>): List<String> {
+        val ids = when (provider) {
+            AiProvider.GEMINI -> raw.filter { m -> m.optJSONArray("supportedGenerationMethods")?.let { a -> (0 until a.length()).any { a.optString(it) == "generateContent" } } == true }
+                .map { it.optString("name").removePrefix("models/") }
+                .filter { it.startsWith("gemini-") && !Regex("embedding|tts|image|audio|live|aqa|robotics|computer-use").containsMatchIn(it) }
+            AiProvider.OPENAI -> raw.map { it.optString("id") }
+                .filter { Regex("^(gpt-|o\\d|chatgpt)").containsMatchIn(it) && !Regex("audio|realtime|tts|transcribe|image|search|embedding|instruct").containsMatchIn(it) }
+            AiProvider.ANTHROPIC -> raw.map { it.optString("id") }.filter { it.startsWith("claude-") }
         }
-        val res = try { http.send("GET", url, headers, null) } catch (e: AiException) { return KeyTest.Failed(e.message.orEmpty()) }
-        if (res.status !in 200..299) return KeyTest.Failed(explainError(provider, res.status, res.body))
-        val models = runCatching {
-            val j = JSONObject(res.body)
-            if (provider == AiProvider.GEMINI) {
-                val arr = j.optJSONArray("models") ?: JSONArray()
-                (0 until arr.length()).map { arr.getJSONObject(it) }
-                    .filter { m -> m.optJSONArray("supportedGenerationMethods")?.let { a -> (0 until a.length()).any { a.optString(it) == "generateContent" } } == true }
-                    .map { it.optString("name").removePrefix("models/") }
-            } else {
-                val arr = j.optJSONArray("data") ?: JSONArray()
-                (0 until arr.length()).map { arr.getJSONObject(it).optString("id") }
+        return ids.distinct().sortedWith(compareBy<String> { if (it.endsWith("-latest")) 0 else 1 }.thenComparator { a, b -> naturalCompare(b, a) })
+    }
+
+    private fun naturalCompare(a: String, b: String): Int {
+        val ra = Regex("\\d+|\\D+").findAll(a).map { it.value }.toList()
+        val rb = Regex("\\d+|\\D+").findAll(b).map { it.value }.toList()
+        for (i in 0 until minOf(ra.size, rb.size)) {
+            val x = ra[i]; val y = rb[i]
+            val c = if (x[0].isDigit() && y[0].isDigit()) (x.toBigInteger().compareTo(y.toBigInteger())) else x.compareTo(y)
+            if (c != 0) return c
+        }
+        return ra.size - rb.size
+    }
+
+    /** Checks a key without spending any quota: lists every model the key can use (all pages). */
+    suspend fun testKey(provider: AiProvider, apiKey: String): KeyTest {
+        val headers = when (provider) {
+            AiProvider.GEMINI -> mapOf("x-goog-api-key" to apiKey)
+            AiProvider.OPENAI -> mapOf("Authorization" to "Bearer $apiKey")
+            AiProvider.ANTHROPIC -> mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01")
+        }
+        val raw = mutableListOf<JSONObject>()
+        var page = ""
+        for (i in 0 until 10) {
+            val q = java.net.URLEncoder.encode(page, "UTF-8")
+            val url = when (provider) {
+                AiProvider.GEMINI -> "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000" + (if (page.isNotEmpty()) "&pageToken=$q" else "")
+                AiProvider.OPENAI -> "https://api.openai.com/v1/models"
+                AiProvider.ANTHROPIC -> "https://api.anthropic.com/v1/models?limit=1000" + (if (page.isNotEmpty()) "&after_id=$q" else "")
             }
-        }.getOrDefault(emptyList())
-        return KeyTest.Ok(models)
+            val res = try { http.send("GET", url, headers, null) } catch (e: AiException) { return KeyTest.Failed(e.message.orEmpty()) }
+            if (res.status !in 200..299) return KeyTest.Failed(explainError(provider, res.status, res.body))
+            val j = runCatching { JSONObject(res.body) }.getOrNull() ?: break
+            val arr = j.optJSONArray(if (provider == AiProvider.GEMINI) "models" else "data") ?: JSONArray()
+            for (k in 0 until arr.length()) arr.optJSONObject(k)?.let { raw += it }
+            page = when (provider) {
+                AiProvider.GEMINI -> j.optString("nextPageToken")
+                AiProvider.ANTHROPIC -> if (j.optBoolean("has_more")) j.optString("last_id") else ""
+                AiProvider.OPENAI -> ""
+            }
+            if (page.isEmpty()) break
+        }
+        return KeyTest.Ok(chatModels(provider, raw))
     }
 }

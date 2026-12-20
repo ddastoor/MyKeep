@@ -191,6 +191,7 @@ export function AiSetup({ onDone }: { onDone?: () => void }) {
   const save = async () => {
     if (!test?.ok && !(await runTest())) return
     await vault.saveKey(provider, model, key, pw)
+    if (models.length) vault.setModelList(provider, models)
     setKey(''); setPw(''); setPw2('')
     store.toast('AI key saved and locked with your password')
     onDone?.()
@@ -260,10 +261,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
         {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
         <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
       </div>
-      <label className="field"><span>Model</span>
-        <input className="input" list="ai-models-settings" value={model} onChange={(e) => setModel(e.target.value)} onBlur={() => vault.setModel(model)} data-testid="ai-settings-model" />
-        <datalist id="ai-models-settings">{info.models.map((m) => <option key={m} value={m} />)}</datalist>
-      </label>
+      <ModelPicker provider={ai.sealed.provider} model={model} onChange={(m) => { setModel(m); vault.setModel(m) }} />
       <EffortField provider={ai.sealed.provider} model={model.trim() || info.defaultModel} />
       <label className="field"><span>Lock after</span>
         <select className="input" value={ai.prefs.idleMinutes} onChange={(e) => vault.updatePrefs({ idleMinutes: Number(e.target.value) })} data-testid="ai-idle">
@@ -283,6 +281,62 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
       {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
         onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
     </Dialog>
+  )
+}
+
+/**
+ * The Model menu: every model the saved key can chat with, as the provider lists them (like
+ * `client.models.list()`), fetched when the key is unlocked and refreshed on request. "Other…" takes
+ * a typed name for a model the list doesn't show.
+ */
+function ModelPicker({ provider, model, onChange }: { provider: ProviderId; model: string; onChange: (m: string) => void }) {
+  const ai = vault.useAiState()
+  const cached = ai.prefs.modelList?.provider === provider ? ai.prefs.modelList : undefined
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [typing, setTyping] = useState(false)
+  const [typed, setTyped] = useState(model)
+  const refresh = async () => {
+    const cfg = vault.config()
+    if (!cfg) return
+    setLoading(true); setError('')
+    const r = await testKey(provider, cfg.apiKey)
+    setLoading(false)
+    if (r.ok && r.models.length) vault.setModelList(provider, r.models)
+    else setError(r.ok ? 'The service listed no chat models for this key.' : r.reason)
+  }
+  // Fetch the list when there's none yet or it's more than a day old.
+  useEffect(() => {
+    if (ai.unlocked && (!cached || Date.now() - cached.at > 86_400_000)) void refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ai.unlocked, provider])
+  const list = cached?.models.length ? cached.models : providerInfo(provider).models
+  const options = list.includes(model) || !model ? list : [model, ...list]
+  return (
+    <div className="field" data-testid="ai-model-picker">
+      <span>Model</span>
+      <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+        {typing ? (
+          <input className="input" style={{ flex: 1 }} autoFocus value={typed} placeholder="Model name" aria-label="Model name"
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onChange(typed.trim()); setTyping(false) } }}
+            onBlur={() => { if (typed.trim()) onChange(typed.trim()); setTyping(false) }} data-testid="ai-settings-model-typed" />
+        ) : (
+          <select className="input" style={{ flex: 1 }} value={model} aria-label="Model" data-testid="ai-settings-model"
+            onChange={(e) => { if (e.target.value === '__other') { setTyped(model); setTyping(true) } else onChange(e.target.value) }}>
+            {options.map((m) => <option key={m} value={m}>{m}</option>)}
+            <option value="__other">Other (type a name)…</option>
+          </select>
+        )}
+        <button type="button" className="icon-btn" aria-label="Refresh the model list" title="Get the model list from your key again" disabled={!ai.unlocked || loading} onClick={() => void refresh()} data-testid="ai-models-refresh"><Icon name="refresh" /></button>
+      </div>
+      <small className="muted" data-testid="ai-models-status">
+        {loading ? 'Getting the models your key can use…'
+          : error ? error
+          : cached ? `${cached.models.length} models from your key, updated ${new Date(cached.at).toLocaleString()}.`
+          : ai.unlocked ? '' : 'Unlock the key to list the models it can use.'}
+      </small>
+    </div>
   )
 }
 
