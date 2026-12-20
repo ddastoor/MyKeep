@@ -639,6 +639,14 @@ kbd {
 .ai-source span { font-size: 13px; }
 .ai-input { display: flex; gap: 6px; align-items: flex-end; position: sticky; bottom: 0; background: var(--bg, var(--surface)); padding: 8px 0; }
 .ai-input .ai-mic-on { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); animation: ai-mic-pulse 1.4s ease-in-out infinite; }
+.ai-input .ai-presets-btn { align-self: center; white-space: nowrap; }
+.menu.ai-prompt-lib { width: min(460px, calc(100vw - 16px)); max-width: none; overflow-y: auto; }
+.ai-presets-head { font-weight: 600; padding: 8px 12px 4px; }
+.ai-presets-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 10px 8px; border-bottom: 1px solid var(--outline-subtle); margin-bottom: 4px; }
+.menu .ai-presets-tabs .chip { width: auto; min-height: 0; height: 30px; gap: 4px; padding: 0 10px; border: 1px solid var(--outline); background: var(--surface); color: var(--ink-2); font-size: 13px; }
+.menu .ai-presets-tabs .chip.selected { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
+.menu button[role="menuitem"]:disabled { opacity: .5; }
+.menu.ai-prompt-lib button[role="menuitem"] span { white-space: normal; text-align: left; }
 @keyframes ai-mic-pulse { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .ai-input .ai-mic-on { animation: none; } }
 .ai-input textarea { flex: 1; width: auto; min-width: 0; resize: none; max-height: 180px; field-sizing: content; }

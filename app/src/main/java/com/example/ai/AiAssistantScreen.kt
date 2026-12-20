@@ -55,6 +55,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.TipsAndUpdates
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -533,6 +536,37 @@ private fun AiChat(
                     }
                     runCatching { dictate.launch(intent) }.onFailure { onMessage("Speech recognition isn't available on this phone") }
                 }, modifier = Modifier.testTag("ai_mic")) { Icon(Icons.Default.Mic, contentDescription = "Dictate") }
+                // Prompt library: pick a group, then a preset; it goes into the box and is sent.
+                Box {
+                    var presetsOpen by remember { mutableStateOf(false) }
+                    var presetGroup by remember { mutableStateOf(-1) }
+                    IconButton(onClick = { presetGroup = -1; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
+                        Icon(Icons.Default.TipsAndUpdates, contentDescription = "Prompt library")
+                    }
+                    DropdownMenu(
+                        expanded = presetsOpen, onDismissRequest = { presetsOpen = false },
+                        modifier = Modifier.widthIn(max = 340.dp).testTag("ai_presets_menu"),
+                    ) {
+                        if (presetGroup < 0) {
+                            Text("Prompt library", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            AiAgent.PROMPT_LIBRARY.forEachIndexed { i, (group, _) ->
+                                DropdownMenuItem(text = { Text(group) }, onClick = { presetGroup = i },
+                                    trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) })
+                            }
+                        } else {
+                            val (group, prompts) = AiAgent.PROMPT_LIBRARY[presetGroup]
+                            DropdownMenuItem(text = { Text(group, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = -1 },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back to groups") })
+                            prompts.forEach { p ->
+                                DropdownMenuItem(text = { Text(p) }, enabled = chat.busy == null, onClick = {
+                                    presetsOpen = false
+                                    text = p
+                                    submit(p)
+                                })
+                            }
+                        }
+                    }
+                }
                 IconButton(onClick = { keys.savePrompt(text); onMessage("Prompt saved") }, enabled = text.isNotBlank()) {
                     Icon(Icons.Default.BookmarkAdd, contentDescription = "Save this prompt")
                 }

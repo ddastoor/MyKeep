@@ -88,3 +88,63 @@ export const STARTER_PROMPTS = [
   'Tag all my recipe notes with Cooking',
   'Summarise my meeting notes from this month',
 ]
+
+/** The prompt library: presets grouped by what they help with. Picking one sends it. Same list on Android (AiAgent.PROMPT_LIBRARY). */
+export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[] = [
+  { group: "Plan my day", icon: "event", prompts: [
+    "What do I have to do this week?",
+    "What's due today or overdue?",
+    "Give me a daily briefing: reminders, open to-dos and what I wrote recently",
+    "Collect every unticked to-do from my notes into one checklist",
+    "Make a plan for my week from my notes and to-dos",
+    "What did I say I would do but never finished?",
+  ] },
+  { group: "Find & recall", icon: "search", prompts: [
+    "Find my notes about travel and show them",
+    "What did I write most recently?",
+    "Show my pinned notes",
+    "Find notes with phone numbers, addresses or links and show them",
+    "What did I write about last month?",
+    "Find notes that look like duplicates of each other",
+  ] },
+  { group: "Summarise", icon: "sparkle", prompts: [
+    "Summarise my meeting notes from this month",
+    "Summarise everything I wrote this week",
+    "What topics do I write about most?",
+    "Pull out the key decisions from my meeting notes",
+    "What ideas have I noted but not acted on?",
+    "Summarise my latest note in three bullet points",
+  ] },
+  { group: "Organise & tidy", icon: "label", prompts: [
+    "Tag all my recipe notes with Cooking",
+    "Suggest tags for my untagged notes and add them",
+    "Archive notes I haven't changed in over a year",
+    "Pin my three most important notes",
+    "Move empty or near-empty notes to the trash",
+    "Tag my shopping and grocery notes with Shopping",
+  ] },
+  { group: "Create", icon: "add", prompts: [
+    "Make a packing list for a 3-day beach trip",
+    "Make a grocery list for a week of healthy dinners",
+    "Make a checklist for moving house",
+    "Plan a 3-day weekend trip itinerary as a note",
+    "Write a meal plan for this week as a note",
+    "Start a journal entry for today with a few reflection questions",
+  ] },
+  { group: "Reminders", icon: "alarm", prompts: [
+    "Remind me tomorrow at 8 to call the bank",
+    "Remind me tonight at 9 to plan tomorrow",
+    "Remind me on Friday at 5 to review my week",
+    "Which reminders do I have coming up?",
+    "Add reminders to my notes that mention a date or deadline",
+    "Clear reminders that are already in the past",
+  ] },
+  { group: "Rewrite", icon: "edit", prompts: [
+    "Fix the spelling and grammar in my latest note",
+    "Turn my latest note into a checklist of action items",
+    "Translate my latest note into Spanish as a new note",
+    "Make a 5-question quiz from my latest note",
+    "Rewrite my latest note to be shorter and clearer",
+    "Turn my latest meeting note into a follow-up email draft",
+  ] },
+]
