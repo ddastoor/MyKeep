@@ -979,7 +979,7 @@ class AiAssistantTest {
     }
 
     @Test
-    fun `AI settings: picking a thinking effort saves it and the dialog keeps working`() {
+    fun `in AI settings picking a thinking effort saves it and the dialog keeps working`() {
         val keys = keyStore()
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
         val controller = AiAssistantController(keys, port, scope) {}
