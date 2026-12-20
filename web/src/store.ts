@@ -10,7 +10,6 @@ import * as vault from './vault'
 import * as whenDone from './domain/whenDone'
 import { combine } from './domain/mergeSuggestions'
 import { noteContentHash } from './domain/contentHash'
-import * as gemini from './domain/gemini'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { toggleItem as toggleWithChildren } from './domain/powerLists'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
@@ -739,81 +738,6 @@ export async function rejectIfExactDuplicate(newId: string): Promise<Note | null
     }
   }
   return null
-}
-
-// ---------------- Ask Gemini ----------------
-export interface GeminiUndo {
-  edits: { before: Note; addedTagIds: string[] }[]
-  createdIds: string[]
-  archivedIds: string[]
-}
-
-/** Applies the chosen changes from Gemini's answer, with a "Before Gemini" version for each edit. */
-export async function applyGeminiPlan(changes: gemini.Change[], taskLabel: string): Promise<{ undo: GeminiUndo; applied: number; duplicates: number }> {
-  const undo: GeminiUndo = { edits: [], createdIds: [], archivedIds: [] }
-  let applied = 0
-  let duplicates = 0
-  const tagIdsFor = async (paths: string[]) => {
-    const ids: string[] = []
-    for (const p of paths) { const t = await ensureTagPath(p); if (t && !ids.includes(t.id)) ids.push(t.id) }
-    return ids
-  }
-  for (const c of changes) {
-    if (c.kind === 'edit') {
-      const current = noteById(c.target.id)
-      if (!current || current.isTrashed || (isPrivate(current) && !isOpen(current))) continue
-      const before = display(current)
-      const tagIds = await tagIdsFor(c.addTags)
-      const addedTagIds = tagIds.filter((id) => !before.tagIds.includes(id))
-      const next: Note = {
-        ...before,
-        title: c.newTitle ?? before.title,
-        body: c.newBody ?? before.body,
-        tagIds: [...before.tagIds, ...addedTagIds],
-        ...(c.newItems ? {
-          noteType: 'CHECKLIST' as const,
-          checklist: c.newItems.map((it, i) => newChecklistItem(it.text, { isChecked: it.done, sortOrder: i })),
-        } : {}),
-      }
-      if (gemini.changesContent(c)) await recordVersion(before, 'Before Gemini')
-      await saveNote(next, { recordVersion: true, label: `Gemini: ${taskLabel}` })
-      undo.edits.push({ before, addedTagIds })
-      applied++
-    } else if (c.kind === 'create') {
-      const n = c.note
-      const created = await createNote({
-        title: n.title.trim(), body: n.items.length ? '' : n.body,
-        noteType: n.items.length ? 'CHECKLIST' : 'TEXT',
-        checklist: n.items.map((it, i) => newChecklistItem(it.text, { isChecked: it.done, sortOrder: i })),
-        tagIds: await tagIdsFor(n.tags),
-      }, `Gemini: ${taskLabel}`)
-      if (await rejectIfExactDuplicate(created.id)) { duplicates++; continue }
-      undo.createdIds.push(created.id)
-      applied++
-    } else {
-      const current = noteById(c.target.id)
-      if (!current || current.isTrashed || current.isArchived) continue
-      await setFlags([current.id], { isArchived: true })
-      undo.archivedIds.push(current.id)
-      applied++
-    }
-  }
-  return { undo, applied, duplicates }
-}
-
-/** Puts every note back the way it was before [applyGeminiPlan]. */
-export async function undoGeminiPlan(undo: GeminiUndo) {
-  for (const { before, addedTagIds } of undo.edits) {
-    const current = noteById(before.id)
-    if (!current || (isPrivate(current) && !isOpen(current))) continue
-    const now = display(current)
-    await saveNote({
-      ...now, title: before.title, body: before.body, noteType: before.noteType, checklist: before.checklist,
-      tagIds: now.tagIds.filter((id) => !addedTagIds.includes(id)),
-    }, { recordVersion: true, label: 'Undid Gemini' })
-  }
-  if (undo.createdIds.length) await setFlags(undo.createdIds, { isTrashed: true })
-  if (undo.archivedIds.length) await setFlags(undo.archivedIds, { isArchived: false })
 }
 
 // ---------------- Tags ----------------

@@ -17,7 +17,6 @@ export const NAV = [
   { id: 'organise', label: 'Organise', icon: 'kanban' },
   { id: 'expiry', label: 'Expiry tracker', icon: 'event' },
   { id: 'ai', label: 'AI assistant', icon: 'sparkle' },
-  { id: 'gemini', label: 'Ask Gemini', icon: 'sparkle' },
   { id: 'ask', label: 'Ask MyKeep', icon: 'ask' },
   { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
   { id: 'habits', label: 'Habits', icon: 'habit' },

@@ -6,12 +6,12 @@ import * as store from '../store'
 import * as prefsStore from '../insightsStore'
 import { newChecklistItem, noteColor, type Note } from '../model'
 import {
-  DASHBOARD_CARDS, DASHBOARD_LABELS, TILE_SIZE, askGeminiPrompt, askMyKeep, buildGraph, dailySummary, dayKey, extractEntities, fitMap,
+  DASHBOARD_CARDS, DASHBOARD_LABELS, TILE_SIZE, askMyKeep, buildGraph, dailySummary, dayKey, extractEntities, fitMap,
   fullText, habitDays, habitGrid, habitStats, isHabit, mapPoints, moveCard, noteStats, noteTitle, project, randomNote, relatedNotes,
   resurfacedNote, suggestTags, visibleTiles, type AskResult, type DashboardCard, type Entities, type NoteStats,
 } from '../domain/insights'
 import { Icon } from './Icon'
-import { Dialog, copyText, formatWhen, go, openNote } from './common'
+import { Dialog, formatWhen, go, openNote } from './common'
 import { freshNotes } from './NoteEditor'
 import * as vault from '../ai/keyVault'
 import * as deep from '../ai/deepInsights'
@@ -55,12 +55,6 @@ function AskAnswer({ result }: { result: AskResult }) {
           const s = cite(a)
           return <p key={a} style={{ margin: '8px 0' }}>{a} {s && <button type="button" className="md-note-link" onClick={() => openNote(s.noteId)} title={s.title}>[{index.get(s.noteId)}]</button>}</p>
         })}
-        <div className="chips" style={{ marginTop: 8 }}>
-          <button type="button" className="chip" data-testid="ask-gemini" onClick={async () => {
-            await copyText(askGeminiPrompt(result), 'Question and sources copied. Paste them into Gemini.')
-            window.open('https://gemini.google.com/app', '_blank', 'noopener')
-          }}><Icon name="sparkle" size={18} />Ask Gemini with these sources</button>
-        </div>
       </section>
       <h2 className="section-label" style={{ marginTop: 20 }}>Sources</h2>
       {result.sources.map((s, i) => (

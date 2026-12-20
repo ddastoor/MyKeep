@@ -127,22 +127,6 @@ export function askMyKeep(notes: Note[], question: string, maxSources = 5, maxAn
 
 const round = (x: number) => Math.round(x * 1000) / 1000
 
-/** A prompt for the Gemini bridge: the question plus the cited passages, numbered like [1]. */
-export function askGeminiPrompt(result: AskResult): string {
-  const lines = [
-    'Answer my question using only the notes below. Cite the notes you use like [1] or [2]. If the notes do not contain the answer, say so.',
-    '',
-    `Question: ${result.question.trim()}`,
-    '',
-  ]
-  result.sources.forEach((s, i) => {
-    lines.push(`[${i + 1}] ${s.title}`)
-    for (const p of s.passages) lines.push(`- ${p.text}`)
-    lines.push('')
-  })
-  return lines.join('\n').trim()
-}
-
 // ---------------- Related notes and tag suggestions ----------------
 export interface RelatedNote { note: Note; score: number; reasons: string[] }
 

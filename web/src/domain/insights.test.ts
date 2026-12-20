@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, type Tag } from '../model'
 import {
-  addClip, askGeminiPrompt, askMyKeep, buildGraph, dailySummary, extractEntities, followUpOptions, habitDays, habitGrid, habitStats,
+  addClip, askMyKeep, buildGraph, dailySummary, extractEntities, followUpOptions, habitDays, habitGrid, habitStats,
   journalKey, journalPrompt, latestClip, matchesSearch, moveCard, normalizeDashboard, noteStats, orderBetween, parseCover, parseReceipt,
   parseSearch, pushRecentSearch, randomNote, receiptTitle, relatedNotes, resurfacedNote, searchSuggestions, splitPassages, suggestTags,
   toggleHabitDay, tokenize,
@@ -42,12 +42,6 @@ describe('Ask MyKeep', () => {
   })
   it('returns nothing for stop words only', () => {
     expect(askMyKeep(notes, 'what is the').sources).toEqual([])
-  })
-  it('builds a cited prompt for Gemini', () => {
-    const p = askGeminiPrompt(askMyKeep(notes, 'router password'))
-    expect(p).toContain('Question: router password')
-    expect(p).toContain('[1] Home wifi')
-    expect(p).toContain('- The router password is blue-falcon-42.')
   })
 })
 

@@ -198,7 +198,6 @@ fun HomeScreen(
     onBulkArchive: () -> Unit,
     onBulkDuplicate: () -> Unit,
     onBulkTrash: () -> Unit,
-    onBulkAskGemini: () -> Unit = {},
     onBulkMerge: (title: String, keepOriginals: Boolean) -> Unit = { _, _ -> },
     onEmptyTrash: () -> Unit,
     onRestoreNote: (String) -> Unit,
@@ -279,7 +278,6 @@ fun HomeScreen(
                         onArchive = onBulkArchive,
                         onDuplicate = onBulkDuplicate,
                         onTrash = onBulkTrash,
-                        onAskGemini = onBulkAskGemini,
                         onMerge = { showBulkMergeDialog = true },
                         onSelectAll = onSelectAll,
                         onReminder = { showBulkReminderDialog = true },
@@ -1096,7 +1094,6 @@ private fun MultiSelectBar(
     onArchive: () -> Unit,
     onDuplicate: () -> Unit,
     onTrash: () -> Unit,
-    onAskGemini: () -> Unit = {},
     onMerge: () -> Unit = {},
     onSelectAll: () -> Unit = {},
     onReminder: () -> Unit = {},
@@ -1201,15 +1198,6 @@ private fun MultiSelectBar(
                             onTag()
                         },
                         modifier = Modifier.testTag("bulk_tag_button"),
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Ask Gemini") },
-                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                        onClick = {
-                            overflowOpen = false
-                            onAskGemini()
-                        },
-                        modifier = Modifier.testTag("bulk_gemini_button"),
                     )
                     if (count >= 2) {
                         DropdownMenuItem(

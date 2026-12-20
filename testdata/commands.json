@@ -44,7 +44,6 @@
     { "id": "go_color_rules", "title": "Color rules", "group": "Go to", "keywords": ["colour rules", "auto color"] },
     { "id": "go_expiry", "title": "Capture & expiry", "group": "Go to", "keywords": ["expiry tracker", "expiry", "best before", "warranty"] },
     { "id": "go_ai", "title": "AI assistant", "group": "Go to", "keywords": ["ai", "add an ai key", "chat", "assistant"], "shortcut": { "web": "Ctrl+J", "android": "Ctrl+J" } },
-    { "id": "go_gemini", "title": "Ask Gemini", "group": "Go to", "keywords": ["gemini", "google ai"] },
     { "id": "go_ask", "title": "Ask MyKeep", "group": "Go to", "keywords": ["ask", "question", "answer from my notes"] },
     { "id": "go_settings", "title": "Settings", "group": "Go to", "keywords": ["preferences", "options", "writing & privacy"] },
     { "id": "go_connect", "title": "Connected apps", "group": "Go to", "keywords": ["integrations", "other apps"], "platforms": ["android"] },

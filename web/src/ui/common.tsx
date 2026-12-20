@@ -19,6 +19,8 @@ export function useRoute(): Route {
   }, [])
   return parseHash(hash)
 }
+/** The screen in the address bar right now, which can be ahead of [useRoute] until the next render. */
+export const currentView = () => parseHash(location.hash).path[0] ?? 'notes'
 export function go(path: string) {
   location.hash = '#/' + path.replace(/^\//, '')
 }

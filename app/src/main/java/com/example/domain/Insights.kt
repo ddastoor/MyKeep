@@ -202,19 +202,6 @@ object Insights {
         return AskResult(question, answer, sources)
     }
 
-    /** A prompt for the Gemini bridge: the question plus the cited passages, numbered like [1]. */
-    fun askGeminiPrompt(result: AskResult): String = buildString {
-        appendLine("Answer my question using only the notes below. Cite the notes you use like [1] or [2]. If the notes do not contain the answer, say so.")
-        appendLine()
-        appendLine("Question: ${result.question.trim()}")
-        appendLine()
-        result.sources.forEachIndexed { i, s ->
-            appendLine("[${i + 1}] ${s.title}")
-            s.passages.forEach { appendLine("- ${it.text}") }
-            appendLine()
-        }
-    }.trim()
-
     // ---------------- Related notes and tag suggestions ----------------
     data class Related(val note: INote, val score: Double, val reasons: List<String>)
 

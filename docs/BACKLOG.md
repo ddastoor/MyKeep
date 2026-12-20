@@ -26,7 +26,7 @@ phone uses the camera, the web uses the computer's webcam.
 | When done: keep, archive or self-destruct, Mark done, countdown with Keep | built |
 | Smart merge suggestions and "merge into a new note" | built |
 | Exact-duplicate guard (SHA-256 of note content) | built |
-| Ask Gemini (copy the prompt, paste the reply back; review, apply, undo) | built |
+| Ask Gemini (copy the prompt, paste the reply back; review, apply, undo) | removed in 1.57.0, replaced by the in-app AI assistant |
 | Import a Google Keep Takeout straight from Google Drive (both apps) | built (1.15.0) |
 | Scan a document (webcam on a computer, like the phone's scanner) | built |
 | Send via Gmail, send to Google Docs, download as HTML | built |
@@ -145,7 +145,7 @@ Requested by DD on 2026-12-19. Status: **built in 1.8.0**. Note menu → "When d
 
 ## Gemini bridge (round trip through the Gemini app)
 
-Requested by DD on 2026-12-19. Status: **built in 1.7.0**. How to use it: docs/gemini-bridge.md.
+Requested by DD on 2026-12-19. Status: built in 1.7.0, **removed in 1.57.0** at DD's request: the in-app AI assistant (your own key) does all of this directly.
 
 1. Select some or all notes, tap **Ask Gemini**, pick a task: Summarize, Merge and de-duplicate,
    Pull out to-dos as a checklist, Organize and tag, Rewrite or translate, or a custom instruction.

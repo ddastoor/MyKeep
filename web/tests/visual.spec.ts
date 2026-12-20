@@ -142,9 +142,4 @@ test('visual tour @visual', async ({ page }, info) => {
     await shot(page, info, '53_merge_dialog')
     await page.keyboard.press('Escape')
   }
-  await page.goto('./#/gemini')
-  await shot(page, info, '54_ask_gemini')
-  await page.getByTestId('gemini-reply').fill('```mykeep\n{"mykeep":1,"summary":"Pulled out 2 to-dos","update":[],"create":[{"title":"To-dos","items":[{"text":"Call the bank (Bank)","done":false},{"text":"Book flights (Trip)","done":true}]}],"archive":[]}\n```')
-  await page.getByTestId('gemini-review-button').click()
-  await shot(page, info, '55_gemini_review')
 })
