@@ -28,6 +28,7 @@ import com.example.ai.AiProvider
 import com.example.ai.AiProviders
 import com.example.ai.AiTools
 import com.example.ai.HttpReply
+import com.example.ai.isOutOfCredits
 import com.example.ai.IncludeLockedPort
 import com.example.ai.OkHttpAi
 import com.example.ai.RepositoryAiPort
@@ -104,6 +105,7 @@ class AiAssistantTest {
     fun tearDown() {
         AiProviders.http = OkHttpAi
         AiProviders.resetBusyForTests()
+        AiProviders.resetBackupKeyForTests()
         AiProviders.retryBaseMs = 2000L
         scope.cancel()
         runCatching { db.close() }
@@ -891,6 +893,47 @@ class AiAssistantTest {
         keys.delete()
         assertFalse(keys.state.value.configured)
         assertTrue(prefs.all.keys.none { it in setOf("data", "iv", "provider") })
+    }
+
+    @Test
+    fun `a backup key is stored encrypted, opens with the main key and goes with a new main key`() {
+        val prefs = context.getSharedPreferences("ai_test_${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val keys = AiKeyStore(prefs, TestCipher())
+        assertTrue(keys.save(AiProvider.GEMINI, "", "AIzaPAIDKEY123"))
+        assertTrue(keys.saveBackup("AIzaFREEKEY123"))
+        assertTrue(keys.state.value.hasBackup)
+        assertFalse(prefs.all.values.any { it.toString().contains("FREE") })
+        assertEquals("AIzaFREEKEY123", keys.config()!!.backupKey)
+        keys.lock()
+        assertTrue(keys.unlock())
+        assertEquals("AIzaFREEKEY123", keys.config()!!.backupKey)
+        assertTrue(keys.save(AiProvider.GEMINI, "", "AIzaOTHERKEY123"))
+        assertFalse(keys.state.value.hasBackup)
+        assertNull(keys.config()!!.backupKey)
+    }
+
+    @Test
+    fun `a key out of quota switches to the backup key at once and stays on it`() = runBlocking {
+        AiProviders.resetBackupKeyForTests()
+        assertTrue(isOutOfCredits(429, """{"error":{"status":"RESOURCE_EXHAUSTED","message":"You exceeded your current quota"}}"""))
+        assertTrue(isOutOfCredits(400, """{"error":{"message":"Your credit balance is too low"}}"""))
+        assertFalse(isOutOfCredits(503, """{"error":{"message":"The model is overloaded"}}"""))
+        val keysUsed = mutableListOf<String>()
+        AiProviders.http = AiHttp { _, _, headers, _ ->
+            val k = headers["x-goog-api-key"].orEmpty()
+            keysUsed += k
+            if (k == "PAID") HttpReply(429, """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You exceeded your current quota, please check your plan and billing details."}}""")
+            else HttpReply(200, geminiText("free answer").toString())
+        }
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "PAID", backupKey = "FREE")
+        val r = AiProviders.callModel(cfg, "s", listOf(AiMessage.User("q")))
+        assertEquals("free answer", r.text)
+        assertTrue(r.usedBackupKey)
+        assertEquals(listOf("PAID", "FREE"), keysUsed)
+        keysUsed.clear()
+        AiProviders.callModel(cfg, "s", listOf(AiMessage.User("q")))
+        assertEquals(listOf("FREE"), keysUsed)
+        AiProviders.resetBackupKeyForTests()
     }
 
     // ---------------- Screen ----------------

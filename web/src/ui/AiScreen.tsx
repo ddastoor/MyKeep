@@ -27,7 +27,7 @@ import { AiToolsDialog } from './AiToolsDialog'
 // ---------------- Chat state (memory only; wiped when the key locks) ----------------
 export type ChatEntry =
   | { id: number; kind: 'user'; text: string; images: number }
-  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean; answeredBy?: string; busyModel?: string }
+  | { id: number; kind: 'ai'; text: string; effects: TurnEffects; undone?: boolean; answeredBy?: string; busyModel?: string; usedBackupKey?: boolean }
   | { id: number; kind: 'error'; text: string }
 /** A change or plan waiting for the user's Apply or Cancel. */
 interface Pending { approval: Approval; resolve: (ok: boolean) => void }
@@ -89,7 +89,7 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
     const history = [...chat.history, ...r.messages].slice(-30)
     while (history.length && history[0].role !== 'user') history.shift()
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
-    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}) }], busy: null })
+    setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}), ...(r.usedBackupKey ? { usedBackupKey: true } : {}) }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
     else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
@@ -249,6 +249,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
         </select>
       </label>
       <AiUsageSettings provider={ai.sealed.provider} />
+      <BackupKeyField provider={ai.sealed.provider} />
       {ai.prefs.savedPrompts.length > 0 && <>
         <h3 className="section-label">Saved prompts</h3>
         <div className="chips" style={{ flexWrap: 'wrap' }}>
@@ -300,6 +301,51 @@ function EffortField({ provider, model }: { provider: ProviderId; model: string 
       </select>
       <small className="muted">{checking ? 'Checking what this model supports…' : 'More thinking can give better answers but takes longer and uses more of your quota.'}</small>
     </label>
+  )
+}
+
+/**
+ * An optional second key for the same service, used when the main key runs out of credits or quota
+ * (say a free Gemini key from a second AI Studio project, next to a paid one). Sealed with the AI
+ * password like the main key, and kept only in this browser.
+ */
+function BackupKeyField({ provider }: { provider: ProviderId }) {
+  const ai = vault.useAiState()
+  const [key, setKey] = useState('')
+  const [pw, setPw] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const name = providerInfo(provider).name
+  const save = async () => {
+    setBusy(true); setError('')
+    const t = await testKey(provider, key.trim())
+    if (!t.ok) { setBusy(false); setError(t.reason); return }
+    const ok = await vault.saveBackupKey(key, pw)
+    setBusy(false)
+    if (!ok) { setError('Wrong AI password.'); return }
+    setKey(''); setPw('')
+    store.toast('Backup key saved')
+  }
+  return (
+    <div data-testid="ai-backup-key">
+      <h3 className="section-label">Backup key</h3>
+      {ai.hasBackup ? (
+        <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ flex: 1 }}>A backup {name} key is saved. If your main key runs out of credits or quota, it answers instead and the reply says so.</span>
+          <button type="button" className="btn" onClick={() => { vault.removeBackupKey(); store.toast('Backup key removed') }} data-testid="ai-backup-remove">Remove</button>
+        </div>
+      ) : (
+        <form onSubmit={(e) => { e.preventDefault(); if (key.trim().length > 10 && pw) void save() }}>
+          <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>Optional. A second {name} key{provider === 'gemini' ? ' from a separate AI Studio project without billing (free)' : ''}, used only when your main key runs out of credits or quota.</p>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <input className="input" type="password" autoComplete="off" spellCheck={false} style={{ flex: '2 1 200px' }} placeholder={providerInfo(provider).keyHint} aria-label="Backup API key" value={key} onChange={(e) => { setKey(e.target.value); setError('') }} data-testid="ai-backup-input" />
+            <input className="input" type="password" autoComplete="current-password" style={{ flex: '1 1 140px' }} placeholder="AI password" aria-label="AI password" value={pw} onChange={(e) => { setPw(e.target.value); setError('') }} data-testid="ai-backup-password" />
+            <button type="submit" className="btn" disabled={busy || key.trim().length <= 10 || !pw} data-testid="ai-backup-save">{busy ? 'Checking…' : 'Save backup key'}</button>
+          </div>
+          {error && <p className="error-text" role="alert">{error}</p>}
+        </form>
+      )}
+    </div>
   )
 }
 
@@ -620,6 +666,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />
+      {entry.usedBackupKey && <p className="muted small" style={{ margin: '4px 0' }} data-testid="ai-used-backup">Your main key is out of credits or quota, so your backup key answered.</p>}
       {entry.answeredBy && <p className="muted small" style={{ margin: '4px 0' }} data-testid="ai-answered-by">Answered by {entry.answeredBy} because {entry.busyModel ?? 'your model'} was busy.</p>}
       {fx.actions.length > 0 && <ul className="ai-actions">{fx.actions.map((a, i) => <li key={i}><Icon name="check" size={16} /> {a}</li>)}</ul>}
       {(fx.permanent?.length ?? 0) > 0 && <p className="muted small" style={{ margin: '4px 0' }}>Undo can't bring back: {fx.permanent!.join('; ')}.</p>}

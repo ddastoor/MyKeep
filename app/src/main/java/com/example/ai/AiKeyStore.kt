@@ -95,6 +95,8 @@ data class AiKeyState(
     val lastDigestAt: Long = 0L,
     /** The AI wish list: steps the assistant couldn't do, newest first. Same list on the web (wishList.ts). */
     val wishes: List<AiWish> = emptyList(),
+    /** A backup key for the same service is saved (used when the main key runs out of credits or quota). */
+    val hasBackup: Boolean = false,
 ) {
     val configured: Boolean get() = provider != null
 }
@@ -111,6 +113,7 @@ class AiKeyStore(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     @Volatile private var apiKey: String? = null
+    @Volatile private var backupKey: String? = null
     @Volatile private var lastUsed = 0L
     private val _state = MutableStateFlow(read())
     val state: StateFlow<AiKeyState> = _state.asStateFlow()
@@ -119,6 +122,7 @@ class AiKeyStore(
         provider = prefs.getString(K_PROVIDER, null)?.takeIf { prefs.contains(K_DATA) }?.let { AiProvider.fromId(it) },
         model = prefs.getString(K_MODEL, "").orEmpty(),
         savedAt = prefs.getLong(K_SAVED_AT, 0L),
+        hasBackup = prefs.contains(K_BACKUP_DATA),
         unlocked = apiKey != null,
         idleMinutes = prefs.getInt(K_IDLE, 15),
         savedPrompts = prefs.getString(K_PROMPTS, null)?.let { s ->
@@ -148,7 +152,10 @@ class AiKeyStore(
             .putString(K_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
             .putString(K_DATA, Base64.encodeToString(data, Base64.NO_WRAP))
             .putLong(K_SAVED_AT, clock())
+            // The keystore key was just replaced, so an old backup key could never be opened again.
+            .remove(K_BACKUP_IV).remove(K_BACKUP_DATA)
             .apply()
+        backupKey = null
         apiKey = key.trim()
         lastUsed = clock()
         emit()
@@ -161,13 +168,44 @@ class AiKeyStore(
         val data = prefs.getString(K_DATA, null) ?: return false
         val plain = cipher.decrypt(Base64.decode(iv, Base64.NO_WRAP), Base64.decode(data, Base64.NO_WRAP)) ?: return false
         apiKey = String(plain)
+        backupKey = readBackup()
         lastUsed = clock()
         emit()
         return true
     }
 
+    private fun readBackup(): String? {
+        val iv = prefs.getString(K_BACKUP_IV, null) ?: return null
+        val data = prefs.getString(K_BACKUP_DATA, null) ?: return null
+        return cipher.decrypt(Base64.decode(iv, Base64.NO_WRAP), Base64.decode(data, Base64.NO_WRAP))?.let { String(it) }
+    }
+
+    /**
+     * Saves a backup key for the same service (say a free key from a second project), encrypted
+     * like the main key. Call right after the fingerprint / screen-lock prompt succeeded. Returns
+     * false when the keystore refused.
+     */
+    fun saveBackup(key: String): Boolean {
+        if (_state.value.provider == null) return false
+        val (iv, data) = cipher.encrypt(key.trim().toByteArray()) ?: return false
+        prefs.edit()
+            .putString(K_BACKUP_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+            .putString(K_BACKUP_DATA, Base64.encodeToString(data, Base64.NO_WRAP))
+            .apply()
+        if (apiKey != null) backupKey = key.trim()
+        emit()
+        return true
+    }
+
+    fun removeBackup() {
+        prefs.edit().remove(K_BACKUP_IV).remove(K_BACKUP_DATA).apply()
+        backupKey = null
+        emit()
+    }
+
     fun lock() {
         apiKey = null
+        backupKey = null
         emit()
     }
 
@@ -178,7 +216,7 @@ class AiKeyStore(
 
     /** Removes the key from this phone for good. */
     fun delete() {
-        prefs.edit().remove(K_PROVIDER).remove(K_MODEL).remove(K_IV).remove(K_DATA).remove(K_SAVED_AT).apply()
+        prefs.edit().remove(K_PROVIDER).remove(K_MODEL).remove(K_IV).remove(K_DATA).remove(K_SAVED_AT).remove(K_BACKUP_IV).remove(K_BACKUP_DATA).apply()
         cipher.reset()
         lock()
     }
@@ -246,7 +284,7 @@ class AiKeyStore(
         val provider = s.provider ?: return null
         lastUsed = clock()
         val model = s.model.ifBlank { provider.defaultModel }
-        return AiConfig(provider, model, key, s.efforts[effortKey(provider, model)])
+        return AiConfig(provider, model, key, s.efforts[effortKey(provider, model)], backupKey)
     }
 
     companion object {
@@ -256,6 +294,8 @@ class AiKeyStore(
         private const val K_IV = "iv"
         private const val K_DATA = "data"
         private const val K_SAVED_AT = "saved_at"
+        private const val K_BACKUP_IV = "backup_iv"
+        private const val K_BACKUP_DATA = "backup_data"
         private const val K_IDLE = "idle_minutes"
         private const val K_PROMPTS = "saved_prompts"
         private const val K_EFFORTS = "efforts"

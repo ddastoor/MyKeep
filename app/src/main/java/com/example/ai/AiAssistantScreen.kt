@@ -360,6 +360,7 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                 Text("${state.provider?.label} key, saved ${java.text.DateFormat.getDateInstance().format(java.util.Date(state.savedAt))}. ${if (state.unlocked) "Unlocked now." else "Locked."}")
                 OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 state.provider?.let { p -> EffortField(keys, p, model.trim().ifEmpty { p.defaultModel }) }
+                state.provider?.let { p -> BackupKeyField(keys, p) }
                 Text("Lock after this long without use", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(5, 15, 30, 60, 240).forEach { m ->
@@ -397,6 +398,55 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
             confirmButton = { TextButton(onClick = { keys.delete(); confirmDelete = false; onDeleted(); onClose() }, modifier = Modifier.testTag("ai_delete_confirm")) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * An optional second key for the same service, used when the main key runs out of credits or quota
+ * (say a free Gemini key from a second AI Studio project, next to a paid one). Encrypted like the
+ * main key, kept only on this phone.
+ */
+@Composable
+private fun BackupKeyField(keys: AiKeyStore, provider: AiProvider) {
+    val state by keys.state.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var key by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("ai_backup_key")) {
+        Text("Backup key", style = MaterialTheme.typography.labelLarge)
+        if (state.hasBackup) {
+            Text("A backup ${provider.label} key is saved. If your main key runs out of credits or quota, it answers instead and the reply says so.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = { keys.removeBackup() }, modifier = Modifier.testTag("ai_backup_remove")) { Text("Remove backup key") }
+        } else {
+            Text(
+                "Optional. A second ${provider.label} key" + (if (provider == AiProvider.GEMINI) " from a separate AI Studio project without billing (free)" else "") +
+                    ", used only when your main key runs out of credits or quota.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = key, onValueChange = { key = it; error = null }, label = { Text("Backup API key") }, placeholder = { Text(provider.keyHint) },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("ai_backup_input"),
+            )
+            OutlinedButton(
+                enabled = key.trim().length > 10 && !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true; error = null
+                        when (val t = AiProviders.testKey(provider, key.trim())) {
+                            is AiProviders.KeyTest.Failed -> { error = t.reason; busy = false }
+                            is AiProviders.KeyTest.Ok -> aiAuthenticate(context, "Protect your backup AI key", onSuccess = {
+                                busy = false
+                                if (keys.saveBackup(key)) key = "" else error = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
+                            }, onError = { error = it; busy = false })
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("ai_backup_save"),
+            ) { Text(if (busy) "Checking…" else "Save backup key") }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
     }
 }
 
@@ -831,6 +881,8 @@ private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpen
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(simpleMarkdown(e.text))
+                if (e.usedBackupKey) Text("Your main key is out of credits or quota, so your backup key answered.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ai_used_backup"))
                 e.answeredBy?.let { m ->
                     Text("Answered by $m because ${e.busyModel ?: "your model"} was busy.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ai_answered_by"))

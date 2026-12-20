@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
-import { fallbackModels, resetBusyForTests, setRetryBaseForTests } from './providers'
+import { fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
@@ -244,6 +244,41 @@ describe('Busy models', () => {
   })
 })
 
+describe('Backup key', () => {
+  afterEach(() => { setFetchForTests((...a) => fetch(...a)); resetBusyForTests(); resetBackupKeyForTests() })
+  const ok = (text: string) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), { status: 200 })
+  const quota = () => new Response(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota, please check your plan and billing details.' } }), { status: 429 })
+  it('tells running out of credits apart from a busy server', () => {
+    expect(isOutOfCredits(429, '{"error":{"status":"RESOURCE_EXHAUSTED","message":"You exceeded your current quota"}}')).toBe(true)
+    expect(isOutOfCredits(400, '{"error":{"message":"Your credit balance is too low"}}')).toBe(true)
+    expect(isOutOfCredits(402, '')).toBe(true)
+    expect(isOutOfCredits(503, '{"error":{"message":"The model is overloaded"}}')).toBe(false)
+    expect(isOutOfCredits(400, '{"error":{"message":"Invalid JSON"}}')).toBe(false)
+  })
+  it('switches to the backup key at once when the main key is out of quota, and stays on it', async () => {
+    const keys: string[] = []
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const k = (init.headers as Record<string, string>)['x-goog-api-key']
+      keys.push(k)
+      return k === 'PAID' ? quota() : ok('free answer')
+    }) as typeof fetch)
+    const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'PAID', backupKey: 'FREE' }
+    const r = await callModel(cfg, 's', [{ role: 'user', text: 'q' }])
+    expect(r).toMatchObject({ text: 'free answer', usedBackupKey: true, model: 'gemini-flash-latest' })
+    expect(keys).toEqual(['PAID', 'FREE'])
+    keys.length = 0
+    await callModel(cfg, 's', [{ role: 'user', text: 'q' }])
+    expect(keys).toEqual(['FREE'])
+  })
+  it('without a backup key, a quota error is reported as before', async () => {
+    setFetchForTests((async () => quota()) as unknown as typeof fetch)
+    setRetryBaseForTests(1)
+    try {
+      await expect(callModel({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'PAID' }, 's', [{ role: 'user', text: 'q' }])).rejects.toThrow(/quota/)
+    } finally { setRetryBaseForTests(2000) }
+  })
+})
+
 describe('Thinking effort', () => {
   afterEach(() => { setFetchForTests((...a) => fetch(...a)); resetBusyForTests() })
   it('offers the levels each model takes', () => {
@@ -416,6 +451,21 @@ describe('AI key vault', () => {
     vault.deleteKey()
     expect(vault.isConfigured()).toBe(false)
     expect(localStorage.getItem('mykeep-ai-key-v1')).toBeNull()
+  })
+  it('keeps a backup key sealed with the same password, and drops it with a new main key', async () => {
+    await vault.saveKey('gemini', '', 'AIzaPAID123456', 'pw123456')
+    expect(await vault.saveBackupKey('AIzaFREE123456', 'wrong')).toBe(false)
+    expect(await vault.saveBackupKey('AIzaFREE123456', 'pw123456')).toBe(true)
+    expect(vault.getSnapshot().hasBackup).toBe(true)
+    expect(localStorage.getItem('mykeep-ai-backup-key-v1')).not.toContain('FREE')
+    expect(vault.config()?.backupKey).toBe('AIzaFREE123456')
+    vault.lock()
+    expect(await vault.unlock('pw123456')).toBe(true)
+    expect(vault.config()?.backupKey).toBe('AIzaFREE123456')
+    await vault.saveKey('gemini', '', 'AIzaOTHER123456', 'pw123456')
+    expect(vault.getSnapshot().hasBackup).toBe(false)
+    expect(vault.config()?.backupKey).toBeUndefined()
+    vault.deleteKey()
   })
   it('opens a key saved with PBKDF2 and seals it again with Argon2id', async () => {
     // A key saved by an earlier version: PBKDF2-HMAC-SHA256, no kdf field.
