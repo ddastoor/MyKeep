@@ -986,6 +986,41 @@ class AiAssistantTest {
         assertNull(keys.config()!!.backupKey)
     }
 
+    private fun wrapUpModel(answer: String?) {
+        AiProviders.http = AiHttp { method, _, _, body ->
+            if (method == "GET") return@AiHttp HttpReply(200, "{}")
+            val wrap = JSONObject(body!!).optJSONObject("systemInstruction").toString().contains(AiAgent.WRAP_UP)
+            HttpReply(200, (if (wrap && answer != null) geminiText(answer) else geminiCall("search_notes", JSONObject().put("query", "x"))).toString())
+        }
+    }
+
+    @Test
+    fun `when tool steps run out the model answers from what it found, else the reply says why`() = runBlocking {
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+        wrapUpModel("A partial answer.")
+        val r = AiAgent.runTurn(cfg, emptyList(), "go", port)
+        assertEquals("A partial answer.", r.reply)
+        assertNull(r.incomplete)
+        wrapUpModel(null)
+        val out = AiAgent.runTurn(cfg, emptyList(), "go", port)
+        assertEquals(AiAgent.STEPS_RAN_OUT, out.reply)
+        assertEquals(AiAgent.STEPS_RAN_OUT, out.incomplete)
+        fakeHttp(geminiText(""))
+        assertEquals(AiAgent.EMPTY_REPLY, AiAgent.runTurn(cfg, emptyList(), "go", port).incomplete)
+    }
+
+    @Test
+    fun `every built-in preset ends in a real answer even with a model that keeps calling tools`() = runBlocking {
+        wrapUpModel("Here is what I found.")
+        val presets = AiAgent.PROMPT_LIBRARY.flatMap { it.prompts }.filter { !it.endsWith("…") }
+        assertTrue(presets.size > 10)
+        for (p in presets) {
+            val r = AiAgent.runTurn(AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k"), emptyList(), p, port)
+            assertNull(p, r.incomplete)
+            assertEquals(p, "Here is what I found.", r.reply)
+        }
+    }
+
     @Test
     fun `the model list holds every chat model the key can use, across pages, and is cached until the key changes`() = runBlocking {
         val urls = mutableListOf<String>()

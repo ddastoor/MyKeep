@@ -189,8 +189,9 @@ sealed interface ChatEntry {
     val id: Long
     data class User(override val id: Long, val text: String, val images: Int) : ChatEntry
     /** [answeredBy] names the fallback model that answered because [busyModel] was busy. */
-    data class Ai(override val id: Long, val text: String, val effects: TurnEffects, val undone: Boolean = false, val answeredBy: String? = null, val busyModel: String? = null, val usedBackupKey: Boolean = false) : ChatEntry
-    data class Error(override val id: Long, val text: String) : ChatEntry
+    data class Ai(override val id: Long, val text: String, val effects: TurnEffects, val undone: Boolean = false, val answeredBy: String? = null, val busyModel: String? = null, val usedBackupKey: Boolean = false, val retry: String? = null) : ChatEntry
+    /** [retry] is the request to send again when the user taps Retry. */
+    data class Error(override val id: Long, val text: String, val retry: String? = null) : ChatEntry
 }
 
 data class ChatState(
@@ -323,8 +324,9 @@ class AiAssistantController(
                     .map { AiAgent.Context(it.note.id, if (it.note.isPrivate) "" else it.note.title.trim()) }
                 val r = AiAgent.runTurn(cfg, history, q, if (_state.value.includeLocked) IncludeLockedPort(port) else port, images, _state.value.context, confirm = ::askApproval, selected = selected) { step -> _state.update { it.copy(busy = step) } }
                 keys.addWishes(r.effects.wishes, q)
-                // Keep the conversation short enough to stay cheap: the last 30 messages.
-                val kept = (history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
+                // Keep the conversation short enough to stay cheap: the last 30 messages. A turn that
+                // didn't finish is left out, so Retry starts it afresh.
+                val kept = (if (r.incomplete != null) history else history + r.messages).takeLast(30).dropWhile { it !is AiMessage.User }
                 history = kept
                 val reply = r.reply.ifEmpty {
                     when {
@@ -333,12 +335,12 @@ class AiAssistantController(
                         else -> "…"
                     }
                 }
-                _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects, answeredBy = r.answeredBy, busyModel = cfg.model.takeIf { r.answeredBy != null }, usedBackupKey = r.usedBackupKey), busy = null) }
+                _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects, answeredBy = r.answeredBy, busyModel = cfg.model.takeIf { r.answeredBy != null }, usedBackupKey = r.usedBackupKey, retry = q.takeIf { r.incomplete != null }), busy = null) }
                 r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
             } catch (e: Exception) {
-                _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, e.message ?: "Something went wrong."), busy = null) }
+                _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, e.message ?: "Something went wrong.", retry = q), busy = null) }
             }
         }
     }

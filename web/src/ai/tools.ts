@@ -6,7 +6,7 @@
 // whole turn can be undone with one tap.
 import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
 import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
-import { dayKey, fullText, habitDays, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
+import { dayKey, fullText, habitDays, isJournal, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine } from '../domain/mergeSuggestions'
 import { COVER_GRADIENTS } from '../domain/insights'
 import type { SavedSearch } from '../domain/timeSavers'
@@ -159,6 +159,9 @@ export const TOOLS: ToolSpec[] = [
         where: { type: 'string', enum: ['notes', 'archive', 'trash', 'all'], description: 'notes = main list (default), archive, trash, or all but trash' },
         has_reminder: { type: 'boolean', description: 'Only notes with (true) or without (false) a time reminder' },
         type: { type: 'string', enum: ['text', 'checklist'] },
+        journal: { type: 'boolean', description: 'Only daily journal entries (true) or only other notes (false)' },
+        days: { type: 'integer', description: 'Only notes created or edited in the last this many days' },
+        full_text: { type: 'boolean', description: 'Return each note\'s full text (up to 2000 characters) instead of a snippet, so you need no get_note calls. Use it to read several notes at once, e.g. to reflect on recent journal entries.' },
         limit: { type: 'integer', description: 'Most results to return, default 10, at most 25' },
       },
     },
@@ -501,7 +504,7 @@ function summary(n: Note, port: NotesPort, words: string[] = []) {
 }
 
 /** Searches the readable notes; private notes are only counted. */
-export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
+export function searchNotes(port: NotesPort, args: Record<string, unknown>, now = Date.now()) {
   const where = str(args.where) ?? 'notes'
   const limit = Math.max(1, Math.min(25, Number(args.limit) || 10))
   const all = port.notes()
@@ -521,6 +524,9 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
   if (typeof args.has_reminder === 'boolean') list = list.filter((n) => (n.reminderTimeMillis != null) === args.has_reminder)
   if (args.type === 'checklist') list = list.filter((n) => n.noteType === 'CHECKLIST')
   if (args.type === 'text') list = list.filter((n) => n.noteType !== 'CHECKLIST')
+  if (typeof args.journal === 'boolean') list = list.filter((n) => isJournal(n) === args.journal)
+  const days = Number(args.days)
+  if (days > 0) { const from = now - days * 86_400_000; list = list.filter((n) => Math.max(n.createdAt, n.updatedAt) >= from) }
 
   const query = str(args.query)?.trim() ?? ''
   const words = tokenize(query)
@@ -548,12 +554,15 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>) {
   }
   return {
     count: scored.length,
-    notes: scored.slice(0, limit).map((x) => summary(x.n, port, words.length ? words : phrase(query))),
+    notes: scored.slice(0, limit).map((x) => args.full_text === true
+      ? { ...summary(x.n, port), snippet: undefined, text: clip(fullText(x.n), 2000) }
+      : summary(x.n, port, words.length ? words : phrase(query))),
     ...(locked ? { locked_notes_not_searched: locked } : {}),
   }
 }
 /** A private note the AI can't use now. */
 export const hidden = (port: NotesPort, n: Note) => isPrivate(n) && !port.canUsePrivate?.(n)
+const clip = (t: string, max: number) => (t.length > max ? `${t.slice(0, max)}…(cut)` : t)
 const phrase = (q: string) => (q ? [q.toLowerCase()] : [])
 
 function readable(port: NotesPort, id: unknown): Note | string {

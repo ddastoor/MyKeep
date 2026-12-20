@@ -4,7 +4,7 @@ import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { chatModels, fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
-import { PROMPT_LIBRARY, runTurn, speakable, systemPrompt } from './agent'
+import { EMPTY_REPLY, MAX_ROUNDS, PROMPT_LIBRARY, STEPS_RAN_OUT, WRAP_UP, runTurn, speakable, systemPrompt } from './agent'
 import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
 import type { SavedSearch } from '../domain/timeSavers'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
@@ -368,6 +368,57 @@ describe('AI assistant loop', () => {
     expect(bodies).toHaveLength(3)
     expect(JSON.stringify(bodies[1])).toContain('hunter2')
     expect(r.messages[0]).toMatchObject({ role: 'user', text: 'wifi password?' })
+  })
+  const gemini = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
+  const toolCall = { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'x' } } }] } }] }
+  const say = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] })
+  it('answers from what it found when the tool steps run out', async () => {
+    let calls = 0
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      calls++
+      const wrap = JSON.stringify(JSON.parse(String(init.body)).systemInstruction).includes(WRAP_UP)
+      return new Response(JSON.stringify(wrap ? say('A partial answer.') : toolCall), { status: 200 })
+    }) as typeof fetch)
+    const r = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(calls).toBe(MAX_ROUNDS)
+    expect(r.reply).toBe('A partial answer.')
+    expect(r.incomplete).toBeUndefined()
+  })
+  it('says plainly when steps ran out or the reply was empty, so the app can offer Retry', async () => {
+    setFetchForTests((async () => new Response(JSON.stringify(toolCall), { status: 200 })) as unknown as typeof fetch)
+    const r = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(r.reply).toBe(STEPS_RAN_OUT)
+    expect(r.incomplete).toBe(STEPS_RAN_OUT)
+    expect(r.messages.at(-1)).toMatchObject({ role: 'model', toolCalls: [] })
+    setFetchForTests((async () => new Response(JSON.stringify(say('')), { status: 200 })) as unknown as typeof fetch)
+    const e = await runTurn(gemini, [], 'go', fakePort([]))
+    expect(e.incomplete).toBe(EMPTY_REPLY)
+  })
+  it('every built-in preset ends in a real answer, even with a model that keeps calling tools', async () => {
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const wrap = JSON.stringify(JSON.parse(String(init.body)).systemInstruction).includes(WRAP_UP)
+      return new Response(JSON.stringify(wrap ? say('Here is what I found.') : toolCall), { status: 200 })
+    }) as typeof fetch)
+    const presets = PROMPT_LIBRARY.flatMap((g) => g.prompts).filter((p) => !p.endsWith('…'))
+    expect(presets.length).toBeGreaterThan(10)
+    for (const p of presets) {
+      const r = await runTurn(gemini, [], p, fakePort([newNote({ id: 'j', title: 'Journal', body: 'Calm day' })]))
+      expect(r.incomplete, p).toBeUndefined()
+      expect(r.reply, p).toBe('Here is what I found.')
+    }
+  })
+  it('finds recent journal entries with their full text in one search', () => {
+    const now = Date.UTC(2026, 11, 20)
+    const day = 86_400_000
+    const port = fakePort([
+      newNote({ id: 'j1', title: 'Journal · today', body: 'Felt calm. '.repeat(30), sourceFingerprint: 'journal:2026-12-20', createdAt: now - day, updatedAt: now - day }),
+      newNote({ id: 'j2', title: 'Journal · old', body: 'Old', sourceFingerprint: 'journal:2026-11-01', createdAt: now - 40 * day, updatedAt: now - 40 * day }),
+      newNote({ id: 'n1', title: 'Shopping', body: 'Milk', createdAt: now - day, updatedAt: now - day }),
+    ])
+    const r = searchNotes(port, { journal: true, days: 7, full_text: true }, now)
+    expect(r.notes.map((n) => n.id)).toEqual(['j1'])
+    expect((r.notes[0] as any).text).toContain('Felt calm. Felt calm.')
+    expect(searchNotes(port, { journal: true, days: 60 }, now).notes.map((n) => n.id).sort()).toEqual(['j1', 'j2'])
   })
   it('retries on rate limits and then reports them', async () => {
     let calls = 0

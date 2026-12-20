@@ -601,3 +601,17 @@ test('AI settings: the Model menu lists every chat model the key can use, and ta
   await page.getByRole('button', { name: 'Done' }).click()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!).model)).toBe('gemini-custom-tuned')
 })
+
+test('a reply that did not finish says why and offers Retry, which sends the request again', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text(''), text('This week felt calm.')])
+  await addKey(page)
+  await page.getByTestId('ai-input').fill('Reflect on my week')
+  await page.getByTestId('ai-send').click()
+  await expect(page.getByTestId('ai-reply')).toContainText('empty answer')
+  await page.getByTestId('ai-retry').click()
+  await expect(page.getByTestId('ai-reply').last()).toContainText('This week felt calm.')
+  expect(JSON.stringify(sent.at(-1).contents)).toContain('Reflect on my week')
+  // The unfinished turn isn't kept in the conversation.
+  expect(sent.at(-1).contents.length).toBe(1)
+})

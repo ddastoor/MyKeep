@@ -194,6 +194,9 @@ object AiTools {
                 "where" to enumOf(listOf("notes", "archive", "trash", "all"), "notes = main list (default), archive, trash, or all but trash"),
                 "has_reminder" to JSONObject().put("type", "boolean").put("description", "Only notes with (true) or without (false) a time reminder"),
                 "type" to enumOf(listOf("text", "checklist")),
+                "journal" to JSONObject().put("type", "boolean").put("description", "Only daily journal entries (true) or only other notes (false)"),
+                "days" to JSONObject().put("type", "integer").put("description", "Only notes created or edited in the last this many days"),
+                "full_text" to JSONObject().put("type", "boolean").put("description", "Return each note's full text (up to 2000 characters) instead of a snippet, so you need no get_note calls. Use it to read several notes at once, e.g. to reflect on recent journal entries."),
                 "limit" to JSONObject().put("type", "integer").put("description", "Most results to return, default 10, at most 25"),
             ),
         ),
@@ -419,7 +422,7 @@ object AiTools {
     }
 
     /** Searches the readable notes; private notes are only counted. */
-    suspend fun searchNotes(port: AiNotesPort, a: JSONObject): JSONObject {
+    suspend fun searchNotes(port: AiNotesPort, a: JSONObject, now: Long = System.currentTimeMillis()): JSONObject {
         val where = a.text("where") ?: "notes"
         val limit = (a.optInt("limit", 10).takeIf { it > 0 } ?: 10).coerceIn(1, 25)
         val all = port.notes()
@@ -451,6 +454,14 @@ object AiTools {
             "checklist" -> list = list.filter { it.note.noteType == NoteType.CHECKLIST }
             "text" -> list = list.filter { it.note.noteType != NoteType.CHECKLIST }
         }
+        if (a.has("journal") && !a.isNull("journal")) {
+            val want = a.optBoolean("journal")
+            list = list.filter { Insights.isJournal(it.note.sourceFingerprint) == want }
+        }
+        a.optInt("days", 0).takeIf { it > 0 }?.let { days ->
+            val from = now - days * 86_400_000L
+            list = list.filter { maxOf(it.note.createdAt, it.note.updatedAt) >= from }
+        }
         val query = a.text("query")?.trim().orEmpty()
         val words = Insights.tokenize(query)
         val scored: List<Pair<NoteWithDetails, Double>> = if (query.isEmpty()) {
@@ -475,7 +486,13 @@ object AiTools {
         val snippetWords = words.ifEmpty { if (query.isEmpty()) emptyList() else listOf(query.lowercase()) }
         return JSONObject()
             .put("count", scored.size)
-            .put("notes", JSONArray(scored.take(limit).map { summary(it.first, tags, snippetWords) }))
+            .put("notes", JSONArray(scored.take(limit).map { (d, _) ->
+                if (a.optBoolean("full_text")) summary(d, tags).apply {
+                    remove("snippet")
+                    val t = Insights.fullText(INote.from(d))
+                    put("text", if (t.length > 2000) t.take(2000) + "…(cut)" else t)
+                } else summary(d, tags, snippetWords)
+            }))
             .apply { if (locked > 0) put("locked_notes_not_searched", locked) }
     }
 
