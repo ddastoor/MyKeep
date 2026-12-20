@@ -107,6 +107,10 @@ data class AiApproval(
     val question: Boolean = false,
     val yes: String? = null,
     val no: String? = null,
+    /** For a plan: which lines can be ticked (steps that can run). */
+    val pickable: List<Boolean> = emptyList(),
+    /** For a plan: which lines the user left ticked, filled in by the card (all ticked when empty). */
+    val picked: MutableList<Boolean> = mutableListOf(),
 )
 
 /** Asks the user; true goes ahead. Without one, changes go ahead (tests). */
@@ -136,11 +140,15 @@ class TurnEffects {
     val templatesCreated = mutableListOf<String>()
     /** Pins in tags this turn toggled (Undo toggles them back). */
     val pinToggles = mutableListOf<Pair<String, String>>()
+    /** Tags this turn deleted (merged away), with their path, so Undo can make them again. */
+    val tagsDeleted = mutableListOf<Pair<TagEntity, String>>()
+    /** Tags this turn made; Undo removes them again when nothing uses them. */
+    val tagsCreated = mutableListOf<String>()
     /** Saved searches as they were before this turn changed them. */
     var searchesBefore: List<com.example.domain.SavedSearch>? = null
     /** Settings as they were before this turn changed them. */
     val settingsBefore = linkedMapOf<String, String>()
-    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null || settingsBefore.isNotEmpty()
+    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null || settingsBefore.isNotEmpty() || tagsDeleted.isNotEmpty() || tagsCreated.isNotEmpty()
 }
 
 object AiTools {
@@ -149,7 +157,7 @@ object AiTools {
     val SCREENS = listOf("notes", "reminders", "archive", "trash", "tags", "templates", "vault", "sync", "duplicates", "timeline", "dashboard", "habits", "graph", "map", "stats", "shared_lists")
     val CHECKLIST_ACTIONS = listOf("uncheck_all", "check_all", "delete_checked", "checked_to_bottom", "sort_az")
     val NOTE_ACTIONS = listOf("duplicate", "lock")
-    val TAG_ACTIONS = listOf("rename", "move", "delete")
+    val TAG_ACTIONS = listOf("create", "rename", "move", "merge", "delete")
     val TRASH_ACTIONS = listOf("delete_forever", "empty_trash")
     val HISTORY_ACTIONS = listOf("list", "restore")
     val TEMPLATE_ACTIONS = listOf("list", "use", "save")
@@ -191,10 +199,11 @@ object AiTools {
             obj(
                 "query" to str("Words to look for. Try synonyms or another language if nothing is found."),
                 "tag" to str("Only notes with this tag (or its sub-tags)"),
+                "untagged" to JSONObject().put("type", "boolean").put("description", "Only notes without any tag (true) or with at least one (false)"),
                 "where" to enumOf(listOf("notes", "archive", "trash", "all"), "notes = main list (default), archive, trash, or all but trash"),
                 "has_reminder" to JSONObject().put("type", "boolean").put("description", "Only notes with (true) or without (false) a time reminder"),
                 "type" to enumOf(listOf("text", "checklist")),
-                "limit" to JSONObject().put("type", "integer").put("description", "Most results to return, default 10, at most 25"),
+                "limit" to JSONObject().put("type", "integer").put("description", "Most results to return, default 10, at most 50"),
             ),
         ),
         ToolSpec("get_note", "Read one note in full: title, text, checklist items, tags, color, reminder, dates and attachment text.", obj("id" to str("The note id"), required = listOf("id"))),
@@ -226,7 +235,8 @@ object AiTools {
                 required = listOf("id"),
             ),
         ),
-        ToolSpec("tag_notes", "Add and/or remove tags on notes. New tags are created.", obj("ids" to ids, "add" to strs("Tags to add"), "remove" to strs("Tags to remove"), required = listOf("ids"))),
+        ToolSpec("tag_notes", "Add and/or remove tags on notes. New tags are created.", obj("ids" to ids, "add" to strs("Tags to add, as Parent/Child paths"), "remove" to strs("Tags to remove"), "clear" to JSONObject().put("type", "boolean").put("description", "Remove every tag first"), required = listOf("ids"))),
+        ToolSpec("organize_overview", "An overview for reorganising: the tag tree with note counts, empty tags, tags with similar names, very big tags, untagged notes, and groups of notes that look like duplicates or belong together. Use it before suggesting a reorganisation.", obj()),
         ToolSpec("set_reminder", "Set a time reminder on notes, or clear it when at is left out.", obj("ids" to ids, "at" to str("Local time, YYYY-MM-DDTHH:MM"), required = listOf("ids"))),
         ToolSpec(
             "organize_notes", "Pin, unpin, archive, unarchive, move to trash, or restore from trash.",
@@ -292,8 +302,8 @@ object AiTools {
         ToolSpec("checklist_tools", "Tidy a checklist: untick or tick every item, delete the ticked items, move ticked items to the bottom, or sort A to Z.", obj("id" to str(), "action" to enumOf(CHECKLIST_ACTIONS), required = listOf("id", "action"))),
         ToolSpec("note_tools", "duplicate: make a copy of each note (with its images). lock: move notes into the Private Vault (needs the vault unlocked). Unlocking is only done by the user.", obj("ids" to ids, "action" to enumOf(NOTE_ACTIONS), required = listOf("ids", "action"))),
         ToolSpec(
-            "tag_tools", "rename a tag (name), move it under another tag (parent; empty for the top level), or delete it (notes keep their other tags, sub-tags move up). Deleting asks the user first and can't be undone.",
-            obj("action" to enumOf(TAG_ACTIONS), "tag" to str("The tag, as Parent/Child or just its name"), "name" to str("New name for rename"), "parent" to str("For move: the new parent tag, or empty for the top level"), required = listOf("action", "tag")),
+            "tag_tools", "Tags can nest (Parent/Child/Grandchild). create: a tag path (tag), with any missing parents. rename a tag (name). move it under another tag (parent; empty for the top level), with its sub-tags. merge it into another tag (into, made if missing): its notes get that tag and its sub-tags move under it. delete it (notes keep their other tags, sub-tags move up; asks the user first). All can be undone.",
+            obj("action" to enumOf(TAG_ACTIONS), "tag" to str("The tag, as Parent/Child or just its name"), "name" to str("New name for rename"), "parent" to str("For move: the new parent tag, or empty for the top level"), "into" to str("For merge: the tag to merge into"), required = listOf("action", "tag")),
         ),
         ToolSpec("trash_tools", "delete_forever: delete notes that are in the trash for good. empty_trash: delete everything in the trash for good. Both ask the user first and can't be undone. Locked notes are left alone.", obj("action" to enumOf(TRASH_ACTIONS), "ids" to ids, required = listOf("action"))),
         ToolSpec(
@@ -421,7 +431,7 @@ object AiTools {
     /** Searches the readable notes; private notes are only counted. */
     suspend fun searchNotes(port: AiNotesPort, a: JSONObject): JSONObject {
         val where = a.text("where") ?: "notes"
-        val limit = (a.optInt("limit", 10).takeIf { it > 0 } ?: 10).coerceIn(1, 25)
+        val limit = (a.optInt("limit", 10).takeIf { it > 0 } ?: 10).coerceIn(1, 50)
         val all = port.notes()
         val tags = port.tags()
         val scoped = all.filter { d ->
@@ -442,6 +452,10 @@ object AiTools {
             fun add(id: String) { if (ids.add(id)) tags.filter { it.parentId == id }.forEach { add(it.id) } }
             roots.forEach { add(it.id) }
             list = list.filter { d -> d.tags.any { it.id in ids } }
+        }
+        if (a.has("untagged") && !a.isNull("untagged")) {
+            val want = a.optBoolean("untagged")
+            list = list.filter { it.tags.isEmpty() == want }
         }
         if (a.has("has_reminder") && !a.isNull("has_reminder")) {
             val want = a.optBoolean("has_reminder")
@@ -565,12 +579,18 @@ object AiTools {
                 .put("wish_list", JSONArray(cant.map { it.step }))
         }
         val title = if (cant.isNotEmpty()) "I can do ${runnable.size} of ${steps.size} steps" else "Plan: ${plural(steps.size, "step")}"
-        val ok = confirm?.invoke(AiApproval(title, lines, plan = true)) ?: true
+        val approval = AiApproval(title, lines, plan = true, pickable = steps.map { it in runnable })
+        val ok = confirm?.invoke(approval) ?: true
         if (!ok) return DECLINED
+        // The card lets the user untick steps; only the ticked ones run.
+        val ticked = runnable.filter { approval.picked.getOrNull(steps.indexOf(it)) != false }
+        val unticked = runnable - ticked.toSet()
+        if (ticked.isEmpty()) return DECLINED
         fx.planApproved = true
         return JSONObject().put("approved", true)
-            .put("do_now", JSONArray(runnable.map { if (it.doable) it.step else it.workaround }))
+            .put("do_now", JSONArray(ticked.map { if (it.doable) it.step else it.workaround }))
             .apply {
+                if (unticked.isNotEmpty()) put("user_unticked", JSONArray(unticked.map { it.step })).put("note", "The user unticked these; don't do them.")
                 if (cant.isNotEmpty()) {
                     put("skip", JSONArray(cant.filter { it.workaround.isEmpty() }.map { it.step }))
                     put("message", "Do only do_now. In your reply say in one plain line which steps were skipped and that they are on the AI wish list.")
@@ -768,11 +788,35 @@ object AiTools {
             else JSONObject().put("locked", done.size)
     }
 
+    /** Runs [make] and records the tags it created, so Undo can remove them again. */
+    private suspend fun <T> trackTags(fx: TurnEffects, port: AiNotesPort, make: suspend () -> T): T {
+        val before = port.tags().map { it.id }.toSet()
+        val out = make()
+        fx.tagsCreated += port.tags().map { it.id }.filter { it !in before }
+        return out
+    }
+
+    /** Deletes a tag, remembering its notes and its path so Undo can bring it back; returns how many locked notes lost it. */
+    private suspend fun deleteTagUndoably(fx: TurnEffects, port: AiNotesPort, tag: TagEntity): Int {
+        var locked = 0
+        port.notes().filter { d -> d.tags.any { it.id == tag.id } }.forEach { d -> if (hidden(port, d)) locked++ else remember(fx, d, port) }
+        port.tags().filter { it.parentId == tag.id }.forEach { c -> if (fx.tagsBefore.none { it.id == c.id }) fx.tagsBefore += c }
+        fx.tagsDeleted += tag to tagPath(tag.id, port.tags())
+        port.deleteTag(tag.id)
+        return locked
+    }
+
     private suspend fun tagTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
-        val tags = port.tags()
         val wanted = a.text("tag")?.trim().orEmpty()
-        val tag = tags.firstOrNull { tagPath(it.id, tags).equals(wanted.replace(" › ", "/"), true) } ?: tags.firstOrNull { it.name.equals(wanted, true) }
-            ?: return err("No tag called $wanted. Use list_tags.")
+        if (a.text("action") == "create") {
+            if (wanted.isEmpty()) return err("Give the tag path, e.g. Work/Projects.")
+            val made = trackTags(fx, port) { port.ensureTag(wanted) } ?: return err("That tag couldn't be made.")
+            val p = tagPath(made.id, port.tags())
+            fx.actions += "Made the tag $p"
+            return JSONObject().put("created", p)
+        }
+        val tags = port.tags()
+        val tag = findTag(tags, wanted) ?: return err("No tag called $wanted. Use list_tags.")
         val path = tagPath(tag.id, tags)
         fun rememberTag() { if (fx.tagsBefore.none { it.id == tag.id }) fx.tagsBefore += tag }
         return when (a.text("action")) {
@@ -787,7 +831,7 @@ object AiTools {
                 val parentName = a.text("parent")?.trim().orEmpty()
                 var parentId: String? = null
                 if (parentName.isNotEmpty()) {
-                    val p = port.ensureTag(parentName) ?: return err("That parent tag couldn't be made.")
+                    val p = trackTags(fx, port) { port.ensureTag(parentName) } ?: return err("That parent tag couldn't be made.")
                     val all = port.tags()
                     var cur: TagEntity? = p
                     while (cur != null) { if (cur.id == tag.id) return err("A tag can't go inside itself or its own sub-tag."); cur = all.firstOrNull { it.id == cur!!.parentId } }
@@ -798,17 +842,80 @@ object AiTools {
                 fx.actions += if (parentName.isNotEmpty()) "Moved the tag $path under $parentName" else "Moved the tag $path to the top level"
                 JSONObject().put("moved", tagPath(tag.id, port.tags()))
             }
+            "merge" -> {
+                val intoName = a.text("into")?.trim().orEmpty().ifEmpty { return err("Give the tag to merge into.") }
+                val target = findTag(tags, intoName) ?: trackTags(fx, port) { port.ensureTag(intoName) } ?: return err("That tag couldn't be made.")
+                val all = port.tags()
+                var cur: TagEntity? = target
+                while (cur != null) { if (cur.id == tag.id) return err("A tag can't merge into itself or its own sub-tag."); cur = all.firstOrNull { it.id == cur!!.parentId } }
+                val into = tagPath(target.id, all)
+                val notes = port.notes().filter { d -> d.tags.any { it.id == tag.id } && !hidden(port, d) }
+                val subs = all.filter { it.parentId == tag.id }
+                val ok = ask(confirm, fx, AiApproval("Merge the tag $path into $into?", listOfNotNull(
+                    "${plural(notes.size, "note")} get $into instead.",
+                    "${plural(subs.size, "sub-tag")} move under $into.".takeIf { subs.isNotEmpty() },
+                    "$path is then removed.",
+                )))
+                if (!ok) return DECLINED
+                notes.forEach { d ->
+                    remember(fx, d, port)
+                    port.setTags(d.note.id, d.tags.map { if (it.id == tag.id) target.id else it.id }.distinct())
+                }
+                subs.forEach { c -> if (fx.tagsBefore.none { it.id == c.id }) fx.tagsBefore += c; port.updateTag(c.id, c.name, target.id) }
+                val locked = deleteTagUndoably(fx, port, port.tags().firstOrNull { it.id == tag.id } ?: tag)
+                if (locked > 0) fx.permanent += "the tag $path on ${plural(locked, "locked note")}"
+                fx.actions += "Merged the tag $path into $into (${plural(notes.size, "note")})"
+                JSONObject().put("merged", path).put("into", into).put("notes", notes.size)
+            }
             "delete" -> {
                 val count = port.notes().count { d -> d.tags.any { it.id == tag.id } }
-                val ok = confirm?.invoke(AiApproval("Delete the tag $path?", listOf("${plural(count, "note")} keep their other tags; sub-tags move up a level.", "Undo can't bring the tag back."))) ?: true
+                val ok = confirm?.invoke(AiApproval("Delete the tag $path?", listOf("${plural(count, "note")} keep their other tags; sub-tags move up a level."))) ?: true
                 if (!ok) return DECLINED
-                port.deleteTag(tag.id)
-                fx.permanent += "Deleted the tag $path"
+                val locked = deleteTagUndoably(fx, port, tag)
+                if (locked > 0) fx.permanent += "the tag $path on ${plural(locked, "locked note")}"
                 fx.actions += "Deleted the tag $path"
                 JSONObject().put("deleted", path)
             }
             else -> err("Unknown action")
         }
+    }
+
+    private fun findTag(tags: List<TagEntity>, wanted: String): TagEntity? {
+        val w = wanted.trim().replace(" › ", "/")
+        return tags.firstOrNull { tagPath(it.id, tags).equals(w, true) } ?: tags.firstOrNull { it.name.equals(w.substringAfterLast('/'), true) }
+    }
+
+    private fun similarKey(x: String) = java.text.Normalizer.normalize(x.lowercase(), java.text.Normalizer.Form.NFKD).replace(Regex("[^\\p{L}\\p{N}]"), "").replace(Regex("(es|s)$"), "")
+    private fun editDistance(x: String, y: String): Int {
+        val d = Array(x.length + 1) { i -> IntArray(y.length + 1) { j -> if (i == 0) j else if (j == 0) i else 0 } }
+        for (i in 1..x.length) for (j in 1..y.length) d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+        return d[x.length][y.length]
+    }
+
+    /** What a reorganisation could start from; the same shape on the web. */
+    suspend fun organizeOverview(port: AiNotesPort): JSONObject {
+        val notes = port.notes().filter { !it.note.isTrashed && !hidden(port, it) && it.note.sourceFingerprint != Insights.HABIT }
+        val tags = port.tags()
+        fun below(id: String): Set<String> { val out = mutableSetOf(id); var grew = true; while (grew) { grew = false; tags.forEach { t -> if (t.parentId != null && t.parentId in out && out.add(t.id)) grew = true } }; return out }
+        data class Row(val tag: String, val notes: Int, val withSub: Int, val subs: Int)
+        val tree = tags.map { t -> val sub = below(t.id); Row(tagPath(t.id, tags), notes.count { d -> d.tags.any { it.id == t.id } }, notes.count { d -> d.tags.any { it.id in sub } }, sub.size - 1) }.sortedBy { it.tag }
+        val similar = mutableListOf<List<String>>()
+        for (i in tags.indices) for (j in i + 1 until tags.size) {
+            val x = similarKey(tags[i].name); val y = similarKey(tags[j].name)
+            if (x.isNotEmpty() && (x == y || (minOf(x.length, y.length) >= 5 && editDistance(x, y) <= 1))) similar += listOf(tagPath(tags[i].id, tags), tagPath(tags[j].id, tags))
+        }
+        val untagged = notes.filter { !it.note.isArchived && it.tags.isEmpty() }
+        val groups = MergeSuggestions.suggest(notes.filter { !it.note.isArchived }).take(10)
+        return JSONObject()
+            .put("notes", notes.size)
+            .put("tags", JSONArray(tree.map { JSONObject().put("tag", it.tag).put("notes", it.notes).put("with_subtags", it.withSub).put("subtags", it.subs) }))
+            .put("empty_tags", JSONArray(tree.filter { it.withSub == 0 }.map { it.tag }))
+            .put("similar_tags", JSONArray(similar.take(20).map { JSONArray(it) }))
+            .put("big_tags", JSONArray(tree.filter { it.notes > 40 }.map { it.tag }))
+            .put("untagged", JSONObject().put("count", untagged.size).put("notes", JSONArray(untagged.take(40).map { d ->
+                JSONObject().put("id", d.note.id).put("title", title(d)).put("snippet", short(d.note.body.ifBlank { d.sortedChecklist.joinToString(", ") { it.text } }, 70))
+            })))
+            .put("related_groups", JSONArray(groups.map { g -> JSONObject().put("why", g.reason).put("ids", JSONArray(g.notes.map { it.note.id })).put("titles", JSONArray(g.notes.map { title(it) })) }))
     }
 
     private suspend fun trashTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
@@ -1123,6 +1230,7 @@ object AiTools {
                 "checklist_tools" -> checklistTools(a, port, fx)
                 "note_tools" -> noteTools(a, port, fx)
                 "tag_tools" -> tagTools(a, port, fx, confirm)
+                "organize_overview" -> organizeOverview(port)
                 "trash_tools" -> trashTools(a, port, fx, confirm)
                 "note_history" -> noteHistory(a, port, fx)
                 "template_tools" -> templateTools(a, port, fx)
@@ -1304,21 +1412,28 @@ object AiTools {
                 "tag_notes" -> {
                     val add = a.strings("add")
                     val remove = a.strings("remove").map { it.lowercase() }
-                    val addIds = tagIds(port, add)
+                    val clear = a.optBoolean("clear", false)
+                    val addIds = trackTags(fx, port) { tagIds(port, add) }
                     val tags = port.tags()
                     val removeIds = tags.filter { it.name.lowercase() in remove || tagPath(it.id, tags).lowercase() in remove }.map { it.id }.toSet()
                     val done = mutableListOf<String>()
                     for (id in a.strings("ids")) {
                         val d = readable(port, id) as? NoteWithDetails ?: continue
+                        val now = d.tags.map { it.id }
+                        val next = ((if (clear) emptyList() else now.filter { it !in removeIds }) + addIds).distinct()
+                        if (next.toSet() == now.toSet()) continue
                         remember(fx, d, port)
-                        port.setTags(d.note.id, (d.tags.map { it.id }.filter { it !in removeIds } + addIds).distinct())
+                        port.setTags(d.note.id, next)
                         fx.source(d.note.id)
                         done += quote(d)
                     }
-                    if (done.isEmpty()) return err("None of those notes could be changed.")
+                    if (done.isEmpty()) return JSONObject().put("unchanged", true).put("message", "Those notes already had those tags, or couldn't be changed.")
                     val which = if (done.size == 1) done[0] else "${done.size} notes"
-                    fx.actions += (if (add.isNotEmpty()) "Tagged ${add.joinToString(", ")}" else "Removed tags") +
-                        (if (add.isNotEmpty() && remove.isNotEmpty()) ", removed ${a.strings("remove").joinToString(", ")}" else "") + " on $which"
+                    fx.actions += listOfNotNull(
+                        "Cleared the tags".takeIf { clear },
+                        "Tagged ${add.joinToString(", ")}".takeIf { add.isNotEmpty() },
+                        "removed ${a.strings("remove").joinToString(", ")}".takeIf { remove.isNotEmpty() && !clear },
+                    ).joinToString(", ").ifEmpty { "Changed tags" } + " on $which"
                     JSONObject().put("changed", done.size)
                 }
                 "set_reminder" -> {
@@ -1382,16 +1497,38 @@ object AiTools {
 
     /** Puts every note this turn touched back the way it was, and trashes the notes it created. */
     suspend fun undo(fx: TurnEffects, port: AiNotesPort) {
+        // Tags this turn deleted come back first (with new ids), so notes can get them again.
+        val idMap = mutableMapOf<String, String>()
+        fx.tagsDeleted.reversed().forEach { (t, path) ->
+            val parent = t.parentId?.let { idMap[it] ?: it }
+            val all = port.tags()
+            val back = if (parent != null && all.any { it.id == parent }) port.ensureTag(tagPath(parent, all) + "/" + t.name) else port.ensureTag(path)
+            back?.let { idMap[t.id] = it.id }
+        }
+        fun mapId(id: String) = idMap[id] ?: id
         val tags = port.tags()
-        fx.tagsBefore.forEach { t -> if (tags.any { it.id == t.id }) port.updateTag(t.id, t.name, t.parentId) }
+        fx.tagsBefore.forEach { t -> if (tags.any { it.id == t.id }) port.updateTag(t.id, t.name, t.parentId?.let(::mapId)) }
         fx.templatesCreated.forEach { port.deleteTemplate(it) }
-        fx.pinToggles.reversed().forEach { (n, t) -> port.togglePinInTag(n, t) }
+        fx.pinToggles.reversed().forEach { (n, t) -> if (port.tags().any { it.id == mapId(t) }) port.togglePinInTag(n, mapId(t)) }
         fx.searchesBefore?.let { port.setSavedSearches(it) }
         fx.settingsBefore.forEach { (name, value) -> port.setSetting(name, value) }
-        fx.before.forEach { port.restore(it) }
+        val now = port.tags()
+        fx.before.forEach { b ->
+            port.restore(if (idMap.isEmpty()) b else b.copy(tags = b.tags.map { t -> now.firstOrNull { it.id == mapId(t.id) } ?: t }))
+        }
         fx.created.forEach { id ->
             val d = port.notes().firstOrNull { it.note.id == id }
             if (d != null && !d.note.isTrashed) port.setFlags(id, trashed = true, pinned = false)
+        }
+        // Tags this turn made go again, when nothing uses them any more.
+        var left = fx.tagsCreated.distinct()
+        while (left.isNotEmpty()) {
+            val all = port.tags()
+            val used = port.notes().flatMap { d -> d.tags.map { it.id } }.toSet()
+            val free = left.filter { id -> all.any { it.id == id } && all.none { it.parentId == id } && id !in used }
+            if (free.isEmpty()) break
+            free.forEach { port.deleteTag(it) }
+            left = left - free.toSet()
         }
     }
 }

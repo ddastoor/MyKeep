@@ -794,13 +794,29 @@ function ApprovalCard({ pending }: { pending: Pending }) {
   const a = pending.approval
   const plan = a.kind === 'plan'
   const question = a.kind === 'question'
+  // A plan's steps can be unticked; only the ticked ones run.
+  const [picked, setPicked] = useState<boolean[]>(() => a.lines.map((_, i) => !!a.pickable?.[i]))
+  const pickable = plan && (a.pickable?.some(Boolean) ?? false)
+  const count = picked.filter(Boolean).length
   return (
     <div className="ai-bubble ai" role="group" aria-label={a.title} data-testid="ai-approval">
       <b>{a.title}</b>
-      {a.lines.length > 0 && <ul className="ai-actions">{a.lines.map((l, i) => <li key={i}>{plan ? l : `• ${l}`}</li>)}</ul>}
-      <p className="muted small" style={{ margin: '4px 0' }}>{question ? 'Either way, Undo puts everything back.' : plan ? '' : 'You can undo it afterwards.'}</p>
+      {a.lines.length > 0 && (
+        <ul className="ai-actions">{a.lines.map((l, i) => (
+          <li key={i}>{pickable && a.pickable?.[i]
+            ? <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input type="checkbox" checked={picked[i]} data-testid="ai-plan-step" onChange={(e) => setPicked((p) => p.map((x, j) => (j === i ? e.target.checked : x)))} />
+                <span>{l.replace(/^✓ /, '')}</span>
+              </label>
+            : plan ? l : `• ${l}`}</li>
+        ))}</ul>
+      )}
+      <p className="muted small" style={{ margin: '4px 0' }}>{question ? 'Either way, Undo puts everything back.' : pickable ? 'Untick any step you don\'t want. Undo puts everything back.' : plan ? '' : 'You can undo it afterwards.'}</p>
       <div className="row" style={{ gap: 8, marginTop: 6 }}>
-        <button type="button" className={`btn ${question ? 'tonal' : 'primary'}`} onClick={() => answer(true)} data-testid="ai-approve">{a.yes ?? (plan ? 'Run the doable steps' : 'Apply')}</button>
+        <button type="button" className={`btn ${question ? 'tonal' : 'primary'}`} disabled={pickable && count === 0}
+          onClick={() => { if (plan) a.picked = picked; answer(true) }} data-testid="ai-approve">
+          {a.yes ?? (pickable ? `Run ${count === a.lines.length ? 'all' : count} ${count === 1 ? 'step' : 'steps'}` : plan ? 'Run the doable steps' : 'Apply')}
+        </button>
         <button type="button" className={question ? 'btn primary' : 'btn text'} onClick={() => answer(false)} data-testid="ai-decline">{a.no ?? 'Cancel'}</button>
       </div>
     </div>
