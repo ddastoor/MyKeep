@@ -87,6 +87,26 @@ test('Ctrl+J opens the AI assistant (Add an AI key first), also from a note; the
   await expect(page.getByTestId('ai-mic')).toHaveAttribute('aria-pressed', 'false')
 })
 
+test('prompt library: pick a group and a preset, and it is sent', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Here is your briefing.')])
+  await addKey(page)
+  await page.getByTestId('ai-presets').click()
+  const menu = page.getByTestId('ai-presets-menu')
+  await expect(menu).toBeVisible()
+  await menu.getByRole('tab', { name: 'Reminders' }).click()
+  await menu.getByRole('menuitem', { name: 'Which reminders do I have coming up?' }).click()
+  await expect(menu).toHaveCount(0)
+  await expect(page.locator('.ai-bubble.user')).toHaveText('Which reminders do I have coming up?')
+  await expect(page.getByTestId('ai-reply')).toContainText('Here is your briefing.')
+  expect(JSON.stringify(sent[0])).toContain('Which reminders do I have coming up?')
+  // Esc closes it without sending.
+  await page.getByTestId('ai-presets').click()
+  await expect(menu).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+})
+
 test('assistant acts on a request, shows the note and can undo it', async ({ page }) => {
   await fresh(page)
   const sent = await mockGemini(page, [

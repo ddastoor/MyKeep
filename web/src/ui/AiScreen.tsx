@@ -2,11 +2,12 @@
 // add one; nothing else in the app shows AI. With a key: a chat that can search, create, change,
 // tag, remind and organise notes in any language, with the notes it used shown as cards and an
 // Undo for everything each answer changed. Same screen on Android (AiAssistantScreen.kt).
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
-import { runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
 import { undoEffects, type TurnEffects } from '../ai/tools'
 import { storePort } from '../ai/storePort'
 import { isPrivate, sortedChecklist } from '../model'
@@ -248,6 +249,7 @@ function AiChat() {
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
   const dictation = useDictation(text, setText)
+  const [presetsAt, setPresetsAt] = useState<HTMLElement | null>(null)
 
   const addImages = async (files: Iterable<Blob>) => {
     const out: { img: AiImage; url: string }[] = []
@@ -295,6 +297,9 @@ function AiChat() {
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); void addImages(files) } }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
+        <button type="button" className={`chip ai-presets-btn${presetsAt ? ' selected' : ''}`} aria-haspopup="menu" aria-expanded={!!presetsAt}
+          title="Prompt library: pick a preset and it runs" data-testid="ai-presets"
+          onClick={(e) => setPresetsAt(presetsAt ? null : e.currentTarget)}><Icon name="toc" size={18} /> Presets</button>
         {dictation.available && (
           <button type="button" className={`icon-btn${dictation.listening ? ' ai-mic-on' : ''}`} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? 'Stop dictating' : 'Dictate'} title={dictation.listening ? 'Stop dictating' : 'Dictate: speak your request'}
@@ -306,8 +311,75 @@ function AiChat() {
       {c.entries.length > 0 && <div style={{ textAlign: 'right' }}><button type="button" className="btn text" onClick={clearChat} data-testid="ai-new-chat">New chat</button></div>}
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
+      {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
+        onPick={(p) => { setPresetsAt(null); setText(p); submit(p) }} />}
       {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
+  )
+}
+
+// ---------------- Prompt library (presets grouped by topic; picking one sends it) ----------------
+function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [group, setGroup] = useState(0)
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: -9999, left: -9999 })
+  // Opens above the Presets button (where the room usually is), else below; never over the button.
+  useLayoutEffect(() => {
+    const r = anchor.getBoundingClientRect()
+    const el = ref.current!
+    const width = el.getBoundingClientRect().width
+    const natural = el.scrollHeight
+    const above = r.top - 14
+    const below = window.innerHeight - r.bottom - 14
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8))
+    if (above >= below) {
+      const h = Math.min(natural, above, 520)
+      setPos({ top: r.top - 6 - h, left, maxHeight: h })
+    } else {
+      setPos({ top: r.bottom + 6, left, maxHeight: Math.min(below, 520) })
+    }
+  }, [anchor, group])
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus() }, [])
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) onClose() }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const bs = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        const i = bs.indexOf(document.activeElement as HTMLElement)
+        bs[i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length]?.focus()
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (document.activeElement as HTMLElement)?.getAttribute('role') === 'tab') {
+        e.preventDefault()
+        const n = PROMPT_LIBRARY.length
+        const next = (group + (e.key === 'ArrowRight' ? 1 : n - 1)) % n
+        setGroup(next)
+        requestAnimationFrame(() => ref.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus())
+      }
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('resize', onClose)
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', onClose) }
+  }, [anchor, group, onClose])
+  const g = PROMPT_LIBRARY[group]
+  return createPortal(
+    <div className="menu ai-prompt-lib" ref={ref} style={pos} data-testid="ai-presets-menu">
+      <div className="ai-presets-head">Prompt library</div>
+      <div className="ai-presets-tabs" role="tablist" aria-label="Preset groups">
+        {PROMPT_LIBRARY.map((x, i) => (
+          <button key={x.group} type="button" role="tab" aria-selected={i === group} tabIndex={i === group ? 0 : -1}
+            className={`chip${i === group ? ' selected' : ''}`} onClick={() => setGroup(i)}><Icon name={x.icon} size={16} /> {x.group}</button>
+        ))}
+      </div>
+      <div role="menu" aria-label={g.group}>
+        {g.prompts.map((p) => (
+          <button key={p} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => onPick(p)}><span>{p}</span></button>
+        ))}
+      </div>
+      {disabled && <p className="muted small" style={{ margin: '4px 12px 8px' }}>Wait for the current answer to finish.</p>}
+    </div>,
+    document.body,
   )
 }
 
