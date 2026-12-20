@@ -104,6 +104,18 @@ class RepositoryAiPort(
     override suspend fun saveTemplate(t: com.example.data.local.NoteTemplateEntity) = repository.saveCustomTemplate(t)
     override suspend fun deleteTemplate(id: String) = repository.deleteTemplate(id)
     override suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?) = repository.setRecurrence(noteId, recurrence)
+    override suspend fun createHabit(name: String): String =
+        repository.createNote(title = name.trim(), body = "", sourceFingerprint = com.example.domain.Insights.HABIT, colorKey = "GREEN")
+    override suspend fun journal(): Pair<String, Boolean> {
+        val now = System.currentTimeMillis()
+        repository.findByFingerprint(com.example.domain.Insights.journalKey(now))?.takeIf { !it.isTrashed }?.let { return it.id to false }
+        val tag = repository.ensureTagPath("Journal")
+        val id = repository.createNote(
+            title = com.example.domain.Insights.journalTitle(now), body = "${com.example.domain.Insights.journalPrompt(now)}\n\n",
+            sourceFingerprint = com.example.domain.Insights.journalKey(now), tagIds = listOfNotNull(tag?.id),
+        )
+        return id to true
+    }
     override suspend fun dailyNote(): Pair<String, Boolean> {
         val now = System.currentTimeMillis()
         val all = repository.getAllNotesOnce()

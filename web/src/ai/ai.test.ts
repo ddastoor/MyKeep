@@ -50,6 +50,7 @@ function fakePort(notes: Note[], tags: Tag[] = []): NotesPort & { notesList: Not
     templates: () => p.templateList,
     saveTemplate: async (t: NoteTemplate) => { p.templateList = [...p.templateList, t] },
     deleteTemplate: async (id: string) => { p.templateList = p.templateList.filter((t) => t.id !== id) },
+    journal: async () => { const n = newNote({ title: 'Journal' }); p.notesList = [...p.notesList, n]; return { id: n.id, created: true } },
     dailyNote: async () => {
       const d = p.notesList.find((n) => n.title === 'Today')
       if (d) return { id: d.id, created: false }
@@ -679,5 +680,20 @@ describe('AI app actions, batch 2', () => {
     expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(true)
     expect(((await runTool(call('daily_note', {}), port, fx)) as { created: boolean }).created).toBe(false)
     expect(fx.open).toBeTruthy()
+  })
+})
+
+describe('AI app actions, batch 3', () => {
+  it('adds, lists and ticks habits, and opens a random note', async () => {
+    const port = fakePort([newNote({ id: 'n', title: 'Idea' })])
+    const fx = emptyEffects()
+    const r = await runTool(call('habit_tools', { action: 'add', name: 'Walk' }), port, fx) as { added: { id: string } }
+    await runTool(call('habit_tools', { action: 'tick', id: r.added.id }), port, fx)
+    const l = await runTool(call('habit_tools', { action: 'list' }), port, fx) as { habits: { name: string; done_today: boolean; streak: number }[] }
+    expect(l.habits).toEqual([expect.objectContaining({ name: 'Walk', done_today: true, streak: 1 })])
+    await runTool(call('random_note', {}), port, fx)
+    expect(fx.open).toBe('n')
+    await runTool(call('journal_entry', {}), port, fx)
+    expect(fx.created).toHaveLength(2)
   })
 })

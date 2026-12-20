@@ -59,6 +59,9 @@ interface AiNotesPort {
     suspend fun deleteTemplate(id: String)
     /** Today's daily note, made (with yesterday's unticked items) when there's none yet; second is true when it was made. */
     suspend fun dailyNote(): Pair<String, Boolean>
+    suspend fun createHabit(name: String): String
+    /** Today's journal entry, made with today's question when there's none yet; second is true when it was made. */
+    suspend fun journal(): Pair<String, Boolean>
     /** Sets or clears (null) how a checklist repeats. */
     suspend fun setRepeat(noteId: String, recurrence: com.example.domain.Recurrence?)
     /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
@@ -113,6 +116,7 @@ object AiTools {
     val TRASH_ACTIONS = listOf("delete_forever", "empty_trash")
     val HISTORY_ACTIONS = listOf("list", "restore")
     val TEMPLATE_ACTIONS = listOf("list", "use", "save")
+    val HABIT_ACTIONS = listOf("list", "add", "tick", "untick")
     val REPEAT_ACTIONS = listOf("daily", "weekly", "monthly", "off", "reset_now")
     private val WEEKDAYS = listOf("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
@@ -249,6 +253,9 @@ object AiTools {
             obj("find" to str(), "replace" to str("The new words; empty removes them"), "ids" to strs("Only these notes; all notes when left out"), "match_case" to JSONObject().put("type", "boolean"), required = listOf("find", "replace")),
         ),
         ToolSpec("daily_note", "Open today's daily note, making it (with yesterday's unticked items) when there is none yet.", obj()),
+        ToolSpec("habit_tools", "Habits are tracked day by day. list: habits with streaks and whether today is ticked. add: a new habit (name). tick / untick: mark a habit (id) done or not for a day (YYYY-MM-DD, default today).", obj("action" to enumOf(HABIT_ACTIONS), "id" to str(), "name" to str(), "day" to str("YYYY-MM-DD, default today"), required = listOf("action"))),
+        ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
+        ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
         ToolSpec("open_screen", "Show one of the app's screens, when the user asks to go to it.", obj("screen" to enumOf(SCREENS), required = listOf("screen"))),
         ToolSpec("show_notes", "Show notes to the user as tappable cards under your reply. Use it whenever the user asks to find, list or see notes.", obj("ids" to ids, required = listOf("ids"))),
         ToolSpec("open_note", "Open a note on screen for the user, when they ask to open or go to it.", obj("id" to str(), required = listOf("id"))),
@@ -847,6 +854,35 @@ object AiTools {
         return JSONObject().put("notes", changes.size).put("matches", total)
     }
 
+    private suspend fun habitTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val habits = port.notes().filter { it.note.sourceFingerprint == Insights.HABIT && !it.note.isTrashed && !hidden(port, it) }
+        return when (val action = a.text("action")) {
+            "list" -> JSONObject().put("habits", JSONArray(habits.map { h ->
+                val st = Insights.habitStats(Insights.habitDays(h.note.body))
+                JSONObject().put("id", h.note.id).put("name", title(h)).put("done_today", st.doneToday).put("streak", st.current).put("longest", st.longest).put("last_30_days", st.last30)
+            }))
+            "add" -> {
+                val name = a.text("name")?.trim().orEmpty().ifEmpty { return err("Give the habit a name.") }
+                val id = port.createHabit(name)
+                fx.created += id
+                fx.actions += "Added the habit “$name”"
+                JSONObject().put("added", JSONObject().put("id", id).put("name", name))
+            }
+            "tick", "untick" -> {
+                val h = habits.firstOrNull { it.note.id == a.text("id") } ?: return err("No habit has that id. Use list first.")
+                val today = Insights.dayKey(System.currentTimeMillis())
+                val day = a.text("day")?.trim().orEmpty().ifEmpty { today }
+                if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(day)) return err("day must be YYYY-MM-DD")
+                if ((day in Insights.habitDays(h.note.body)) == (action == "tick")) return JSONObject().put("unchanged", true)
+                remember(fx, h, port)
+                port.saveContent(h, h.note.title, Insights.toggleHabitDay(h.note.body, day), h.note.noteType, h.sortedChecklist, h.note.colorKey, "Habit by AI")
+                fx.actions += "${if (action == "tick") "Ticked" else "Unticked"} ${quote(h)} for ${if (day == today) "today" else day}"
+                JSONObject().put("done", true)
+            }
+            else -> err("Unknown action")
+        }
+    }
+
     private suspend fun dailyNote(port: AiNotesPort, fx: TurnEffects): JSONObject {
         val (id, created) = port.dailyNote()
         if (created) fx.created += id
@@ -871,6 +907,22 @@ object AiTools {
                 "repeat_tools" -> repeatTools(a, port, fx)
                 "replace_text" -> replaceText(a, port, fx, confirm)
                 "daily_note" -> dailyNote(port, fx)
+                "habit_tools" -> habitTools(a, port, fx)
+                "journal_entry" -> {
+                    val (id, created) = port.journal()
+                    if (created) fx.created += id
+                    fx.open = id
+                    fx.source(id)
+                    JSONObject().put("id", id).put("created", created)
+                }
+                "random_note" -> {
+                    val pool = port.notes().filter { !it.note.isTrashed && !it.note.isArchived && !hidden(port, it) && it.note.sourceFingerprint != Insights.HABIT }
+                    if (pool.isEmpty()) return err("There are no notes yet.")
+                    val d = pool.random()
+                    fx.open = d.note.id
+                    fx.source(d.note.id)
+                    JSONObject().put("opened", summary(d, port.tags()))
+                }
                 "open_screen" -> a.text("screen").takeIf { it in SCREENS }?.let { fx.screen = it; JSONObject().put("opened", it) } ?: err("Unknown screen")
                 "merge_notes" -> mergeNotes(a, port, fx, confirm)
                 "split_note" -> splitNote(a, port, fx, confirm)

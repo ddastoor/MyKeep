@@ -98,6 +98,9 @@ object AiAgent {
         "repeat_tools" -> "Setting a repeat…"
         "replace_text" -> "Finding and replacing…"
         "daily_note" -> "Opening today's daily note…"
+        "habit_tools" -> "Checking your habits…"
+        "journal_entry" -> "Opening your journal…"
+        "random_note" -> "Picking a note…"
         else -> "Working…"
     }
 

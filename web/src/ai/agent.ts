@@ -92,6 +92,9 @@ export function stepLabel(tool: string): string {
     case 'repeat_tools': return 'Setting a repeat…'
     case 'replace_text': return 'Finding and replacing…'
     case 'daily_note': return 'Opening today\'s daily note…'
+    case 'habit_tools': return 'Checking your habits…'
+    case 'journal_entry': return 'Opening your journal…'
+    case 'random_note': return 'Picking a note…'
     default: return 'Working…'
   }
 }
