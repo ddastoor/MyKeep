@@ -35,6 +35,7 @@ object AiAgent {
             add("- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn't. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what's missing in one plain line, never \"unsupported function\".")
             add("- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don't ask first in words. If the user says no, stop and say nothing changed.")
             add("- To summarise or combine several notes into one new note in your own words, read them with get_note, then call summarize_notes; it asks the user whether to keep the originals, so don't ask in words.")
+            add("- Reorganising: tags nest as Parent/Child. Use tag_tools (create, rename, move, merge, delete) and tag_notes (add, remove, clear) for bulk changes; search_notes with untagged true finds notes without tags. To reorganise or suggest a reorganisation, call organize_overview, read what you need, then propose concrete steps with plan_steps (for example \"Merge the tag Recipe into Cooking\", \"Put Work and Home under Life\", \"Tag 12 untagged notes with Travel\", \"Combine the 3 Paris notes\"). The user can untick steps: do only do_now, then say briefly what changed.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
             add("- To read many notes at once (for example to reflect on, summarise or compare them), call search_notes with full_text: true instead of get_note on each one. Daily journal entries: search_notes with journal: true; \"the past week\" is days: 7.")
@@ -191,6 +192,18 @@ object AiAgent {
             "Pin my three most important notes",
             "Move empty or near-empty notes to the trash",
             "Tag my shopping and grocery notes with Shopping",
+        )),
+        BuiltInPromptGroup("reorganise", "Reorganise", listOf(
+            "Suggest a reorganisation of my notes and tags",
+            "Tag my untagged notes, using my existing tags where they fit",
+            "Merge tags that mean the same thing",
+            "Group my tags under a few parent tags",
+            "Split my biggest tag into sub-tags",
+            "Remove tags I no longer use",
+            "Find notes that belong together and combine them",
+            "Find long notes that cover several topics and split them",
+            "Move all notes tagged … under a new sub-tag",
+            "Take all tags off the notes tagged …",
         )),
         BuiltInPromptGroup("create", "Create", listOf(
             "Make a packing list for a 3-day beach trip",

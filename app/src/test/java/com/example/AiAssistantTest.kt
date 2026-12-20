@@ -540,6 +540,60 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `reorganise - merges a tag into another with its sub-tags, and undo brings it all back`() = runBlocking {
+        val r = repo.ensureTagPath("Recipes")!!
+        val soups = repo.ensureTagPath("Recipes/Soups")!!
+        val easy = repo.ensureTagPath("Easy")!!
+        val a = repo.createNote(title = "Soup", tagIds = listOf(r.id))
+        val b = repo.createNote(title = "Cake", tagIds = listOf(r.id, easy.id))
+        val fx = TurnEffects()
+        val res = AiTools.run(call("tag_tools", JSONObject().put("action", "merge").put("tag", "Recipes").put("into", "Food/Cooking")), port, fx)
+        assertEquals(2, res.getInt("notes"))
+        val tags = repo.getAllTagsOnce()
+        val cooking = tags.first { it.name == "Cooking" }
+        assertTrue(tags.none { it.id == r.id })
+        assertTrue(listOf(a, b).all { id -> repo.getNoteOnce(id)!!.tags.any { it.id == cooking.id } })
+        assertEquals("Food/Cooking/Soups", AiTools.tagPath(soups.id, tags))
+        AiTools.undo(fx, port)
+        val after = repo.getAllTagsOnce()
+        val back = after.first { it.name == "Recipes" }
+        assertEquals("Recipes/Soups", AiTools.tagPath(soups.id, after))
+        assertEquals(setOf(back.id, easy.id), repo.getNoteOnce(b)!!.tags.map { it.id }.toSet())
+        assertTrue(after.none { it.name == "Cooking" || it.name == "Food" })
+    }
+
+    @Test
+    fun `reorganise - delete is undoable, tag paths, clear tags, untagged search, overview and plan ticks`() = runBlocking {
+        val p = repo.ensureTagPath("Proj")!!
+        val a = repo.createNote(title = "A", tagIds = listOf(p.id))
+        val b = repo.createNote(title = "Loose note")
+        repo.createNote(title = "Secret", isLocked = true)
+        val fx = TurnEffects()
+        AiTools.run(call("tag_tools", JSONObject().put("action", "create").put("tag", "Work/Projects/2026")), port, fx)
+        assertEquals("Work/Projects/2026", AiTools.tagPath(repo.getAllTagsOnce().first { it.name == "2026" }.id, repo.getAllTagsOnce()))
+        val found = AiTools.run(call("search_notes", JSONObject().put("untagged", true)), port, fx).getJSONArray("notes")
+        assertEquals(listOf(b), (0 until found.length()).map { found.getJSONObject(it).getString("id") })
+        AiTools.run(call("tag_notes", JSONObject().put("ids", JSONArray(listOf(a))).put("clear", true).put("add", JSONArray(listOf("Work/Projects")))), port, fx)
+        assertEquals(listOf("Projects"), repo.getNoteOnce(a)!!.tags.map { it.name })
+        AiTools.run(call("tag_tools", JSONObject().put("action", "delete").put("tag", "Proj")), port, fx) { true }
+        assertTrue(fx.permanent.isEmpty())
+        AiTools.undo(fx, port)
+        assertEquals(listOf("Proj"), repo.getNoteOnce(a)!!.tags.map { it.name })
+        assertEquals(listOf("Proj"), repo.getAllTagsOnce().map { it.name })
+        repo.ensureTagPath("Travel"); repo.ensureTagPath("travels"); repo.ensureTagPath("Empty")
+        val o = AiTools.run(call("organize_overview", JSONObject()), port, TurnEffects())
+        assertEquals("[[\"Travel\",\"travels\"]]", o.getJSONArray("similar_tags").toString())
+        assertEquals(listOf(b), o.getJSONObject("untagged").getJSONArray("notes").let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("id") } })
+        assertFalse(o.toString().contains("Secret"))
+        val plan = AiTools.run(call("plan_steps", JSONObject().put("steps", JSONArray(listOf(
+            JSONObject().put("step", "Merge Recipe into Cooking").put("doable", true), JSONObject().put("step", "Put Work under Life").put("doable", true))))), port, TurnEffects()) { x ->
+            assertEquals(listOf(true, true), x.pickable); x.picked.addAll(listOf(true, false)); true
+        }
+        assertEquals("[\"Merge Recipe into Cooking\"]", plan.getJSONArray("do_now").toString())
+        assertEquals("[\"Put Work under Life\"]", plan.getJSONArray("user_unticked").toString())
+    }
+
+    @Test
     fun `locked notes can't be read or changed`() = runBlocking {
         val id = repo.createNote(title = "Bank", body = "PIN 1234", isLocked = true)
         val fx = TurnEffects()

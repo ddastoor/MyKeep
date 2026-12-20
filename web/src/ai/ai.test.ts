@@ -3,7 +3,7 @@ import { newChecklistItem, newNote, sortedChecklist, uuid, type Attachment, type
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { chatModels, fallbackModels, isOutOfCredits, resetBackupKeyForTests, resetBusyForTests, setRetryBaseForTests } from './providers'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
-import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
+import { TOOLS, emptyEffects, type Approval, organizeOverview, parseLocalTime, phoneNumbers, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { EMPTY_REPLY, MAX_ROUNDS, PROMPT_LIBRARY, STEPS_RAN_OUT, WRAP_UP, runTurn, speakable, systemPrompt } from './agent'
 import { ACTION_GROUPS, ACTIONS, actionPresets, byUse, contextGroups, notePresetUse, searchPresets } from './actions'
 import type { SavedSearch } from '../domain/timeSavers'
@@ -406,6 +406,51 @@ describe('AI assistant loop', () => {
       expect(r.incomplete, p).toBeUndefined()
       expect(r.reply, p).toBe('Here is what I found.')
     }
+  })
+  it('regression: "show me all notes that have doctors phone numbers" finds them in one search and shows them', async () => {
+    const port = fakePort([
+      newNote({ id: 'd1', title: 'Dr. Mehta', body: 'Cardiologist, call 98200 12345' }),
+      newNote({ id: 'd2', title: 'Family clinic', body: 'Dr Shah: +91 22 2345 6789. Open 9-5.' }),
+      newNote({ id: 'd3', title: 'Doctors to try', body: 'Ask around for a good dentist' }),
+      newNote({ id: 'p1', title: 'Plumber', body: '555-123-4567' }),
+      newNote({ id: 'x1', title: 'Dentist appointment', body: 'On 2026-12-20 at 10.30' }),
+    ])
+    const q = 'show me all notes that have doctors phone numbers'
+    const bodies: any[] = []
+    const replies = [
+      { candidates: [{ content: { parts: [{ functionCall: { name: 'search_notes', args: { query: 'doctor OR dr OR physician OR clinic OR dentist', has_phone: true } } }] } }] },
+      null,
+      { candidates: [{ content: { parts: [{ text: 'These 2 notes have doctors\' phone numbers.' }] } }] },
+    ]
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      bodies.push(body)
+      let reply = replies.shift()
+      if (reply === null) {
+        // Show exactly the notes the search returned.
+        const found = body.contents.flatMap((c: any) => c.parts).filter((x: any) => x.functionResponse).pop().functionResponse.response.result
+        expect(found.notes.map((n: any) => n.id).sort()).toEqual(['d1', 'd2'])
+        expect(found.notes.find((n: any) => n.id === 'd2').phones).toEqual(['+91 22 2345 6789'])
+        reply = { candidates: [{ content: { parts: [{ functionCall: { name: 'show_notes', args: { ids: found.notes.map((n: any) => n.id) } } }] } }] }
+      }
+      return new Response(JSON.stringify(reply), { status: 200 })
+    }) as typeof fetch)
+    const r = await runTurn({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, [], q, port)
+    expect(r.incomplete).toBeUndefined()
+    expect(r.reply).toContain('doctors')
+    expect([...r.effects.sources].sort()).toEqual(['d1', 'd2'])
+    expect(bodies).toHaveLength(3)
+    expect(bodies[0].systemInstruction.parts[0].text).toContain('has_phone')
+    expect(TOOLS.find((t) => t.name === 'search_notes')!.description + JSON.stringify(TOOLS.find((t) => t.name === 'search_notes')!.parameters)).toContain('OR')
+  })
+  it('spots phone numbers but not dates or times', () => {
+    expect(phoneNumbers('Call 98200 12345 or (022) 2345-6789, +1 415.555.0100')).toEqual(['98200 12345', '(022) 2345-6789', '+1 415.555.0100'])
+    expect(phoneNumbers('Meet on 2026-12-20 at 10.30, room 12, 20/12/2026')).toEqual([])
+  })
+  it('a search with nothing found hints at OR words and filters', () => {
+    const r = searchNotes(fakePort([newNote({ id: 'a', title: 'Groceries', body: 'Milk' })]), { query: 'zebra' })
+    expect(r.count).toBe(0)
+    expect((r as any).hint).toMatch(/OR/)
   })
   it('finds recent journal entries with their full text in one search', () => {
     const now = Date.UTC(2026, 11, 20)
@@ -1008,5 +1053,61 @@ describe('summarise selected notes', () => {
     await runTool(call('summarize_notes', { ids: ['a', 'b'], title: 'S', text: 'x' }), port, emptyEffects(), async () => false)
     expect(port.notesList.some((n) => n.isTrashed)).toBe(false)
     expect(systemPrompt(0, undefined, [{ noteId: 'a', title: 'A' }, { noteId: 'b', title: 'B' }])).toContain('selected these 2 notes')
+  })
+})
+
+describe('reorganising notes and tags', () => {
+  const T = (id: string, name: string, parentId: string | null = null): Tag => ({ id, name, parentId, colorHex: 0, createdAt: 0 })
+  it('merges a tag into another (made if missing) with its sub-tags, and undo brings it all back', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'Soup', tagIds: ['r'] }), newNote({ id: 'b', title: 'Cake', tagIds: ['r', 'x'] })], [T('r', 'Recipes'), T('s', 'Soups', 'r'), T('x', 'Easy')])
+    const fx = emptyEffects()
+    const r = await runTool(call('tag_tools', { action: 'merge', tag: 'Recipes', into: 'Food/Cooking' }), port, fx) as { notes: number }
+    expect(r.notes).toBe(2)
+    const cooking = port.tagList.find((t) => t.name === 'Cooking')!
+    expect(port.tagList.some((t) => t.id === 'r')).toBe(false)
+    expect(port.notesList.every((n) => n.tagIds.includes(cooking.id))).toBe(true)
+    expect(port.tagPath('s')).toBe('Food › Cooking › Soups')
+    await undoEffects(fx, port)
+    const back = port.tagList.find((t) => t.name === 'Recipes')!
+    expect(back).toBeTruthy()
+    expect(port.tagPath('s')).toBe('Recipes › Soups')
+    expect(port.notesList.find((n) => n.id === 'b')!.tagIds.sort()).toEqual([back.id, 'x'].sort())
+    expect(port.tagList.some((t) => t.name === 'Cooking' || t.name === 'Food')).toBe(false)
+  })
+  it('deleting a tag asks first and can now be undone', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A', tagIds: ['p'] })], [T('p', 'Proj')])
+    const fx = emptyEffects()
+    await runTool(call('tag_tools', { action: 'delete', tag: 'Proj' }), port, fx, async () => true)
+    expect(port.tagList).toHaveLength(0)
+    expect(fx.permanent ?? []).toHaveLength(0)
+    await undoEffects(fx, port)
+    expect(port.notesList[0].tagIds).toEqual([port.tagList.find((t) => t.name === 'Proj')!.id])
+  })
+  it('creates tag paths, clears tags in bulk, and finds untagged notes', async () => {
+    const port = fakePort([newNote({ id: 'a', title: 'A', tagIds: ['p'] }), newNote({ id: 'b', title: 'B' })], [T('p', 'Proj')])
+    const fx = emptyEffects()
+    await runTool(call('tag_tools', { action: 'create', tag: 'Work/Projects/2026' }), port, fx)
+    expect(port.tagList.map((t) => t.name)).toEqual(['Proj', 'Work', 'Projects', '2026'])
+    expect(searchNotes(port, { untagged: true }).notes.map((n) => n.id)).toEqual(['b'])
+    await runTool(call('tag_notes', { ids: ['a'], clear: true, add: ['Work/Projects'] }), port, fx)
+    expect(port.notesList[0].tagIds).toEqual([port.tagList.find((t) => t.name === 'Projects')!.id])
+    await undoEffects(fx, port)
+    expect(port.notesList[0].tagIds).toEqual(['p'])
+    expect(port.tagList.map((t) => t.name)).toEqual(['Proj'])
+  })
+  it('gives an overview: tag tree, empty and similar tags, untagged notes; locked notes stay out', async () => {
+    const port = fakePort([
+      newNote({ id: 'a', title: 'Trip', tagIds: ['t'] }), newNote({ id: 'b', title: 'Loose note' }), newNote({ id: 'l', title: 'Secret', isLocked: true }),
+    ], [T('t', 'Travel'), T('t2', 'travels'), T('e', 'Empty')])
+    const o = organizeOverview(port)
+    expect(o.empty_tags).toEqual(['Empty', 'travels'])
+    expect(o.similar_tags).toEqual([['Travel', 'travels']])
+    expect(o.untagged.notes.map((n) => n.id)).toEqual(['b'])
+    expect(JSON.stringify(o)).not.toContain('Secret')
+  })
+  it('a plan runs only the steps the user left ticked', async () => {
+    const r = await runTool(call('plan_steps', { steps: [{ step: 'Merge Recipe into Cooking', doable: true }, { step: 'Put Work under Life', doable: true }] }), fakePort([]), emptyEffects(), async (x) => { expect(x.pickable).toEqual([true, true]); x.picked = [true, false]; return true }) as { do_now: string[]; user_unticked: string[] }
+    expect(r.do_now).toEqual(['Merge Recipe into Cooking'])
+    expect(r.user_unticked).toEqual(['Put Work under Life'])
   })
 })

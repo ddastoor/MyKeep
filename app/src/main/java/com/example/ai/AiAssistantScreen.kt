@@ -916,6 +916,10 @@ private fun IncludeLockedChip(on: Boolean, provider: String, vault: AiVaultAcces
 /** Asks before a merge, split or move, or shows a plan with what can and can't be done. Same card on the web. */
 @Composable
 private fun ApprovalCard(a: AiApproval, onAnswer: (Boolean) -> Unit) {
+    // A plan's steps can be unticked; only the ticked ones run.
+    val picked = remember(a) { androidx.compose.runtime.mutableStateListOf(*a.lines.indices.map { a.pickable.getOrElse(it) { false } }.toTypedArray()) }
+    val pickable = a.plan && a.pickable.any { it }
+    val count = picked.count { it }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
         shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp),
@@ -923,11 +927,31 @@ private fun ApprovalCard(a: AiApproval, onAnswer: (Boolean) -> Unit) {
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(a.title, style = MaterialTheme.typography.titleSmall)
-            a.lines.forEach { Text(if (a.plan) it else "• $it", style = MaterialTheme.typography.bodyMedium) }
-            if (a.question) Text("Either way, Undo puts everything back.", style = MaterialTheme.typography.bodySmall)
-            else if (!a.plan) Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
+            a.lines.forEachIndexed { i, line ->
+                if (pickable && a.pickable.getOrElse(i) { false }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { picked[i] = !picked[i] }) {
+                        androidx.compose.material3.Checkbox(checked = picked[i], onCheckedChange = { picked[i] = it }, modifier = Modifier.testTag("ai_plan_step"))
+                        Text(line.removePrefix("✓ "), style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else Text(if (a.plan) line else "• $line", style = MaterialTheme.typography.bodyMedium)
+            }
+            when {
+                a.question -> Text("Either way, Undo puts everything back.", style = MaterialTheme.typography.bodySmall)
+                pickable -> Text("Untick any step you don't want. Undo puts everything back.", style = MaterialTheme.typography.bodySmall)
+                !a.plan -> Text("You can undo it afterwards.", style = MaterialTheme.typography.bodySmall)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { onAnswer(true) }, modifier = Modifier.testTag("ai_approve")) { Text(a.yes ?: if (a.plan) "Run the doable steps" else "Apply") }
+                FilledTonalButton(
+                    onClick = { if (a.plan) { a.picked.clear(); a.picked.addAll(picked) }; onAnswer(true) },
+                    enabled = !pickable || count > 0,
+                    modifier = Modifier.testTag("ai_approve"),
+                ) {
+                    Text(a.yes ?: when {
+                        pickable -> "Run ${if (count == a.lines.size) "all" else "$count"} ${if (count == 1) "step" else "steps"}"
+                        a.plan -> "Run the doable steps"
+                        else -> "Apply"
+                    })
+                }
                 if (a.question) androidx.compose.material3.Button(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text(a.no ?: "Cancel") }
                 else TextButton(onClick = { onAnswer(false) }, modifier = Modifier.testTag("ai_decline")) { Text(a.no ?: "Cancel") }
             }

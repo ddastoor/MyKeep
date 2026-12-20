@@ -179,6 +179,18 @@
       "preset": "Delete tags that no note uses"
     },
     {
+      "tool": "tag_tools",
+      "action": "create",
+      "group": "Tags",
+      "preset": "Make a tag Work/Projects/2026"
+    },
+    {
+      "tool": "tag_tools",
+      "action": "merge",
+      "group": "Tags",
+      "preset": "Merge the tag Recipes into Cooking"
+    },
+    {
       "tool": "trash_tools",
       "action": "delete_forever",
       "group": "History & trash",
@@ -498,6 +510,11 @@
       "tool": "summarize_notes",
       "group": "Merge & split",
       "preset": "Summarise the selected notes into one note"
+    },
+    {
+      "tool": "organize_overview",
+      "group": "Tags",
+      "preset": "Give me an overview of how my notes and tags are organised"
     }
   ]
 }
