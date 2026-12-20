@@ -342,3 +342,6 @@ Requested by DD on 2026-12-20. Status: **in progress**, shipped in small batches
 Timeless look, 1:1 between phone and web. Android refines through the theme (warm surface-container
 ladder, themed switch, default content colour); the web through `web/src/polish.css`, loaded after
 `styles.css`. The web visual tour now covers the AI screens (`web/tests/visualAi.spec.ts`).
+Before/after screenshots for each batch are in `docs/ui-polish/`.
+- 1.41.0: warm surfaces, dark-mode text, switches, AI composer card, card type scale, motion.
+- 1.42.0: empty states (icon, title and one helpful line, word for word the same on both apps), "Private vault" title.
