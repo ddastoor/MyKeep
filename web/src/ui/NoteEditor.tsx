@@ -615,7 +615,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         )}
         {speech.state !== 'idle' && <div style={{ padding: '0 16px' }}><ReadAloudBar speech={speech} note={draft} /></div>}
 
-        <div className="editor-scroll" onDoubleClick={() => { if (mode === 'read' && !draft.isTrashed) setMode('edit') }}>
+        <div className="editor-scroll">
           {mode === 'edit' ? (
             <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
               spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
@@ -712,7 +712,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   onEditTable={draft.isTrashed ? undefined : (index) => { const t = tables[index]; if (t) setTableEdit({ index, rows: t.rows }) }} />
               </div>
             ) : (
-              !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted" onClick={() => setMode('edit')}>Empty note. Double-click or press EDIT to write.</p>
+              !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted">Empty note. Press EDIT to write.</p>
             )
           ) : null}
 
