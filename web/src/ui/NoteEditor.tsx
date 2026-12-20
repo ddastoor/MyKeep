@@ -194,7 +194,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     return true
   }, [id])
 
-  const close = useCallback(async () => {
+  /** Saves (or discards an empty note) and closes; `then` replaces the usual close, e.g. to go to another screen. */
+  const close = useCallback(async (then?: () => void) => {
     const d = draftRef.current
     // A note with nothing in it at all isn't kept, new or not.
     const latest = store.noteById(id) ?? d
@@ -208,7 +209,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       await rejectedAsDuplicate()
     }
     if (d.sensitiveKey) store.closeSensitiveNote(id)
-    onClose()
+    if (then) then()
+    else onClose()
   }, [id, mode, onClose, save, rejectedAsDuplicate])
 
   const toRead = async () => {
@@ -239,6 +241,15 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     const k = (e: KeyboardEvent) => {
       if (panel || viewer != null || document.querySelector('.menu, .dialog-wrap')) return
       const target = e.target as HTMLElement
+      // Ctrl/Cmd+J: save and close the note, then open the AI assistant (or "Add an AI key").
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        void close(() => {
+          history.replaceState(null, '', '#/ai')
+          window.dispatchEvent(new HashChangeEvent('hashchange'))
+        })
+        return
+      }
       const typing = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT'
       if (e.key === 'Escape') { e.preventDefault(); if (mode === 'edit') void toRead(); else void close() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }

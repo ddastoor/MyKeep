@@ -426,6 +426,11 @@ fun MyKeepApp(
         viewModel.keyboardCommands.collect { key ->
             when (key) {
                 'k' -> showSwitcher = !showSwitcher
+                // AI assistant; the screen shows "Add an AI key" when no key is set.
+                'j' -> if (navController.currentDestination?.route != Routes.AI) {
+                    showSwitcher = false
+                    navigateMain(Routes.AI)
+                }
                 'n' -> createAndOpen(NoteType.TEXT)
                 'l' -> createAndOpen(NoteType.CHECKLIST)
                 't' -> openDailyNote()

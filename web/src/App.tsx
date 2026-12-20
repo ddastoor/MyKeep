@@ -135,13 +135,24 @@ export function App() {
   }, [ready])
 
   // Keyboard shortcuts like Google Keep: c = new note, l = new list, t = today's note, / = search,
-  // ? = list of shortcuts, Ctrl/Cmd+K = jump to a note (also from inside a note).
+  // ? = list of shortcuts, Ctrl/Cmd+K = jump to a note, Ctrl/Cmd+J = AI assistant (both also from inside a note;
+  // the AI screen shows "Add an AI key" when no key is set).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         if (document.querySelector('.dialog-wrap:not(:has([data-testid="quick-switcher"]))')) return
         e.preventDefault()
         setOverlay((o) => (o === 'switcher' ? null : 'switcher'))
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        // An open note saves and closes itself first (NoteEditor handles Ctrl+J).
+        if (route.note || document.querySelector('[data-testid="note-editor"]')) return
+        if (document.querySelector('.dialog-wrap:not(:has([data-testid="quick-switcher"], [data-testid="shortcuts-dialog"]))')) return
+        setOverlay(null)
+        if (view === 'ai') document.querySelector<HTMLTextAreaElement>('[data-testid="ai-input"]')?.focus()
+        else go('ai')
         return
       }
       const t = e.target as HTMLElement
