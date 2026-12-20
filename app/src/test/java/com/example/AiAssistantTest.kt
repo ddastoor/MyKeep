@@ -1042,6 +1042,8 @@ class AiAssistantTest {
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
         val controller = AiAssistantController(keys, port, scope) {}
         AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"name":"models/gemini-flash-latest","thinking":true}""") }
+        // Frames only advance when the test says so: the AI screen keeps a lock timer running.
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
         }
@@ -1062,6 +1064,8 @@ class AiAssistantTest {
         keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345")
         val controller = AiAssistantController(keys, port, scope) {}
         AiProviders.http = AiHttp { _, _, _, _ -> HttpReply(200, """{"models":[]}""") }
+        // Frames only advance when the test says so: the AI screen keeps a lock timer running.
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             AiAssistantScreen(keys, controller, emptyList(), onBack = {}, onOpenNote = {}, onMessage = {})
         }
