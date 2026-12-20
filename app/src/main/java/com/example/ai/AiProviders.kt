@@ -1,12 +1,15 @@
 package com.example.ai
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -81,19 +84,31 @@ object OkHttpAi : AiHttp {
         OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
     }
 
-    override suspend fun send(method: String, url: String, headers: Map<String, String>, body: String?): HttpReply =
-        withContext(Dispatchers.IO) {
-            val builder = Request.Builder().url(url)
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            if (method == "POST") builder.post((body ?: "").toRequestBody("application/json".toMediaType()))
-            try {
-                client.newCall(builder.build()).execute().use { res ->
-                    HttpReply(res.code, res.body?.string().orEmpty(), res.header("retry-after")?.toDoubleOrNull())
+    // Asynchronous, so cancelling the coroutine (Stop, or the request deadline) cancels the call
+    // at once instead of waiting for a blocked read to finish.
+    override suspend fun send(method: String, url: String, headers: Map<String, String>, body: String?): HttpReply {
+        val builder = Request.Builder().url(url)
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        if (method == "POST") builder.post((body ?: "").toRequestBody("application/json".toMediaType()))
+        val call = client.newCall(builder.build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(AiException("Couldn't reach the AI service. Check your connection.")))
                 }
-            } catch (e: IOException) {
-                throw AiException("Couldn't reach the AI service. Check your connection.")
-            }
+                override fun onResponse(call: Call, response: Response) {
+                    val reply = try {
+                        response.use { HttpReply(it.code, it.body?.string().orEmpty(), it.header("retry-after")?.toDoubleOrNull()) }
+                    } catch (e: IOException) {
+                        if (cont.isActive) cont.resumeWith(Result.failure(AiException("Couldn't reach the AI service. Check your connection.")))
+                        return
+                    }
+                    if (cont.isActive) cont.resumeWith(Result.success(reply))
+                }
+            })
         }
+    }
 }
 
 object AiProviders {
@@ -115,7 +130,14 @@ object AiProviders {
         return out
     }
 
-    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): JSONObject {
+    /**
+     * Gemini 3 models (and the -latest aliases that point at them) think at "high" unless told
+     * otherwise, which on a free key can take minutes per tool round. Notes work needs little
+     * reasoning, so ask for "low", the same as the effort we ask of Claude.
+     */
+    fun geminiLowThinking(model: String): Boolean = Regex("^gemini-(3|flash-latest|flash-lite-latest|pro-latest)").containsMatchIn(model)
+
+    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, lowThinking: Boolean = false): JSONObject {
         val contents = JSONArray()
         for (m in messages) when (m) {
             is AiMessage.User -> {
@@ -148,7 +170,10 @@ object AiProviders {
             tools.forEach { decls.put(JSONObject().put("name", it.name).put("description", it.description).put("parameters", geminiSchema(it.parameters))) }
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
         }
-        if (json) body.put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val gen = JSONObject()
+        if (json) gen.put("responseMimeType", "application/json")
+        if (lowThinking) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        if (gen.length() > 0) body.put("generationConfig", gen)
         return body
     }
 
@@ -324,12 +349,27 @@ object AiProviders {
         }
     }
 
+    /** How long one request may take before we give up on it (and retry once). */
+    var requestTimeoutMs = 60_000L
+
+    fun timeoutMessage(provider: AiProvider, model: String): String {
+        val faster = if (provider == AiProvider.GEMINI) " such as gemini-flash-lite-latest" else ""
+        return "${provider.label} didn't answer within ${requestTimeoutMs / 1000} seconds (model $model). It may be busy: try again, or pick a faster model$faster in AI settings."
+    }
+
     private suspend fun post(cfg: AiConfig, model: String, body: JSONObject): JSONObject {
         val (url, headers) = endpoint(cfg, model)
         var attempt = 0
-        // Retries on rate limits and server hiccups, waiting as long as the provider asks.
+        var timeouts = 0
+        // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
         while (true) {
-            val res = http.send("POST", url, headers + ("content-type" to "application/json"), body.toString())
+            // Each request gets its own deadline, so a provider that never answers can't leave the
+            // assistant on "Thinking…" forever.
+            val res = withTimeoutOrNull(requestTimeoutMs) { http.send("POST", url, headers + ("content-type" to "application/json"), body.toString()) }
+            if (res == null) {
+                if (timeouts++ < 1) continue
+                throw AiException(timeoutMessage(cfg.provider, model), 408)
+            }
             if (res.status in 200..299) {
                 return runCatching { JSONObject(res.body) }.getOrElse { throw AiException("The AI service sent back something unreadable.") }
             }
@@ -344,11 +384,25 @@ object AiProviders {
         }
     }
 
+    /** Gemini models that turn out not to accept a thinking level; asked again without one. */
+    private val noThinkingLevel = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private suspend fun callGemini(cfg: AiConfig, model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): ModelReply {
+        val low = geminiLowThinking(model) && model !in noThinkingLevel
+        return try {
+            geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, low)))
+        } catch (e: AiException) {
+            if (!(low && e.status == 400 && (e.message ?: "").contains("thinking", ignoreCase = true))) throw e
+            noThinkingLevel += model
+            geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, false)))
+        }
+    }
+
     /** One model turn: sends the conversation and returns the reply's text and tool calls. */
     suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
         val model = cfg.model.ifBlank { cfg.provider.defaultModel }
         return when (cfg.provider) {
-            AiProvider.GEMINI -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json)))
+            AiProvider.GEMINI -> callGemini(cfg, model, system, messages, tools, json)
             AiProvider.OPENAI -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json)))
             AiProvider.ANTHROPIC -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json)))
         }

@@ -244,6 +244,36 @@ class AiAssistantTest {
         assertEquals(3, calls)
     }
 
+    @Test
+    fun `Gemini is asked to think low, and asked again without it if a model refuses`() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        AiProviders.http = AiHttp { _, _, _, body ->
+            val b = JSONObject(body!!)
+            bodies += b
+            if (b.optJSONObject("generationConfig")?.has("thinkingConfig") == true) HttpReply(400, """{"error":{"message":"Thinking level is not supported for this model."}}""")
+            else HttpReply(200, geminiText("ok").toString())
+        }
+        val r = AiProviders.callModel(AiConfig(AiProvider.GEMINI, "gemini-3-test-model", "k"), "s", listOf(AiMessage.User("hi")))
+        assertEquals("ok", r.text)
+        assertEquals("low", bodies[0].getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertFalse(bodies[1].has("generationConfig"))
+    }
+
+    @Test
+    fun `a request that never answers times out instead of thinking forever`() = runBlocking {
+        val before = AiProviders.requestTimeoutMs
+        AiProviders.requestTimeoutMs = 50
+        var calls = 0
+        AiProviders.http = AiHttp { _, _, _, _ -> calls++; kotlinx.coroutines.awaitCancellation() }
+        try {
+            val e = runCatching { AiProviders.callModel(AiConfig(AiProvider.OPENAI, "m", "k"), "s", listOf(AiMessage.User("hi"))) }.exceptionOrNull()
+            assertTrue(e?.message.orEmpty(), e?.message.orEmpty().contains("didn't answer within"))
+            assertEquals(2, calls)
+        } finally {
+            AiProviders.requestTimeoutMs = before
+        }
+    }
+
     // ---------------- Presets ----------------
 
     @Test

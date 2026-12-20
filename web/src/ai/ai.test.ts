@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, uuid, type Note, type Tag } from '../model'
-import { anthropicRequest, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, setFetchForTests, testKey, type AiMessage } from './providers'
+import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
 import { runTurn, systemPrompt } from './agent'
 import { buildPresetPrompt, noteForPrompt, parsePresetResult, presetById } from './presets'
@@ -183,6 +183,41 @@ describe('AI assistant loop', () => {
     setFetchForTests((async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0.01' } }) }) as unknown as typeof fetch)
     await expect(runTurn({ provider: 'openai', model: 'm', apiKey: 'k' }, [], 'hi', fakePort([]))).rejects.toThrow(/rate limit/)
     expect(calls).toBe(3)
+  })
+  it('asks Gemini 3 and the -latest aliases to think low, and drops it if a model refuses', async () => {
+    const bodies: any[] = []
+    setFetchForTests((async (_url: string, init: RequestInit) => {
+      const b = JSON.parse(String(init.body))
+      bodies.push(b)
+      if (b.generationConfig?.thinkingConfig) return new Response(JSON.stringify({ error: { message: 'Thinking level is not supported for this model.' } }), { status: 400 })
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 })
+    }) as typeof fetch)
+    const r = await callModel({ provider: 'gemini', model: 'gemini-flash-latest', apiKey: 'k' }, 's', [{ role: 'user', text: 'hi' }])
+    expect(r.text).toBe('ok')
+    expect(bodies[0].generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'low' })
+    expect(bodies[1].generationConfig).toBeUndefined()
+    expect((geminiRequest('s', [], [], false) as any).generationConfig).toBeUndefined()
+  })
+  it("gives up on a request that never answers instead of thinking forever", async () => {
+    const before = REQUEST_TIMEOUT_MS
+    setRequestTimeoutForTests(30)
+    let calls = 0
+    setFetchForTests(((_url: string, init: RequestInit) => {
+      calls++
+      return new Promise((_res, rej) => init.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError'))))
+    }) as typeof fetch)
+    try {
+      await expect(callModel({ provider: 'openai', model: 'm', apiKey: 'k' }, 's', [{ role: 'user', text: 'hi' }])).rejects.toThrow(/didn't answer within/)
+      expect(calls).toBe(2)
+    } finally { setRequestTimeoutForTests(before) }
+  })
+  it('stops at once when the user presses Stop', async () => {
+    setFetchForTests(((_url: string, init: RequestInit) =>
+      new Promise((_res, rej) => init.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError'))))) as typeof fetch)
+    const ctl = new AbortController()
+    const p = callModel({ provider: 'openai', model: 'm', apiKey: 'k' }, 's', [{ role: 'user', text: 'hi' }], [], { signal: ctl.signal })
+    ctl.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
   })
   it('tests a key by listing models', async () => {
     setFetchForTests((async () => new Response(JSON.stringify({ models: [{ name: 'models/gemini-x', supportedGenerationMethods: ['generateContent'] }] }), { status: 200 })) as unknown as typeof fetch)
