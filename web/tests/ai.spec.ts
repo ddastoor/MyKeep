@@ -114,6 +114,72 @@ test('prompt library: pick a group and a preset, and it is sent', async ({ page 
   expect(sent.length).toBe(1)
 })
 
+test('prompt library editing: own groups and presets, edit, hide and show built-ins', async ({ page }) => {
+  await fresh(page)
+  const sent = await mockGemini(page, [text('Done.')])
+  await addKey(page)
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  const ed = page.getByTestId('prompt-library-editor')
+  await expect(ed).toBeVisible()
+
+  // A new group, with a preset in it.
+  await ed.getByTestId('plib-new-group').click()
+  await ed.getByTestId('plib-new-group-name').fill('Work')
+  await ed.getByTestId('plib-new-group-save').click()
+  await ed.getByTestId('plib-text').fill('List my open work tasks')
+  await ed.getByTestId('plib-save').click()
+  const work = ed.locator('[data-group="Work"]')
+  await expect(work.getByTestId('plib-item')).toHaveText('List my open work tasks')
+
+  // Edit it, then edit a built-in (which hides it and keeps your copy).
+  await work.getByTestId('plib-edit').click()
+  await ed.getByTestId('plib-text').fill('List my open work tasks by project')
+  await ed.getByTestId('plib-save').click()
+  await expect(work.getByTestId('plib-item')).toHaveText('List my open work tasks by project')
+  const plan = ed.locator('[data-group="Plan my day"]')
+  await plan.getByTestId('plib-item').filter({ hasText: "What's due today or overdue?" }).getByTestId('plib-edit').click()
+  await ed.getByTestId('plib-text').fill("What's due today?")
+  await ed.getByTestId('plib-save').click()
+  await expect(plan).toContainText("What's due today? · yours")
+  await expect(plan).not.toContainText('or overdue')
+
+  // Hide a built-in, then bring it back from the hidden list.
+  await plan.getByTestId('plib-item').filter({ hasText: 'What do I have to do this week?' }).getByTestId('plib-hide').click()
+  await expect(plan).not.toContainText('What do I have to do this week?')
+  await ed.getByTestId('plib-show-hidden').click()
+  await expect(ed).toContainText('Hidden presets (2)')
+  await ed.getByRole('button', { name: 'Show', exact: true }).first().click()
+  await expect(ed).toContainText('Hidden presets (1)')
+
+  // The picker shows the changes; picking your own preset sends it.
+  await ed.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.getByTestId('ai-presets').click()
+  const menu = page.getByTestId('ai-presets-menu')
+  await menu.getByRole('tab', { name: 'Work' }).click()
+  await menu.getByRole('menuitem', { name: 'List my open work tasks by project' }).click()
+  await expect(page.getByTestId('ai-reply')).toContainText('Done.')
+  expect(JSON.stringify(sent[0])).toContain('List my open work tasks by project')
+
+  // Deleting the group deletes its presets; the library survives a reload.
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  await work.getByTestId('plib-delete-group').click()
+  await ed.getByTestId('plib-delete-group-ok').click()
+  await expect(work).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByTestId('ai-unlock').or(page.getByTestId('ai-chat'))).toBeVisible()
+  if (await page.getByTestId('ai-unlock').isVisible()) {
+    await page.getByTestId('ai-password').fill('secret123')
+    await page.getByTestId('ai-unlock-submit').click()
+  }
+  await page.getByTestId('ai-presets').click()
+  await page.getByTestId('ai-presets-edit').click()
+  await expect(ed).toContainText("What's due today? · yours")
+  await expect(ed).toContainText('Hidden presets (1)')
+  await expect(work).toHaveCount(0)
+})
+
 test('assistant acts on a request, shows the note and can undo it', async ({ page }) => {
   await fresh(page)
   const sent = await mockGemini(page, [

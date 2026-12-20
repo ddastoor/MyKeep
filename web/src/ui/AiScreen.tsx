@@ -2,12 +2,14 @@
 // add one; nothing else in the app shows AI. With a key: a chat that can search, create, change,
 // tag, remind and organise notes in any language, with the notes it used shown as cards and an
 // Undo for everything each answer changed. Same screen on Android (AiAssistantScreen.kt).
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
-import { journalQuestion, needsCompletion, PROMPT_LIBRARY, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { journalQuestion, needsCompletion, runTurn, STARTER_PROMPTS } from '../ai/agent'
+import { resolveLibrary, usePromptLibrary } from '../ai/promptLibrary'
+import { PromptLibraryEditor } from './PromptLibraryEditor'
 import { effectiveEffort, fetchEffort, staticEffort, type EffortInfo } from '../ai/effort'
 import { undoEffects, type TurnEffects } from '../ai/tools'
 import { storePort } from '../ai/storePort'
@@ -290,7 +292,9 @@ function AiChat() {
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
   const dictation = useDictation(text, setText)
+  const closeLibraryEditor = useCallback(() => setEditLibrary(false), [])
   const [presetsAt, setPresetsAt] = useState<HTMLElement | null>(null)
+  const [editLibrary, setEditLibrary] = useState(false)
 
   const addImages = async (files: Iterable<Blob>) => {
     const out: { img: AiImage; url: string }[] = []
@@ -354,15 +358,18 @@ function AiChat() {
       <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
       {presetsAt && <PromptLibrary anchor={presetsAt} disabled={!!c.busy} onClose={() => setPresetsAt(null)}
-        onPick={(p) => { setPresetsAt(null); if (needsCompletion(p)) { setText(p.slice(0, -1)); requestAnimationFrame(() => { const el = input.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }) } else { setText(p); submit(p) } }} />}
+        onPick={(p) => { setPresetsAt(null); if (needsCompletion(p)) { setText(p.slice(0, -1)); requestAnimationFrame(() => { const el = input.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length) }) } else { setText(p); submit(p) } }}
+        onEdit={() => { setPresetsAt(null); setEditLibrary(true) }} />}
+      {editLibrary && <PromptLibraryEditor onClose={closeLibraryEditor} />}
       {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
   )
 }
 
 // ---------------- Prompt library (presets grouped by topic; picking one sends it) ----------------
-function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onClose: () => void }) {
+function PromptLibrary({ anchor, disabled, onPick, onEdit, onClose }: { anchor: HTMLElement; disabled: boolean; onPick: (p: string) => void; onEdit: () => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  const groups = resolveLibrary(usePromptLibrary()).filter((x) => x.prompts.length > 0)
   const [group, setGroup] = useState(0)
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: -9999, left: -9999 })
   // Opens above the Presets button (where the room usually is), else below; never over the button.
@@ -393,7 +400,7 @@ function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElem
         bs[i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length]?.focus()
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (document.activeElement as HTMLElement)?.getAttribute('role') === 'tab') {
         e.preventDefault()
-        const n = PROMPT_LIBRARY.length
+        const n = groups.length
         const next = (group + (e.key === 'ArrowRight' ? 1 : n - 1)) % n
         setGroup(next)
         requestAnimationFrame(() => ref.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus())
@@ -403,21 +410,26 @@ function PromptLibrary({ anchor, disabled, onPick, onClose }: { anchor: HTMLElem
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('resize', onClose)
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', onClose) }
-  }, [anchor, group, onClose])
-  const g = PROMPT_LIBRARY[group]
+  }, [anchor, group, groups.length, onClose])
+  const g = groups[Math.min(group, groups.length - 1)]
   return createPortal(
     <div className="menu ai-prompt-lib" ref={ref} style={pos} data-testid="ai-presets-menu">
       <div className="ai-presets-head">Prompt library</div>
       <div className="ai-presets-tabs" role="tablist" aria-label="Preset groups">
-        {PROMPT_LIBRARY.map((x, i) => (
-          <button key={x.group} type="button" role="tab" aria-selected={i === group} tabIndex={i === group ? 0 : -1}
-            className={`chip${i === group ? ' selected' : ''}`} onClick={() => setGroup(i)}><Icon name={x.icon} size={16} /> {x.group}</button>
+        {groups.map((x, i) => (
+          <button key={x.id} type="button" role="tab" aria-selected={x === g} tabIndex={x === g ? 0 : -1}
+            className={`chip${x === g ? ' selected' : ''}`} onClick={() => setGroup(i)}><Icon name={x.icon} size={16} /> {x.name}</button>
         ))}
       </div>
-      <div role="menu" aria-label={g.group}>
-        {g.prompts.map((p) => (
-          <button key={p} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => onPick(p)}><span>{p}</span></button>
-        ))}
+      {g ? (
+        <div role="menu" aria-label={g.name}>
+          {g.prompts.map((p) => (
+            <button key={p.id ?? p.text} type="button" role="menuitem" disabled={disabled} data-testid="ai-preset" onClick={() => onPick(p.text)}><span>{p.text}</span></button>
+          ))}
+        </div>
+      ) : <p className="muted small" style={{ margin: '4px 12px' }}>Every preset is hidden. Edit the library to add your own or show them again.</p>}
+      <div className="ai-presets-foot">
+        <button type="button" data-testid="ai-presets-edit" onClick={onEdit}><Icon name="edit" size={18} /> Edit library</button>
       </div>
       {disabled && <p className="muted small" style={{ margin: '4px 12px 8px' }}>Wait for the current answer to finish.</p>}
     </div>,

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.TipsAndUpdates
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -452,6 +453,8 @@ private fun AiChat(
     val chat by controller.state.collectAsState()
     val keyState by keys.state.collectAsState()
     var text by rememberSaveable { mutableStateOf(controller.takeDraft()) }
+    var showLibraryEditor by rememberSaveable { mutableStateOf(false) }
+    if (showLibraryEditor) PromptLibraryEditor(store = PromptLibraryStore.get(context), onMessage = onMessage, onClose = { showLibraryEditor = false })
     val images = remember { mutableStateListOf<AiImage>() }
     val listState = rememberLazyListState()
     val byId = remember(notes) { notes.associateBy { it.note.id } }
@@ -558,32 +561,43 @@ private fun AiChat(
                 // Prompt library: pick a group, then a preset; it goes into the box and is sent.
                 Box {
                     var presetsOpen by remember { mutableStateOf(false) }
-                    var presetGroup by remember { mutableStateOf(-1) }
-                    IconButton(onClick = { presetGroup = -1; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
+                    var presetGroup by remember { mutableStateOf<String?>(null) }
+                    val libraryStore = remember { PromptLibraryStore.get(context) }
+                    val library by libraryStore.state.collectAsState()
+                    val groups = remember(library) { PromptLibrary.resolve(library).filter { it.prompts.isNotEmpty() } }
+                    IconButton(onClick = { presetGroup = null; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
                         Icon(Icons.Default.TipsAndUpdates, contentDescription = "Prompt library")
                     }
                     DropdownMenu(
                         expanded = presetsOpen, onDismissRequest = { presetsOpen = false },
                         modifier = Modifier.widthIn(max = 340.dp).testTag("ai_presets_menu"),
                     ) {
-                        if (presetGroup < 0) {
+                        val open = groups.firstOrNull { it.id == presetGroup }
+                        if (open == null) {
                             Text("Prompt library", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                            AiAgent.PROMPT_LIBRARY.forEachIndexed { i, (group, _) ->
-                                DropdownMenuItem(text = { Text(group) }, onClick = { presetGroup = i },
+                            groups.forEach { g ->
+                                DropdownMenuItem(text = { Text(g.name) }, onClick = { presetGroup = g.id },
                                     trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) })
                             }
+                            if (groups.isEmpty()) Text("Every preset is hidden.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            androidx.compose.material3.HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Edit library", color = MaterialTheme.colorScheme.primary) },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                onClick = { presetsOpen = false; showLibraryEditor = true },
+                                modifier = Modifier.testTag("ai_presets_edit"),
+                            )
                         } else {
-                            val (group, prompts) = AiAgent.PROMPT_LIBRARY[presetGroup]
-                            DropdownMenuItem(text = { Text(group, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = -1 },
+                            DropdownMenuItem(text = { Text(open.name, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = null },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back to groups") })
-                            prompts.forEach { p ->
-                                DropdownMenuItem(text = { Text(p) }, enabled = chat.busy == null, onClick = {
+                            open.prompts.forEach { p ->
+                                DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = {
                                     presetsOpen = false
-                                    if (AiAgent.needsCompletion(p)) {
-                                        text = p.dropLast(1)
+                                    if (AiAgent.needsCompletion(p.text)) {
+                                        text = p.text.dropLast(1)
                                     } else {
-                                        text = p
-                                        submit(p)
+                                        text = p.text
+                                        submit(p.text)
                                     }
                                 })
                             }

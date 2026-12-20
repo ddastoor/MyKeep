@@ -4,6 +4,7 @@
 // absent field means "unknown, keep what you have", never "empty".
 import { DEFAULT_TAG_COLOR, newNote, type Attachment, type AttachmentType, type Note, type Tag, type Tombstone } from '../model'
 import type { VaultKeyMaterial } from '../vault'
+import type { PromptLibraryData } from '../ai/promptLibrary'
 import { isConflict, snapshotOf } from '../domain/reliability'
 
 export const BUNDLE_FILE = 'mykeep_vault.json'
@@ -80,6 +81,8 @@ export interface DriveSyncBundle {
   sharedLists?: DriveSharedListDto[] | null
   /** Shared-list files a device stopped syncing (id = Drive file id). */
   stoppedSharedLists?: Tombstone[] | null
+  /** The editable AI prompt library (see ai/promptLibrary.ts); absent means "unknown, keep yours". */
+  promptLibrary?: PromptLibraryData | null
 }
 export interface DriveSharedListDto { noteId: string; fileId: string; isOwner: boolean; sharedWith?: string }
 
@@ -179,7 +182,7 @@ export function noteFromDto(d: DriveNoteDto, tagMap: Map<string, string>, base?:
   }
 }
 
-export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[], extra: Pick<DriveSyncBundle, 'sharedLists' | 'stoppedSharedLists'> = {}): DriveSyncBundle {
+export function buildBundle(notes: Note[], tags: Tag[], vault: VaultKeyMaterial | null, tombstones: Tombstone[], extra: Pick<DriveSyncBundle, 'sharedLists' | 'stoppedSharedLists' | 'promptLibrary'> = {}): DriveSyncBundle {
   return {
     ...extra,
     schemaVersion: SCHEMA_VERSION,

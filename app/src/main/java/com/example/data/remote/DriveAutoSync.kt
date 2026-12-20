@@ -82,6 +82,10 @@ class DriveAutoSync(
                 }
         }
         scope.launch {
+            // Prompt library edits travel in the same bundle.
+            com.example.ai.PromptLibraryStore.get(appContext).localEdits.collect { request(AutoSync.EDIT_DELAY_MS) }
+        }
+        scope.launch {
             // A sync that worked (also a tap on Sync Now or a fresh sign-in) clears earlier trouble.
             manager.syncStatus.collect { status ->
                 if (status is DriveSyncStatus.Synced) {
@@ -185,6 +189,7 @@ class DriveSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
             repository = NotesRepository(MyKeepDatabase.getInstance(applicationContext).dao()),
             preferencesRepository = prefs,
             attachmentsDir = File(applicationContext.filesDir, "attachments"),
+            promptLibrary = com.example.ai.PromptLibraryStore.get(applicationContext),
         )
         manager.setSignedInAccount(email)
         // Google wants the user to sign in again: only the app can show that, so stop here.

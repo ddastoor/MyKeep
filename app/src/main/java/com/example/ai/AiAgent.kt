@@ -95,64 +95,64 @@ object AiAgent {
     )
 
     /** The prompt library: presets grouped by what they help with. Picking one sends it; one that ends in "…" goes into the box to finish first. Same list on the web (PROMPT_LIBRARY). */
-    val PROMPT_LIBRARY: List<Pair<String, List<String>>> = listOf(
-        "Plan my day" to listOf(
+    val PROMPT_LIBRARY: List<BuiltInPromptGroup> = listOf(
+        BuiltInPromptGroup("plan", "Plan my day", listOf(
             "What do I have to do this week?",
             "What's due today or overdue?",
             "Give me a daily briefing: reminders, open to-dos and what I wrote recently",
             "Collect every unticked to-do from my notes into one checklist",
             "Make a plan for my week from my notes and to-dos",
             "What did I say I would do but never finished?",
-        ),
-        "Find & recall" to listOf(
+        )),
+        BuiltInPromptGroup("find", "Find & recall", listOf(
             "Find my notes about travel and show them",
             "What did I write most recently?",
             "Show my pinned notes",
             "Find notes with phone numbers, addresses or links and show them",
             "What did I write about last month?",
             "Find notes that look like duplicates of each other",
-        ),
-        "Summarise" to listOf(
+        )),
+        BuiltInPromptGroup("summarise", "Summarise", listOf(
             "Summarise my meeting notes from this month",
             "Summarise everything I wrote this week",
             "What topics do I write about most?",
             "Pull out the key decisions from my meeting notes",
             "What ideas have I noted but not acted on?",
             "Summarise my latest note in three bullet points",
-        ),
-        "Organise & tidy" to listOf(
+        )),
+        BuiltInPromptGroup("organise", "Organise & tidy", listOf(
             "Tag all my recipe notes with Cooking",
             "Suggest tags for my untagged notes and add them",
             "Archive notes I haven't changed in over a year",
             "Pin my three most important notes",
             "Move empty or near-empty notes to the trash",
             "Tag my shopping and grocery notes with Shopping",
-        ),
-        "Create" to listOf(
+        )),
+        BuiltInPromptGroup("create", "Create", listOf(
             "Make a packing list for a 3-day beach trip",
             "Make a grocery list for a week of healthy dinners",
             "Make a checklist for moving house",
             "Plan a 3-day weekend trip itinerary as a note",
             "Write a meal plan for this week as a note",
             "Start a journal entry for today with a few reflection questions",
-        ),
-        "Reminders" to listOf(
+        )),
+        BuiltInPromptGroup("reminders", "Reminders", listOf(
             "Remind me tomorrow at 8 to call the bank",
             "Remind me tonight at 9 to plan tomorrow",
             "Remind me on Friday at 5 to review my week",
             "Which reminders do I have coming up?",
             "Add reminders to my notes that mention a date or deadline",
             "Clear reminders that are already in the past",
-        ),
-        "Rewrite" to listOf(
+        )),
+        BuiltInPromptGroup("rewrite", "Rewrite", listOf(
             "Fix the spelling and grammar in my latest note",
             "Turn my latest note into a checklist of action items",
             "Translate my latest note into Spanish as a new note",
             "Make a 5-question quiz from my latest note",
             "Rewrite my latest note to be shorter and clearer",
             "Turn my latest meeting note into a follow-up email draft",
-        ),
-        "Home & money" to listOf(
+        )),
+        BuiltInPromptGroup("home", "Home & money", listOf(
             "Plan a week of meals from my recipe notes, with a shopping list, as a new note",
             "Check my expense notes: totals by category and where I'm overspending",
             "Compare the prices I've noted for the same items and show where it's cheapest",
@@ -160,16 +160,16 @@ object AiAgent {
             "Find warranty, passport and insurance dates in my notes and remind me before they expire",
             "Which home and car services are due? Check my maintenance notes and add reminders",
             "Make a packing list for my next trip from what I packed on past trips",
-        ),
-        "People & family" to listOf(
+        )),
+        BuiltInPromptGroup("people", "People & family", listOf(
             "What do I know about …",
             "Suggest gift ideas from what my notes say about …",
             "Whose birthdays are coming up, and what gift ideas do my notes suggest?",
             "Find promises like \"I'll get back to you\" in my notes and remind me to follow up",
             "Turn my latest school circular into dates, reminders and a checklist",
             "Summarise the books and movies I've logged and suggest what to read or watch next",
-        ),
-        "Reflect & review" to listOf(
+        )),
+        BuiltInPromptGroup("reflect", "Reflect & review", listOf(
             "Reflect gently on my journal notes from the past week: mood, themes and one small suggestion",
             "Ask me a journaling question for today and start a journal note for it",
             "Suggest notes to archive because they're done or out of date, and ask before archiving",
@@ -177,7 +177,7 @@ object AiAgent {
             "Explain my latest note in simpler words",
             "Break my latest idea note into milestones and a checklist",
             "Turn the pros and cons in my latest note into a scored decision table",
-        ),
+        )),
     )
 
     /** A library prompt that ends in "…" needs a name or topic: it goes into the box instead of being sent. */

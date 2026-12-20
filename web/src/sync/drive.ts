@@ -4,6 +4,7 @@ import { AUTO_SYNC, retryDelayMs, syncOverview } from '../domain/reliability'
 import * as db from '../db'
 import * as store from '../store'
 import * as sharedLists from './sharedLists'
+import * as promptLibrary from '../ai/promptLibrary'
 import { BUNDLE_FILE, MEDIA_PREFIX, buildBundle, mergeBundle, type DriveSyncBundle } from './bundle'
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email'].join(' ')
@@ -236,6 +237,7 @@ async function doSync() {
         await store.applyRemote(m.upserted, m.deleted, m.newTags, m.tombstones)
         if (m.vault && !s.vaultMaterial) await store.setVaultMaterial(m.vault)
         sharedLists.mergeFromBundle(remote)
+        promptLibrary.mergeFromBundle(remote.promptLibrary)
       }
     }
 
@@ -266,7 +268,11 @@ async function doSync() {
 
     // 3. Push the merged result.
     const after = store.getState()
-    const bundle = buildBundle(after.stored, after.tags, after.vaultMaterial, after.tombstones, sharedLists.bundleFields())
+    const bundle = buildBundle(after.stored, after.tags, after.vaultMaterial, after.tombstones, {
+      ...sharedLists.bundleFields(),
+      // Only once the library was edited somewhere; otherwise another device's copy stays as it is.
+      ...(promptLibrary.getPromptLibrary().updatedAt ? { promptLibrary: promptLibrary.getPromptLibrary() } : {}),
+    })
     const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' })
     if (existing) await updateFile(existing.id, blob)
     else await createFile(BUNDLE_FILE, blob)
@@ -346,6 +352,12 @@ export function startAutoSync() {
     listTimer = window.setTimeout(() => void sharedLists.syncAll(true, openNoteId()), 1500)
     if (s.revision === lastSyncedRevision) return
     if (!hasValidToken()) { if (s.account.email) store.setConnection({ needsSignIn: true }); return }
+    if (running) { again = true; return }
+    schedule(AUTO_SYNC.editDelayMs)
+  })
+  // Prompt library edits travel in the same bundle.
+  promptLibrary.onLocalEdit(() => {
+    if (!hasValidToken()) return
     if (running) { again = true; return }
     schedule(AUTO_SYNC.editDelayMs)
   })

@@ -67,6 +67,8 @@ data class DriveSyncBundle(
     val sharedLists: List<DriveSharedListDto>? = null,
     /** Shared-list files a device stopped syncing (id = Drive file id), so the others stop too. */
     val stoppedSharedLists: List<DriveTombstoneDto>? = null,
+    /** The editable AI prompt library (PromptLibrary.kt); missing means "unknown, keep yours". */
+    val promptLibrary: com.example.ai.PromptLibraryDto? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -190,6 +192,8 @@ class GoogleDriveSyncManager(
     private val driveApi: GoogleDriveApi = GoogleDriveApi.create(),
     /** Where downloaded images, drawings and voice notes are saved; null leaves media out of sync. */
     private val attachmentsDir: File? = null,
+    /** The AI prompt library, which travels in the same bundle; null leaves it out of sync. */
+    private val promptLibrary: com.example.ai.PromptLibraryStore? = null,
 ) {
     private val moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -568,6 +572,7 @@ class GoogleDriveSyncManager(
             stoppedSharedLists = preferencesRepository.stoppedSharedLists()
                 .filter { now - it.value <= TOMBSTONE_TTL_MS }
                 .map { DriveTombstoneDto(it.key, it.value) },
+            promptLibrary = promptLibrary?.bundleDto(),
         )
         return bundleAdapter.toJson(bundle)
     }
@@ -693,6 +698,7 @@ class GoogleDriveSyncManager(
         tombstones.entries.removeAll { (id, at) -> stillHere[id]?.let { it > at } == true }
         preferencesRepository.setSyncTombstones(tombstones)
         mergeSharedLists(bundle, now)
+        promptLibrary?.mergeFromBundle(bundle.promptLibrary)
         return applied
     }
 

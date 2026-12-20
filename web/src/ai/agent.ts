@@ -90,8 +90,8 @@ export const STARTER_PROMPTS = [
 ]
 
 /** The prompt library: presets grouped by what they help with. Picking one sends it; one that ends in "…" goes into the box to finish first. Same list on Android (AiAgent.PROMPT_LIBRARY). */
-export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[] = [
-  { group: "Plan my day", icon: "event", prompts: [
+export const PROMPT_LIBRARY: { id: string; group: string; icon: string; prompts: string[] }[] = [
+  { id: "plan", group: "Plan my day", icon: "event", prompts: [
     "What do I have to do this week?",
     "What's due today or overdue?",
     "Give me a daily briefing: reminders, open to-dos and what I wrote recently",
@@ -99,7 +99,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Make a plan for my week from my notes and to-dos",
     "What did I say I would do but never finished?",
   ] },
-  { group: "Find & recall", icon: "search", prompts: [
+  { id: "find", group: "Find & recall", icon: "search", prompts: [
     "Find my notes about travel and show them",
     "What did I write most recently?",
     "Show my pinned notes",
@@ -107,7 +107,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "What did I write about last month?",
     "Find notes that look like duplicates of each other",
   ] },
-  { group: "Summarise", icon: "sparkle", prompts: [
+  { id: "summarise", group: "Summarise", icon: "sparkle", prompts: [
     "Summarise my meeting notes from this month",
     "Summarise everything I wrote this week",
     "What topics do I write about most?",
@@ -115,7 +115,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "What ideas have I noted but not acted on?",
     "Summarise my latest note in three bullet points",
   ] },
-  { group: "Organise & tidy", icon: "label", prompts: [
+  { id: "organise", group: "Organise & tidy", icon: "label", prompts: [
     "Tag all my recipe notes with Cooking",
     "Suggest tags for my untagged notes and add them",
     "Archive notes I haven't changed in over a year",
@@ -123,7 +123,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Move empty or near-empty notes to the trash",
     "Tag my shopping and grocery notes with Shopping",
   ] },
-  { group: "Create", icon: "add", prompts: [
+  { id: "create", group: "Create", icon: "add", prompts: [
     "Make a packing list for a 3-day beach trip",
     "Make a grocery list for a week of healthy dinners",
     "Make a checklist for moving house",
@@ -131,7 +131,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Write a meal plan for this week as a note",
     "Start a journal entry for today with a few reflection questions",
   ] },
-  { group: "Reminders", icon: "alarm", prompts: [
+  { id: "reminders", group: "Reminders", icon: "alarm", prompts: [
     "Remind me tomorrow at 8 to call the bank",
     "Remind me tonight at 9 to plan tomorrow",
     "Remind me on Friday at 5 to review my week",
@@ -139,7 +139,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Add reminders to my notes that mention a date or deadline",
     "Clear reminders that are already in the past",
   ] },
-  { group: "Rewrite", icon: "edit", prompts: [
+  { id: "rewrite", group: "Rewrite", icon: "edit", prompts: [
     "Fix the spelling and grammar in my latest note",
     "Turn my latest note into a checklist of action items",
     "Translate my latest note into Spanish as a new note",
@@ -147,7 +147,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Rewrite my latest note to be shorter and clearer",
     "Turn my latest meeting note into a follow-up email draft",
   ] },
-  { group: "Home & money", icon: "cart", prompts: [
+  { id: "home", group: "Home & money", icon: "cart", prompts: [
     "Plan a week of meals from my recipe notes, with a shopping list, as a new note",
     "Check my expense notes: totals by category and where I'm overspending",
     "Compare the prices I've noted for the same items and show where it's cheapest",
@@ -156,7 +156,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Which home and car services are due? Check my maintenance notes and add reminders",
     "Make a packing list for my next trip from what I packed on past trips",
   ] },
-  { group: "People & family", icon: "group", prompts: [
+  { id: "people", group: "People & family", icon: "group", prompts: [
     "What do I know about …",
     "Suggest gift ideas from what my notes say about …",
     "Whose birthdays are coming up, and what gift ideas do my notes suggest?",
@@ -164,7 +164,7 @@ export const PROMPT_LIBRARY: { group: string; icon: string; prompts: string[] }[
     "Turn my latest school circular into dates, reminders and a checklist",
     "Summarise the books and movies I've logged and suggest what to read or watch next",
   ] },
-  { group: "Reflect & review", icon: "journal", prompts: [
+  { id: "reflect", group: "Reflect & review", icon: "journal", prompts: [
     "Reflect gently on my journal notes from the past week: mood, themes and one small suggestion",
     "Ask me a journaling question for today and start a journal note for it",
     "Suggest notes to archive because they're done or out of date, and ask before archiving",

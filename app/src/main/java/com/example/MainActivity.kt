@@ -72,6 +72,7 @@ class MainActivity : FragmentActivity() {
             repository = repository,
             preferencesRepository = prefs,
             attachmentsDir = File(applicationContext.filesDir, "attachments"),
+            promptLibrary = com.example.ai.PromptLibraryStore.get(applicationContext),
         )
         val takeoutEngine = TakeoutImportEngine(
             repository = repository,
