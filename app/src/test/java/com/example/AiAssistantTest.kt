@@ -537,6 +537,11 @@ class AiAssistantTest {
         assertEquals(listOf("Car service"), res.noteIds!!.map { id -> repo.getNoteOnce(id)!!.note.title })
     }
 
+    @Test
+    fun `voice conversation reads replies without Markdown marks`() {
+        assertEquals("Today\nCall the bank\nPay rent", AiAgent.speakable("## Today\n- **Call** the [bank](https://x.y)\n- Pay `rent`"))
+    }
+
     // ---------------- Key storage ----------------
 
     @Test

@@ -16,6 +16,7 @@ import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.TipsAndUpdates
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -479,6 +482,52 @@ private fun AiChat(
         val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
         if (r.resultCode == android.app.Activity.RESULT_OK && !said.isNullOrEmpty()) text = if (text.isBlank()) said else text.trimEnd() + " " + said
     }
+    // Voice conversation: listen for one request, send it, read the answer aloud, listen again.
+    // Same as the web's; it stops when turned off or when the speech dialog is cancelled.
+    var voice by remember { mutableStateOf(false) }
+    var spokenUpTo by remember { mutableStateOf(chat.entries.lastOrNull()?.id ?: 0L) }
+    var listenAgain by remember { mutableStateOf(0) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val tts = remember { mutableStateOf<android.speech.tts.TextToSpeech?>(null) }
+    val voiceListen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (voice && r.resultCode == android.app.Activity.RESULT_OK && !said.isNullOrEmpty()) controller.send(said) else voice = false
+    }
+    fun listenForVoice() {
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Talk to MyKeep")
+        }
+        runCatching { voiceListen.launch(intent) }.onFailure { voice = false; onMessage("Speech recognition isn't available on this phone") }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { tts.value?.run { stop(); shutdown() }; tts.value = null }
+    }
+    LaunchedEffect(voice) {
+        if (!voice) { tts.value?.stop(); return@LaunchedEffect }
+        spokenUpTo = chat.entries.lastOrNull()?.id ?: 0L
+        if (tts.value == null) {
+            tts.value = android.speech.tts.TextToSpeech(context) { }.apply {
+                setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) { mainHandler.post { listenAgain++ } }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { mainHandler.post { listenAgain++ } }
+                })
+            }
+        }
+        listenForVoice()
+    }
+    LaunchedEffect(listenAgain) { if (voice && listenAgain > 0) listenForVoice() }
+    LaunchedEffect(chat.entries.size, chat.busy, voice) {
+        val last = chat.entries.lastOrNull()
+        if (!voice || chat.busy != null || last == null || last is ChatEntry.User || last.id <= spokenUpTo) return@LaunchedEffect
+        spokenUpTo = last.id
+        val words = AiAgent.speakable(when (last) { is ChatEntry.Ai -> last.text; is ChatEntry.Error -> last.text; else -> "" }).ifEmpty { "Done." }
+        val engine = tts.value
+        if (engine == null || engine.speak(words, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "ai-${last.id}") != android.speech.tts.TextToSpeech.SUCCESS) listenAgain++
+    }
+
     fun submit(t: String = text) {
         if (t.isBlank() && images.isEmpty()) return
         controller.send(t, images.toList())
@@ -544,6 +593,8 @@ private fun AiChat(
                 maxLines = 5, modifier = Modifier.fillMaxWidth().testTag("ai_input"),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+              // The tools wrap onto a second line on narrow phones so Send always keeps its room.
+              FlowRow(Modifier.weight(1f), itemVerticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add a photo")
                 }
@@ -560,6 +611,13 @@ private fun AiChat(
                     }
                     runCatching { dictate.launch(intent) }.onFailure { onMessage("Speech recognition isn't available on this phone") }
                 }, modifier = Modifier.testTag("ai_mic")) { Icon(Icons.Default.Mic, contentDescription = "Dictate") }
+                IconButton(onClick = { voice = !voice }, modifier = Modifier.testTag("ai_voice")) {
+                    Icon(
+                        if (voice) Icons.Default.RecordVoiceOver else Icons.Default.VolumeUp,
+                        contentDescription = if (voice) "Stop voice conversation" else "Voice conversation",
+                        tint = if (voice) MaterialTheme.colorScheme.primary else androidx.compose.material3.LocalContentColor.current,
+                    )
+                }
                 // Prompt library: pick a group, then a preset; it goes into the box and is sent.
                 Box {
                     var presetsOpen by remember { mutableStateOf(false) }
@@ -612,7 +670,7 @@ private fun AiChat(
                 if (chat.entries.isNotEmpty()) IconButton(onClick = { controller.clear() }, modifier = Modifier.testTag("ai_new_chat")) {
                     Icon(Icons.Default.AddComment, contentDescription = "New chat")
                 }
-                Spacer(Modifier.weight(1f))
+              }
                 FilledIconButton(onClick = { submit() }, enabled = chat.busy == null && (text.isNotBlank() || images.isNotEmpty()), modifier = Modifier.testTag("ai_send")) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                 }

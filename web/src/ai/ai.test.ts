@@ -3,7 +3,7 @@ import { newChecklistItem, newNote, uuid, type Attachment, type Note, type Tag }
 import { fetchEffort, staticEffort, effectiveEffort } from './effort'
 import { anthropicRequest, callModel, explainError, geminiReply, geminiRequest, openaiReply, openaiRequest, REQUEST_TIMEOUT_MS, setFetchForTests, setRequestTimeoutForTests, testKey, type AiMessage } from './providers'
 import { TOOLS, emptyEffects, type Approval, parseLocalTime, runTool, searchNotes, undoEffects, type NotesPort } from './tools'
-import { runTurn, systemPrompt } from './agent'
+import { runTurn, speakable, systemPrompt } from './agent'
 import { applyFilters, applySuggestion, buildContext, candidates, digestDue, gather, lastSunday, parseWorkflowResult } from './workflows'
 import { PRESET_GROUPS, PRESETS, buildPresetPrompt, googleCalendarUrl, mailtoUrl, noteForPrompt, parsePresetResult, presetById } from './presets'
 import * as vault from './keyVault'
@@ -502,5 +502,11 @@ describe('AI merge, split, move and plans', () => {
     const none = await runTool(call('plan_steps', { steps: [{ step: 'Order pizza', doable: false }] }), port, emptyEffects(), yes(asked)) as { approved: boolean }
     expect(none.approved).toBe(false)
     expect(asked).toHaveLength(1)
+  })
+})
+
+describe('voice conversation', () => {
+  it('reads replies without Markdown marks', () => {
+    expect(speakable('## Today\n- **Call** the [bank](https://x.y)\n- Pay `rent`')).toBe('Today\nCall the bank\nPay rent')
   })
 })

@@ -243,4 +243,15 @@ object AiAgent {
         val day = Math.floorDiv(utc.timeInMillis, 86_400_000L)
         return JOURNAL_QUESTIONS[Math.floorMod(day, JOURNAL_QUESTIONS.size.toLong()).toInt()]
     }
+
+    /** A reply as it should be read aloud in voice mode: no Markdown marks, links or code. Same as the web's speakable(). */
+    fun speakable(text: String): String = text
+        .replace(Regex("```[\\s\\S]*?```"), " ")
+        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        .replace(Regex("(?m)^\\s*#{1,6}\\s+"), "")
+        .replace(Regex("(?m)^\\s*[-*•]\\s+"), "")
+        .replace(Regex("(?m)^\\s*\\|.*\\|\\s*$"), "")
+        .replace(Regex("[*_`~]"), "")
+        .replace(Regex("\\n{2,}"), "\n")
+        .trim()
 }
