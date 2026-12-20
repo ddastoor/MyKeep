@@ -2,6 +2,7 @@
 import * as store from '../store'
 import { openOrCreateJournal } from '../insightsStore'
 import { hasValidToken, syncNow } from '../sync/drive'
+import * as shared from '../sync/sharedLists'
 import type { NotesPort } from './tools'
 
 const onOff = (b: boolean) => (b ? 'on' : 'off')
@@ -51,6 +52,16 @@ export const storePort: NotesPort = {
     await syncNow()
     const st = store.getState().sync
     return st.kind === 'error' ? `Sync failed: ${st.message}` : 'Synced with Google Drive'
+  },
+  sharedLists: () => shared.sharedLinks().map((l) => ({ noteId: l.noteId, sharedWith: l.sharedWith, isOwner: l.isOwner })),
+  stopSharing: async (noteId) => shared.stopSharing(noteId),
+  syncShared: async (noteId) => {
+    if (!hasValidToken()) return 'Shared lists need you to sign in with Google first (Shared lists screen)'
+    try {
+      if (noteId) await shared.syncOne(noteId)
+      else await shared.syncAll()
+      return noteId ? 'Synced the shared list' : 'Synced shared lists'
+    } catch (e) { return `Sync failed: ${(e as Error).message}` }
   },
   dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
 }

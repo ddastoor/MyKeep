@@ -111,6 +111,8 @@ export function stepLabel(tool: string): string {
     case 'saved_searches': return 'Saved searches…'
     case 'app_settings': return 'Changing settings…'
     case 'sync_now': return 'Syncing…'
+    case 'place_reminder': return 'Setting the place…'
+    case 'shared_lists': return 'Checking shared lists…'
     default: return 'Working…'
   }
 }

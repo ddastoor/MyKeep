@@ -1678,6 +1678,16 @@ class MyKeepViewModel(
         loadSearches = { preferencesRepository.preferencesFlow.first().savedSearches },
         storeSearches = { list -> preferencesRepository.setSavedSearches(list) },
         loadSettings = { aiSettings() },
+        placeChanged = { id -> refreshArrivalAlert(id) },
+        stopShare = { id ->
+            sharedListSync.getShared(id)?.let { preferencesRepository.addStoppedSharedList(it.driveFileId) }
+            sharedListSync.stopSharing(id)
+        },
+        syncShare = { id ->
+            syncSharedLists(id)
+            val failed = _sharedListErrors.value.filterKeys { id == null || it == id }.values.firstOrNull()
+            if (failed != null) "Sync failed: $failed" else if (id != null) "Synced the shared list" else "Synced shared lists"
+        },
         storeSetting = { name, value -> setAiSetting(name, value) },
         sync = {
             when (val status = driveSyncManager.syncWithGoogleDrive()) {
@@ -1687,6 +1697,19 @@ class MyKeepViewModel(
             }
         },
     )
+
+    /** Registers the arrival alert for a note's place when it has coordinates, or removes it. */
+    private suspend fun refreshArrivalAlert(noteId: String) {
+        val n = repository.getNoteOnce(noteId)?.note ?: return
+        val lat = n.locationLat
+        val lng = n.locationLng
+        if (lat == null || lng == null) { locationManager.removeArrivalGeofence(noteId); return }
+        val ok = locationManager.registerArrivalGeofence(
+            noteId = noteId, noteTitle = n.title.ifBlank { "Location Note" },
+            placeName = (n.locationName ?: n.locationAddress).orEmpty(), latitude = lat, longitude = lng, radiusMeters = n.locationRadiusMeters,
+        ).isSuccess
+        if (ok) repository.updateNote(noteId, touch = false) { it.copy(isGeofenceActive = true) }
+    }
 
     /** The settings the assistant may change (see [com.example.ai.AiTools.SETTINGS]), as text. */
     private suspend fun aiSettings(): Map<String, String> {

@@ -31,7 +31,20 @@ class RepositoryAiPort(
     private val loadSettings: suspend () -> Map<String, String> = { emptyMap() },
     private val storeSetting: suspend (String, String) -> Unit = { _, _ -> },
     private val sync: suspend () -> String = { "Sync needs you to sign in with Google first (Sync screen)" },
+    /** After a note's place changes: the app registers or removes its arrival alert. */
+    private val placeChanged: suspend (String) -> Unit = {},
+    private val stopShare: suspend (String) -> Unit = { id -> repository.rawDao.deleteSharedChecklist(id) },
+    private val syncShare: suspend (String?) -> String = { "Shared lists need you to sign in with Google first (Shared lists screen)" },
 ) : AiNotesPort {
+    override suspend fun setPlace(noteId: String, name: String?, address: String?, lat: Double?, lng: Double?, radiusMeters: Float) {
+        repository.updateNote(noteId) {
+            it.copy(locationName = name, locationAddress = address, locationLat = lat, locationLng = lng, locationRadiusMeters = radiusMeters, isGeofenceActive = false)
+        }
+        placeChanged(noteId)
+    }
+    override suspend fun sharedLists() = repository.rawDao.getSharedChecklists().map { Triple(it.noteId, it.sharedWith, it.isOwner) }
+    override suspend fun stopSharing(noteId: String) = stopShare(noteId)
+    override suspend fun syncShared(noteId: String?) = syncShare(noteId)
     override suspend fun settings() = loadSettings()
     override suspend fun setSetting(name: String, value: String) = storeSetting(name, value)
     override suspend fun syncNow() = sync()
@@ -106,6 +119,12 @@ class RepositoryAiPort(
         // Attachments moved to another note come back here.
         before.attachments.filter { a -> current.attachments.none { it.id == a.id } }.forEach { repository.addAttachment(it.copy(noteId = before.note.id)) }
         if (current.note.reminderTimeMillis != before.note.reminderTimeMillis) scheduleReminder(before.note.id, before.note.reminderTimeMillis)
+        val b = before.note
+        val c = current.note
+        if (b.locationLat != c.locationLat || b.locationLng != c.locationLng || b.locationRadiusMeters != c.locationRadiusMeters) {
+            repository.updateNote(b.id, touch = false) { it.copy(isGeofenceActive = false) }
+            placeChanged(b.id)
+        }
     }
 
     override suspend fun createWith(title: String, body: String, noteType: String, items: List<ChecklistSnapshotItem>, tagIds: List<String>, colorKey: String, label: String, locked: Boolean): String {

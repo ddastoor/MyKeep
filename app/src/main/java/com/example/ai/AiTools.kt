@@ -79,6 +79,14 @@ interface AiNotesPort {
     suspend fun setSetting(name: String, value: String)
     /** Syncs with Google Drive now; returns a short result ("Synced", or what's wrong). */
     suspend fun syncNow(): String
+    /** Sets (or clears, with all nulls) a note's place; with coordinates the phone alerts on arrival. */
+    suspend fun setPlace(noteId: String, name: String?, address: String?, lat: Double?, lng: Double?, radiusMeters: Float)
+    /** Live shared lists: note id, who it's shared with, and whether this account started it. */
+    suspend fun sharedLists(): List<Triple<String, String, Boolean>>
+    /** Stops a live shared list on every device; the note and the Drive file stay. */
+    suspend fun stopSharing(noteId: String)
+    /** Syncs one shared list (or all with null); returns a short result. */
+    suspend fun syncShared(noteId: String?): String
     /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
     fun isUnlockedNow(d: NoteWithDetails): Boolean = false
     /** True for a locked note the AI may use: only with "Include locked notes" on (see [IncludeLockedPort]). */
@@ -142,6 +150,8 @@ object AiTools {
     val WHEN_DONE_ACTIONS = listOf("mark_done", "keep", "archive", "self_destruct")
     val SEARCH_ACTIONS = listOf("list", "save", "delete")
     val COVERS = listOf("none", "image") + Insights.COVER_GRADIENTS.keys
+    val PLACE_ACTIONS = listOf("set", "remove")
+    val SHARED_ACTIONS = listOf("list", "sync", "stop")
     val SETTINGS_ACTIONS = listOf("list", "change")
     /** Settings the assistant may change, with their allowed values; the same on the web. */
     val SETTINGS: Map<String, List<String>> = linkedMapOf(
@@ -296,6 +306,8 @@ object AiTools {
         ToolSpec("saved_searches", "Saved searches appear first in the filter bar. list: every saved search. save: a new one (name, plus words in query and/or a tag and/or a color). delete: remove one by name. To run one, use search_notes with its query.", obj("action" to enumOf(SEARCH_ACTIONS), "name" to str(), "query" to str(), "tag" to str(), "color" to enumOf(colorKeys), required = listOf("action"))),
         ToolSpec("app_settings", "list: the app settings you can change and their values. change: set one (setting, value). theme: system, light or dark. layout: grid or list. move_checked_to_bottom, hide_previews (cards show titles only), spell_check, auto_capitalize, weekly_backup (to Google Drive): on or off. auto_archive_months: 0 (off), 3, 6 or 12. Security settings (vault, PIN, app lock, AI key) are only changed by the user.", obj("action" to enumOf(SETTINGS_ACTIONS), "setting" to enumOf(SETTINGS.keys.toList()), "value" to str(), required = listOf("action"))),
         ToolSpec("sync_now", "Sync notes with Google Drive now.", obj()),
+        ToolSpec("place_reminder", "A location reminder on a note. set: a place label (place) and/or a street address, and optional lat/lng and radius_m (default 150). With coordinates the phone alerts on arrival. remove: take the place off the note.", obj("id" to str(), "action" to enumOf(PLACE_ACTIONS), "place" to str(), "address" to str(), "lat" to JSONObject().put("type", "number"), "lng" to JSONObject().put("type", "number"), "radius_m" to JSONObject().put("type", "integer"), required = listOf("id", "action"))),
+        ToolSpec("shared_lists", "Live shared checklists. list: lists shared on this device and with whom. sync: sync one (id) or all now. stop: stop sharing a list on every device (asks the user first; the note stays). Starting to share with someone is done by the user from the note, because Google emails them.", obj("action" to enumOf(SHARED_ACTIONS), "id" to str(), required = listOf("action"))),
         ToolSpec("pin_in_tag", "Pin a note at the top of one tag's list (pinned true), or unpin it there (false). The note must have the tag.", obj("id" to str(), "tag" to str("The tag, as Parent/Child or just its name"), "pinned" to JSONObject().put("type", "boolean"), required = listOf("id", "tag", "pinned"))),
         ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
         ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
@@ -935,6 +947,67 @@ object AiTools {
         }
     }
 
+    private suspend fun placeReminder(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+        val n = d.note
+        when (a.text("action")) {
+            "remove" -> {
+                if (n.locationName == null && n.locationAddress == null && n.locationLat == null) return JSONObject().put("unchanged", true)
+                remember(fx, d, port)
+                port.setPlace(n.id, null, null, null, null, n.locationRadiusMeters)
+                fx.source(n.id)
+                fx.actions += "Removed the place from ${quote(d)}"
+                return JSONObject().put("removed", true)
+            }
+            "set" -> Unit
+            else -> return err("Unknown action")
+        }
+        val place = a.text("place")?.trim()?.ifEmpty { null }
+        val address = a.text("address")?.trim()?.ifEmpty { null }
+        val lat = a.optDouble("lat").takeIf { !it.isNaN() && kotlin.math.abs(it) <= 90 }
+        val lng = a.optDouble("lng").takeIf { !it.isNaN() && kotlin.math.abs(it) <= 180 }
+        val geo = lat != null && lng != null
+        if (place == null && address == null && !geo) return err("Give a place, an address or coordinates.")
+        val radius = a.optDouble("radius_m", n.locationRadiusMeters.toDouble()).let { if (it.isNaN()) 150.0 else it }.toFloat().coerceIn(50f, 5000f)
+        remember(fx, d, port)
+        port.setPlace(n.id, place, address, if (geo) lat else null, if (geo) lng else null, radius)
+        fx.source(n.id)
+        fx.actions += "Added the place ${place ?: address ?: "$lat, $lng"} to ${quote(d)}"
+        return JSONObject().put("place", place ?: JSONObject.NULL).put("address", address ?: JSONObject.NULL)
+            .put("lat", if (geo) lat else JSONObject.NULL).put("lng", if (geo) lng else JSONObject.NULL)
+            .put("radius_m", radius.toInt()).put("arrivalAlert", geo)
+    }
+
+    private suspend fun sharedListsTool(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        val links = port.sharedLists()
+        val notes = port.notes()
+        fun label(id: String) = notes.firstOrNull { it.note.id == id }?.note?.title?.trim()?.ifEmpty { null } ?: "A list"
+        if (a.text("action") == "list") return JSONObject().put("lists", JSONArray(links.map { (id, who, owner) ->
+            JSONObject().put("id", id).put("title", label(id)).put("sharedWith", who).put("startedHere", owner)
+        }))
+        val id = a.text("id")?.trim()?.ifEmpty { null }
+        if (id != null && links.none { it.first == id }) return err("That note isn't a shared list. Use list.")
+        return when (a.text("action")) {
+            "sync" -> {
+                val result = port.syncShared(id)
+                fx.actions += result
+                JSONObject().put("result", result)
+            }
+            "stop" -> {
+                if (id == null) return err("Give the id of the list to stop sharing.")
+                val who = links.first { it.first == id }.second
+                val ok = confirm?.invoke(AiApproval("Stop sharing “${label(id)}”?", listOf(if (who.isNotBlank()) "It stops updating for $who." else "It stops updating on other devices.", "The note stays here. Undo can't restart sharing."))) ?: true
+                if (!ok) return DECLINED
+                port.stopSharing(id)
+                fx.source(id)
+                fx.permanent += "stopped sharing “${label(id)}”"
+                fx.actions += "Stopped sharing “${label(id)}”"
+                JSONObject().put("stopped", true)
+            }
+            else -> err("Unknown action")
+        }
+    }
+
     private suspend fun replaceText(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
         val find = a.text("find").orEmpty()
         if (find.isBlank()) return err("Give the words to find.")
@@ -1079,6 +1152,8 @@ object AiTools {
                         else -> err("Unknown action")
                     }
                 }
+                "place_reminder" -> placeReminder(a, port, fx)
+                "shared_lists" -> sharedListsTool(a, port, fx, confirm)
                 "sync_now" -> {
                     val result = port.syncNow()
                     fx.actions += result

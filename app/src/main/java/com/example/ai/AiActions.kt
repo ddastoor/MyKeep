@@ -8,7 +8,7 @@ package com.example.ai
 data class AiAction(val tool: String, val action: String?, val group: String, val preset: String)
 
 object AiActions {
-    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans", "Habits & journal", "Settings & sync")
+    val GROUPS = listOf("Find & read", "Write & edit", "Checklists", "Organise", "Templates & repeats", "Tags", "Reminders", "Merge & split", "History & trash", "Go to", "Plans", "Habits & journal", "Settings & sync", "Places & sharing")
 
     val ALL = listOf(
         AiAction("search_notes", null, "Find & read", "Find my notes about travel and show them"),
@@ -89,6 +89,11 @@ object AiActions {
         AiAction("app_settings", "list", "Settings & sync", "Which app settings can you change for me?"),
         AiAction("app_settings", "change", "Settings & sync", "Switch to dark mode"),
         AiAction("sync_now", null, "Settings & sync", "Sync my notes now"),
+        AiAction("place_reminder", "set", "Places & sharing", "Remind me of my grocery list when I get to the supermarket"),
+        AiAction("place_reminder", "remove", "Places & sharing", "Remove the place from my grocery list"),
+        AiAction("shared_lists", "list", "Places & sharing", "Which of my lists are shared, and with whom?"),
+        AiAction("shared_lists", "sync", "Places & sharing", "Sync my shared lists now"),
+        AiAction("shared_lists", "stop", "Places & sharing", "Stop sharing my party checklist"),
     )
 
     /** The presets of every action, in list order, each once. */

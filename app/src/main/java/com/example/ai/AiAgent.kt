@@ -113,6 +113,8 @@ object AiAgent {
         "saved_searches" -> "Saved searches…"
         "app_settings" -> "Changing settings…"
         "sync_now" -> "Syncing…"
+        "place_reminder" -> "Setting the place…"
+        "shared_lists" -> "Checking shared lists…"
         else -> "Working…"
     }
 

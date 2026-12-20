@@ -91,3 +91,11 @@ a.btn { text-decoration: none; }
   display: grid; place-items: center; width: 88px; height: 88px; border-radius: 50%; margin-bottom: 16px;
   background: var(--secondary-container); color: var(--on-secondary-container);
 }
+
+/* Long previews end softly after about ten lines, like the phone's cards. Line-clamp alone did not
+   stop Markdown previews (their lines are blocks), so one very tall card unbalanced the whole grid. */
+.card .card-body { max-height: 15.5em; }
+.card .card-body:has(.md) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 13em, transparent 15.5em);
+  mask-image: linear-gradient(to bottom, #000 13em, transparent 15.5em);
+}
