@@ -404,7 +404,7 @@ class AiAssistantTest {
                 composeRule.onAllNodesWithTag("deep_insights_error").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithTag("deep_insights_error").fetchSemanticsNodes().firstOrNull()?.let {
-            throw AssertionError("Deeper insights failed: " + it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString())
+            throw AssertionError("Deeper insights failed: " + it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.joinToString())
         }
         composeRule.onNodeWithText("Plans for a beach trip to Goa.").assertExists()
         composeRule.onNodeWithTag("deep_related_$beach").assertExists()
