@@ -1,6 +1,7 @@
 // The assistant's loop: send the conversation, run the tools the model asks for, send their
 // results back, and repeat until the model answers in words. Same loop on Android (AiAgent.kt).
 import { callModel, type AiConfig, type AiImage, type AiMessage } from './providers'
+import { actionPresets } from './actions'
 import { TOOLS, emptyEffects, localIso, runTool, type Confirm, type NotesPort, type TurnEffects } from './tools'
 
 /** At most this many model calls per user message, so a confused model can't loop forever. */
@@ -81,6 +82,12 @@ export function stepLabel(tool: string): string {
     case 'split_note': return 'Splitting a note…'
     case 'move_items': return 'Moving items…'
     case 'plan_steps': return 'Planning…'
+    case 'checklist_tools': return 'Tidying a checklist…'
+    case 'note_tools': return 'Working on notes…'
+    case 'tag_tools': return 'Changing a tag…'
+    case 'trash_tools': return 'Emptying the trash…'
+    case 'note_history': return 'Looking at the history…'
+    case 'open_screen': return 'Opening…'
     default: return 'Working…'
   }
 }
@@ -179,6 +186,8 @@ export const PROMPT_LIBRARY: { id: string; group: string; icon: string; prompts:
     "Break my latest idea note into milestones and a checklist",
     "Turn the pros and cons in my latest note into a scored decision table",
   ] },
+  // One preset for every action the assistant can take (testdata/ai-actions.json).
+  { id: "actions", group: "Every app action", icon: "hub", prompts: actionPresets() },
 ]
 
 /** A library prompt that ends in "…" needs a name or topic: it goes into the box instead of being sent. */

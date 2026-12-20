@@ -12,6 +12,10 @@ export const storePort: NotesPort = {
   snapshot: (note, label) => store.snapshotVersion(note, label),
   merge: (primaryId, otherIds) => store.mergeInto(primaryId, otherIds),
   copyAttachments: (attachments) => store.copyAttachments(attachments),
+  deleteForever: (ids) => store.deleteForever(ids),
+  updateTag: (id, patch) => store.updateTag(id, patch),
+  deleteTag: (id) => store.deleteTag(id),
+  versions: (noteId) => store.versionsFor(noteId),
 }
 
 /**

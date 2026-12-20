@@ -628,8 +628,19 @@ private fun AiChat(
                     var presetGroup by remember { mutableStateOf<String?>(null) }
                     val libraryStore = remember { PromptLibraryStore.get(context) }
                     val library by libraryStore.state.collectAsState()
-                    val groups = remember(library) { PromptLibrary.resolve(library).filter { it.prompts.isNotEmpty() } }
-                    IconButton(onClick = { presetGroup = null; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
+                    var presetQuery by remember { mutableStateOf("") }
+                    val uses = remember(presetsOpen) { PresetUses.all(context) }
+                    val all = remember(library, uses) { PromptLibrary.resolve(library).filter { it.prompts.isNotEmpty() }.map { g -> g.copy(prompts = PresetUses.byUse(g.prompts, uses) { it.text }) } }
+                    // Presets that fit the note the assistant was opened from come first.
+                    val fit = AiActions.contextGroups(chat.context?.let { byId[it.noteId]?.note?.noteType })
+                    val suggested = AiActions.ALL.filter { it.group in fit }.map { it.preset }.distinct().map { LibraryPrompt(it, builtIn = true) }
+                    val groups = if (suggested.isEmpty()) all else listOf(LibraryGroup("suggested", "For this note", true, suggested, 0)) + all
+                    fun pick(p: String) {
+                        presetsOpen = false
+                        PresetUses.note(context, p)
+                        if (AiAgent.needsCompletion(p)) text = p.dropLast(1) else { text = p; submit(p) }
+                    }
+                    IconButton(onClick = { presetGroup = null; presetQuery = ""; presetsOpen = true }, modifier = Modifier.testTag("ai_presets")) {
                         Icon(Icons.Default.TipsAndUpdates, contentDescription = "Prompt library")
                     }
                     DropdownMenu(
@@ -639,7 +650,15 @@ private fun AiChat(
                         val open = groups.firstOrNull { it.id == presetGroup }
                         if (open == null) {
                             Text("Prompt library", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                            groups.forEach { g ->
+                            OutlinedTextField(
+                                value = presetQuery, onValueChange = { presetQuery = it }, placeholder = { Text("Search presets") }, singleLine = true,
+                                modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth().testTag("ai_presets_search"),
+                            )
+                            if (presetQuery.isNotBlank()) {
+                                val found = PresetUses.search(all, presetQuery)
+                                found.forEach { p -> DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = { pick(p.text) }, modifier = Modifier.testTag("ai_preset")) }
+                                if (found.isEmpty()) Text("No preset matches.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            } else groups.forEach { g ->
                                 DropdownMenuItem(text = { Text(g.name) }, onClick = { presetGroup = g.id },
                                     trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) })
                             }
@@ -655,15 +674,7 @@ private fun AiChat(
                             DropdownMenuItem(text = { Text(open.name, style = MaterialTheme.typography.titleSmall) }, onClick = { presetGroup = null },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back to groups") })
                             open.prompts.forEach { p ->
-                                DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = {
-                                    presetsOpen = false
-                                    if (AiAgent.needsCompletion(p.text)) {
-                                        text = p.text.dropLast(1)
-                                    } else {
-                                        text = p.text
-                                        submit(p.text)
-                                    }
-                                })
+                                DropdownMenuItem(text = { Text(p.text) }, enabled = chat.busy == null, onClick = { pick(p.text) }, modifier = Modifier.testTag("ai_preset"))
                             }
                         }
                     }
@@ -825,6 +836,7 @@ private fun ChatBubble(e: ChatEntry, notes: Map<String, NoteWithDetails>, onOpen
                         }
                     }
                 }
+                if (e.effects.permanent.isNotEmpty()) Text("Undo can't bring back: ${e.effects.permanent.joinToString("; ")}.", style = MaterialTheme.typography.bodySmall)
                 if (e.effects.changed) {
                     if (e.undone) Text("Undone", style = MaterialTheme.typography.bodySmall)
                     else TextButton(onClick = { onUndo(e) }, modifier = Modifier.testTag("ai_undo")) {
