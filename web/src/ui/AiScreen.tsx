@@ -247,6 +247,7 @@ function AiChat() {
   const end = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy])
+  const dictation = useDictation(text, setText)
 
   const addImages = async (files: Iterable<Blob>) => {
     const out: { img: AiImage; url: string }[] = []
@@ -256,6 +257,7 @@ function AiChat() {
   const submit = (t = text) => {
     const q = t.trim()
     if (!q && !images.length) return
+    dictation.stop()
     void send(q || 'Read this image and save what matters as a note.', images.map((i) => i.img), context)
     setText('')
     images.forEach((i) => URL.revokeObjectURL(i.url))
@@ -293,6 +295,11 @@ function AiChat() {
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); void addImages(files) } }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
+        {dictation.available && (
+          <button type="button" className={`icon-btn${dictation.listening ? ' ai-mic-on' : ''}`} aria-pressed={dictation.listening}
+            aria-label={dictation.listening ? 'Stop dictating' : 'Dictate'} title={dictation.listening ? 'Stop dictating' : 'Dictate: speak your request'}
+            data-testid="ai-mic" onClick={() => { if (dictation.listening) dictation.stop(); else { dictation.start(); input.current?.focus() } }}><Icon name="mic" /></button>
+        )}
         <button type="button" className="icon-btn" aria-label="Save this prompt" title="Save this prompt for later" disabled={!text.trim()} onClick={() => { vault.savePrompt(text); store.toast('Prompt saved') }}><Icon name="bookmark_add" /></button>
         <button type="submit" className="btn primary" disabled={!!c.busy || (!text.trim() && !images.length)} data-testid="ai-send">Send</button>
       </form>
@@ -302,6 +309,56 @@ function AiChat() {
       {webcam && <CameraDialog photoOnly onClose={() => setWebcam(false)} onSave={async (shot) => { await addImages([shot.blob]); setWebcam(false) }} />}
     </div>
   )
+}
+
+// ---------------- Dictation (browser speech recognition; same mic as Android's AI box) ----------------
+type SpeechRec = {
+  continuous: boolean; interimResults: boolean; lang: string; start(): void; stop(): void
+  onresult: ((e: { resultIndex: number; results: { isFinal: boolean; 0: { transcript: string } }[] & { length: number } }) => void) | null
+  onend: (() => void) | null; onerror: ((e: { error?: string }) => void) | null
+}
+function speechCtor(): (new () => SpeechRec) | undefined {
+  const w = window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition
+}
+
+/** Speech goes into the message box as you talk (live words shown, then kept when final). */
+function useDictation(text: string, setText: (t: string) => void) {
+  const Ctor = speechCtor()
+  const [listening, setListening] = useState(false)
+  const rec = useRef<SpeechRec | null>(null)
+  const textRef = useRef(text)
+  textRef.current = text
+  const stop = () => { try { rec.current?.stop() } catch { /* already stopped */ } rec.current = null; setListening(false) }
+  const start = () => {
+    if (!Ctor || rec.current) return
+    const base = textRef.current.trimEnd()
+    let finals = ''
+    const r = new Ctor()
+    r.continuous = true
+    r.interimResults = true
+    r.lang = navigator.language || 'en-US'
+    r.onresult = (e) => {
+      let interim = ''
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript
+        if (e.results[i].isFinal) finals += t
+        else interim += t
+      }
+      const said = (finals + interim).trim()
+      setText(base && said ? `${base} ${said}` : base || said)
+    }
+    r.onend = () => { if (rec.current === r) { rec.current = null; setListening(false) } }
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') store.toast('Allow the microphone for this site to dictate')
+      else if (e.error === 'audio-capture') store.toast('No microphone found')
+      else if (e.error === 'network') store.toast("Dictation isn't available right now. Check your connection.")
+      else if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') store.toast("Couldn't hear you. Try again.")
+    }
+    try { r.start(); rec.current = r; setListening(true) } catch { setListening(false) }
+  }
+  useEffect(() => () => { try { rec.current?.stop() } catch { /* ignore */ } }, [])
+  return { available: !!Ctor, listening, start, stop }
 }
 
 function ChatBubble({ entry }: { entry: ChatEntry }) {

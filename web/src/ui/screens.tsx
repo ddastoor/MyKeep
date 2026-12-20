@@ -509,7 +509,7 @@ export function SettingsScreen() {
               </p>
             ))}
           <h3 style={{ marginTop: 16 }}>Keyboard</h3>
-          <p className="muted small">Press <kbd>?</kbd> anywhere for the list of shortcuts, and <kbd>Ctrl</kbd> + <kbd>K</kbd> to jump to any note.</p>
+          <p className="muted small">Press <kbd>?</kbd> anywhere for the list of shortcuts, <kbd>Ctrl</kbd> + <kbd>K</kbd> to jump to any note, and <kbd>Ctrl</kbd> + <kbd>J</kbd> for the AI assistant.</p>
         </div>
         <div className="panel" data-testid="writing-panel">
           <h3>Writing</h3>

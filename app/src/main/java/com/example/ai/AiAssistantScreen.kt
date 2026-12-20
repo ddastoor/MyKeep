@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -413,6 +414,11 @@ private fun AiChat(
         cameraFile = null
         if (saved && f != null) addImage { AiImages.fromFile(f.absolutePath).also { f.delete() } } else f?.delete()
     }
+    // Dictate: the system speech dialog, in the phone's language; the words go into the message box.
+    val dictate = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (r.resultCode == android.app.Activity.RESULT_OK && !said.isNullOrEmpty()) text = if (text.isBlank()) said else text.trimEnd() + " " + said
+    }
     fun submit(t: String = text) {
         if (t.isBlank() && images.isEmpty()) return
         controller.send(t, images.toList())
@@ -474,6 +480,13 @@ private fun AiChat(
                     val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
                     runCatching { takePhoto.launch(uri) }.onFailure { cameraFile = null; onMessage("No camera app found") }
                 }, modifier = Modifier.testTag("ai_camera")) { Icon(Icons.Default.CameraAlt, contentDescription = "Take a photo") }
+                IconButton(onClick = {
+                    val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Ask or tell MyKeep anything")
+                    }
+                    runCatching { dictate.launch(intent) }.onFailure { onMessage("Speech recognition isn't available on this phone") }
+                }, modifier = Modifier.testTag("ai_mic")) { Icon(Icons.Default.Mic, contentDescription = "Dictate") }
                 IconButton(onClick = { keys.savePrompt(text); onMessage("Prompt saved") }, enabled = text.isNotBlank()) {
                     Icon(Icons.Default.BookmarkAdd, contentDescription = "Save this prompt")
                 }
