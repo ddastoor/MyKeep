@@ -4,15 +4,17 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.63.0** (added three 1:1 Android & web features with zero
-DB/sync schema changes: **Quick-Peek linked notes** with read-only preview, strict locked/sensitive
-masking, and one-tap **Open side-by-side** pinning into Reference Note; **Spending & receipt
-totals** under Insights rolling up multi-currency amounts across notes/checklists/archived receipts
-with period/tag filters, Indian/Western currency formatting, and clickable source links; and
-**Reusable text snippets** via `/snippet` slash commands with 5 built-ins, inline creation, and
-a **Snippets** management tab inside **Templates**; builds on v1.62.0 web code-splitting, Recent
-sync activity diagnostics, SHA-256 merge attachment deduplication, and zero main Kotlin/Vite
-warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.64.0** (added a full 1:1 Android & web **Rich Text ↔
+Markdown WYSIWYG Editor** in EDIT mode backed 100% by canonical Markdown in `NoteEntity.body` /
+`Note.body` with zero Room DB or Drive sync schema changes: mirrored `RichMarkdown.kt` /
+`richMarkdown.ts` parser & serializer supporting H1–H6, bold, italic, `<u>` underline, `~~` strike,
+`==` highlight, inline code, `[label](url)` links, `[[note links]]`, indented bullet/numbered/task
+lists with interactive checkboxes, blockquotes, fenced code blocks with language tags, dividers,
+visual tables with 1-tap editing, live Markdown typing shortcuts, rich HTML paste on web, optional
+`Markdown` source toggle, and upgraded READ-mode renderers; also resolved a WCAG nested-interactive
+issue on `.spending-banner`; builds on v1.63.0 Quick-Peek linked notes, Spending & receipt totals,
+and Reusable text snippets, with zero main Kotlin/Vite warnings; full headless Android + Wear +
+Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

@@ -281,7 +281,7 @@ export function StatsScreen() {
               </div>
             </div>
           </div>
-          <button type="button" className="btn tonal" onClick={(e) => { e.stopPropagation(); go('spending') }}>View</button>
+          <span className="btn tonal" aria-hidden="true">View</span>
         </div>
       </div>
       <div className="stat-tiles wide">

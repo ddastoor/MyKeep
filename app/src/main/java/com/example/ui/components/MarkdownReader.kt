@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +18,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,161 +47,148 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.domain.RichMarkdown
 import com.example.integrations.CrossAppSyncModule
 import com.example.integrations.DetectedEntity
 import com.example.integrations.EntityType
 import com.example.ui.theme.EditorialMonoFont
 import com.example.ui.theme.EditorialSerifFont
-
-private sealed class MarkdownBlock {
-    data class Heading(val level: Int, val text: String) : MarkdownBlock()
-    data class Quote(val text: String) : MarkdownBlock()
-    data class CodeBlock(val language: String, val code: String) : MarkdownBlock()
-    data class Bullet(val text: String) : MarkdownBlock()
-    data class Paragraph(val text: String) : MarkdownBlock()
-    data class Table(val rows: List<List<String>>) : MarkdownBlock()
-}
-
-private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
-    if (raw.isBlank()) return emptyList()
-    val lines = raw.lines()
-    val blocks = mutableListOf<MarkdownBlock>()
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trim()
-        when {
-            trimmed.startsWith("```") -> {
-                val lang = trimmed.removePrefix("```").trim()
-                val codeLines = mutableListOf<String>()
-                i++
-                while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                    codeLines.add(lines[i])
-                    i++
-                }
-                blocks.add(MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
-            }
-            com.example.domain.EditingTools.isTableRow(line) && i + 1 < lines.size &&
-                com.example.domain.EditingTools.isTableDivider(lines[i + 1]) -> {
-                val rows = mutableListOf(com.example.domain.EditingTools.splitRow(line))
-                i += 2
-                while (i < lines.size && com.example.domain.EditingTools.isTableRow(lines[i])) {
-                    rows.add(com.example.domain.EditingTools.splitRow(lines[i]))
-                    i++
-                }
-                blocks.add(MarkdownBlock.Table(rows))
-                continue
-            }
-            trimmed.startsWith("### ") -> blocks.add(MarkdownBlock.Heading(3, trimmed.removePrefix("### ").trim()))
-            trimmed.startsWith("## ") -> blocks.add(MarkdownBlock.Heading(2, trimmed.removePrefix("## ").trim()))
-            trimmed.startsWith("# ") -> blocks.add(MarkdownBlock.Heading(1, trimmed.removePrefix("# ").trim()))
-            trimmed.startsWith("> ") -> blocks.add(MarkdownBlock.Quote(trimmed.removePrefix("> ").trim()))
-            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> blocks.add(MarkdownBlock.Bullet(trimmed.drop(2).trim()))
-            trimmed.isNotEmpty() -> blocks.add(MarkdownBlock.Paragraph(line))
-        }
-        i++
-    }
-    return blocks
-}
+import com.example.ui.theme.LocalIsDarkTheme
 
 /** Opens the note a `[[link]]` points to; provided by [MarkdownEntityReader]. */
 private val LocalNoteLinkHandler = staticCompositionLocalOf<((String) -> Unit)?> { null }
+private val LocalUrlLinkHandler = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
-@Composable
-private fun renderInlineMarkdown(text: String): AnnotatedString {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val codeBg = MaterialTheme.colorScheme.surfaceVariant
-    val linkHandler = LocalNoteLinkHandler.current
-    val latestHandler by rememberUpdatedState(linkHandler)
-    val linksEnabled = linkHandler != null
-    return remember(text, primaryColor, codeBg, linksEnabled) {
-        buildAnnotatedString {
-            val tokenRegex = Regex("""(\[\[[^\[\]\n]+]]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))""")
-            var cursor = 0
-            for (match in tokenRegex.findAll(text)) {
-                if (match.range.first > cursor) {
-                    append(text.substring(cursor, match.range.first))
-                }
-                val token = match.value
-                when {
-                    token.startsWith("[[") && token.endsWith("]]") -> {
-                        val target = token.drop(2).dropLast(2).trim()
-                        val linkStyle = SpanStyle(
-                            color = primaryColor,
-                            fontWeight = FontWeight.SemiBold,
-                            background = primaryColor.copy(alpha = 0.08f),
-                        )
-                        if (linksEnabled) {
-                            withLink(
-                                LinkAnnotation.Clickable(
-                                    tag = "note:$target",
-                                    styles = TextLinkStyles(style = linkStyle),
-                                    linkInteractionListener = { latestHandler?.invoke(target) },
-                                )
-                            ) { append(target) }
-                        } else {
-                            withStyle(linkStyle) { append(target) }
-                        }
-                    }
-                    token.startsWith("**") && token.endsWith("**") -> {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                            append(token.drop(2).dropLast(2))
-                        }
-                    }
-                    token.startsWith("*") && token.endsWith("*") -> {
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                            append(token.drop(1).dropLast(1))
-                        }
-                    }
-                    token.startsWith("`") && token.endsWith("`") -> {
-                        withStyle(
-                            SpanStyle(
-                                fontFamily = EditorialMonoFont,
-                                background = codeBg,
-                                color = primaryColor,
-                            )
-                        ) {
-                            append(" ${token.drop(1).dropLast(1)} ")
-                        }
-                    }
-                    token.startsWith("[") && token.contains("](") -> {
-                        val label = token.substringAfter("[").substringBefore("](")
-                        withStyle(
-                            SpanStyle(
-                                color = primaryColor,
-                                textDecoration = TextDecoration.Underline,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        ) {
-                            append(label)
-                        }
-                    }
-                    else -> append(token)
-                }
-                cursor = match.range.last + 1
+internal fun highlightBgColor(isDark: Boolean): Color =
+    if (isDark) Color(0x55F2C94C) else Color(0x66FDE047)
+
+/** Builds an [AnnotatedString] from structured [RichMarkdown.RichSpan]s (used by both reader and rich editor). */
+internal fun buildRichAnnotatedString(
+    spans: List<RichMarkdown.RichSpan>,
+    primaryColor: Color,
+    codeBg: Color,
+    highlightBg: Color,
+    onOpenNoteLink: ((String) -> Unit)? = null,
+    onOpenUrl: ((String) -> Unit)? = null,
+    forceStrike: Boolean = false,
+): AnnotatedString = buildAnnotatedString {
+    for (span in spans) {
+        if (span.text.isEmpty()) continue
+        if (span.noteLink != null) {
+            val target = span.noteLink
+            val linkStyle = SpanStyle(
+                color = primaryColor,
+                fontWeight = FontWeight.SemiBold,
+                background = primaryColor.copy(alpha = 0.10f),
+            )
+            if (onOpenNoteLink != null) {
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "note:$target",
+                        styles = TextLinkStyles(style = linkStyle),
+                        linkInteractionListener = { onOpenNoteLink(target) },
+                    ),
+                ) { append(span.text) }
+            } else {
+                withStyle(linkStyle) { append(span.text) }
             }
-            if (cursor < text.length) {
-                append(text.substring(cursor))
-            }
+            continue
+        }
+
+        val marks = span.marks
+        val decorations = buildList {
+            if (RichMarkdown.InlineMark.UNDERLINE in marks || span.linkUrl != null) add(TextDecoration.Underline)
+            if (RichMarkdown.InlineMark.STRIKE in marks || forceStrike) add(TextDecoration.LineThrough)
+        }
+        val textDeco = when {
+            decorations.isEmpty() -> TextDecoration.None
+            decorations.size == 1 -> decorations[0]
+            else -> TextDecoration.combine(decorations)
+        }
+        val isCode = RichMarkdown.InlineMark.CODE in marks
+        val isHighlight = RichMarkdown.InlineMark.HIGHLIGHT in marks
+        val style = SpanStyle(
+            fontWeight = when {
+                RichMarkdown.InlineMark.BOLD in marks -> FontWeight.Bold
+                span.linkUrl != null -> FontWeight.Medium
+                else -> null
+            },
+            fontStyle = if (RichMarkdown.InlineMark.ITALIC in marks) FontStyle.Italic else null,
+            textDecoration = textDeco,
+            fontFamily = if (isCode) EditorialMonoFont else null,
+            color = when {
+                isCode || span.linkUrl != null -> primaryColor
+                else -> Color.Unspecified
+            },
+            background = when {
+                isCode -> codeBg
+                isHighlight -> highlightBg
+                else -> Color.Unspecified
+            },
+        )
+        val url = span.linkUrl
+        if (url != null && onOpenUrl != null) {
+            withLink(
+                LinkAnnotation.Clickable(
+                    tag = "url:$url",
+                    styles = TextLinkStyles(style = style),
+                    linkInteractionListener = { onOpenUrl(url) },
+                ),
+            ) { append(span.text) }
+        } else {
+            withStyle(style) { append(span.text) }
         }
     }
 }
 
+@Composable
+private fun renderInlineSpans(spans: List<RichMarkdown.RichSpan>, forceStrike: Boolean = false): AnnotatedString {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val isDark = LocalIsDarkTheme.current
+    val highlightBg = highlightBgColor(isDark)
+    val noteLinkHandler = LocalNoteLinkHandler.current
+    val urlLinkHandler = LocalUrlLinkHandler.current
+    val latestNoteHandler by rememberUpdatedState(noteLinkHandler)
+    val latestUrlHandler by rememberUpdatedState(urlLinkHandler)
+    val noteLinksEnabled = noteLinkHandler != null
+    val urlsEnabled = urlLinkHandler != null
+    return remember(spans, primaryColor, codeBg, highlightBg, noteLinksEnabled, urlsEnabled, forceStrike) {
+        buildRichAnnotatedString(
+            spans = spans,
+            primaryColor = primaryColor,
+            codeBg = codeBg,
+            highlightBg = highlightBg,
+            onOpenNoteLink = if (noteLinksEnabled) ({ latestNoteHandler?.invoke(it) }) else null,
+            onOpenUrl = if (urlsEnabled) ({ latestUrlHandler?.invoke(it) }) else null,
+            forceStrike = forceStrike,
+        )
+    }
+}
+
+@Composable
+private fun renderInlineMarkdown(text: String): AnnotatedString {
+    val spans = remember(text) { RichMarkdown.parseInlineSpans(text) }
+    return renderInlineSpans(spans)
+}
+
 /**
- * Editorial Read-Only Markdown Viewer with 1-tap Copy Snippet blocks and
- * automatic Smart Entity action chips (Dial, SMS, Email, Open URL, Open Maps).
+ * Editorial Read-Only Markdown Viewer supporting headings (H1–H6), bold, italic, underline,
+ * strikethrough, highlight, inline code, links, [[note links]], bullets, numbered lists,
+ * checkboxes, blockquotes, fenced code snippets, tables, horizontal dividers, and Smart Entities.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -212,7 +203,10 @@ fun MarkdownEntityReader(
     modifier: Modifier = Modifier,
     onOpenNoteLink: ((String) -> Unit)? = null,
 ) {
-    CompositionLocalProvider(LocalNoteLinkHandler provides onOpenNoteLink) {
+    CompositionLocalProvider(
+        LocalNoteLinkHandler provides onOpenNoteLink,
+        LocalUrlLinkHandler provides onOpenUrl,
+    ) {
         MarkdownEntityReaderContent(
             bodyText = bodyText,
             onCopySnippet = onCopySnippet,
@@ -238,7 +232,12 @@ private fun MarkdownEntityReaderContent(
     onOpenCoordinates: (Double, Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val blocks = remember(bodyText) { parseMarkdownBlocks(bodyText) }
+    val blocks = remember(bodyText) {
+        if (bodyText.isBlank()) emptyList()
+        else RichMarkdown.fromMarkdown(bodyText).filterNot {
+            it.type == RichMarkdown.BlockType.PARAGRAPH && it.plainText.isBlank()
+        }
+    }
     val entities = remember(bodyText) { CrossAppSyncModule.extractSmartEntities(bodyText) }
 
     Column(
@@ -256,21 +255,27 @@ private fun MarkdownEntityReaderContent(
             )
         } else {
             blocks.forEachIndexed { idx, block ->
-                when (block) {
-                    is MarkdownBlock.Heading -> {
-                        val style = when (block.level) {
+                when (block.type) {
+                    RichMarkdown.BlockType.H1,
+                    RichMarkdown.BlockType.H2,
+                    RichMarkdown.BlockType.H3,
+                    RichMarkdown.BlockType.H4,
+                    RichMarkdown.BlockType.H5,
+                    RichMarkdown.BlockType.H6 -> {
+                        val style = when (block.type.headingLevel) {
                             1 -> MaterialTheme.typography.headlineSmall
                             2 -> MaterialTheme.typography.titleLarge
-                            else -> MaterialTheme.typography.titleMedium
+                            3 -> MaterialTheme.typography.titleMedium
+                            else -> MaterialTheme.typography.titleSmall
                         }
                         Text(
-                            text = renderInlineMarkdown(block.text),
-                            style = style.copy(fontFamily = EditorialSerifFont),
+                            text = renderInlineSpans(block.spans),
+                            style = style.copy(fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(top = if (idx == 0) 0.dp else 6.dp),
                         )
                     }
-                    is MarkdownBlock.Quote -> {
+                    RichMarkdown.BlockType.QUOTE -> {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -283,17 +288,18 @@ private fun MarkdownEntityReaderContent(
                                 modifier = Modifier
                                     .width(4.dp)
                                     .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .background(MaterialTheme.colorScheme.primary),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = renderInlineMarkdown(block.text),
+                                text = renderInlineSpans(block.spans),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    is MarkdownBlock.CodeBlock -> {
+                    RichMarkdown.BlockType.CODE -> {
+                        val codeText = block.plainText
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -313,7 +319,7 @@ private fun MarkdownEntityReaderContent(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                         IconButton(
-                                            onClick = { onCopySnippet(block.code) },
+                                            onClick = { onCopySnippet(codeText) },
                                             modifier = Modifier.testTag("copy_snippet_$idx"),
                                         ) {
                                             Icon(
@@ -325,16 +331,18 @@ private fun MarkdownEntityReaderContent(
                                     }
                                 }
                                 Text(
-                                    text = block.code,
+                                    text = codeText,
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = EditorialMonoFont),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
                     }
-                    is MarkdownBlock.Bullet -> {
+                    RichMarkdown.BlockType.BULLET -> {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent * 18).dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text(
@@ -344,16 +352,66 @@ private fun MarkdownEntityReaderContent(
                                 modifier = Modifier.padding(end = 10.dp),
                             )
                             Text(
-                                text = renderInlineMarkdown(block.text),
+                                text = renderInlineSpans(block.spans),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
-                    is MarkdownBlock.Table -> MarkdownTable(block.rows)
-                    is MarkdownBlock.Paragraph -> {
+                    RichMarkdown.BlockType.NUMBERED -> {
+                        val num = RichMarkdown.displayNumberAt(blocks, idx)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent * 18).dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "$num.",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            Text(
+                                text = renderInlineSpans(block.spans),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    RichMarkdown.BlockType.TASK_OPEN,
+                    RichMarkdown.BlockType.TASK_DONE -> {
+                        val done = block.type == RichMarkdown.BlockType.TASK_DONE
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent * 18).dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (done) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                contentDescription = if (done) "Completed task" else "Open task",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = renderInlineSpans(block.spans, forceStrike = done),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    RichMarkdown.BlockType.DIVIDER -> {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                    RichMarkdown.BlockType.TABLE -> MarkdownTable(block.rows)
+                    RichMarkdown.BlockType.PARAGRAPH -> {
                         Text(
-                            text = renderInlineMarkdown(block.text),
+                            text = renderInlineSpans(block.spans),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -449,28 +507,28 @@ private fun EntityActionChips(
 
 /** A Markdown table: header row in bold, scrolls sideways when wide. */
 @Composable
-private fun MarkdownTable(rows: List<List<String>>) {
+internal fun MarkdownTable(rows: List<List<String>>) {
     val cols = rows.maxOfOrNull { it.size } ?: 0
-    androidx.compose.foundation.layout.Box(
+    Box(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+            .horizontalScroll(rememberScrollState())
             .testTag("markdown_table"),
     ) {
         Column(
-            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
         ) {
             rows.forEachIndexed { r, row ->
                 Row(
                     Modifier.background(
-                        if (r == 0) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent,
+                        if (r == 0) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
                     ),
                 ) {
                     (0 until cols).forEach { c ->
                         Text(
                             text = renderInlineMarkdown(row.getOrElse(c) { "" }),
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (r == 0) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
+                            fontWeight = if (r == 0) FontWeight.SemiBold else null,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .widthIn(min = 72.dp, max = 220.dp)
@@ -478,7 +536,7 @@ private fun MarkdownTable(rows: List<List<String>>) {
                         )
                     }
                 }
-                if (r < rows.lastIndex) androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (r < rows.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }

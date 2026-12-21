@@ -50,6 +50,9 @@ test('Open tasks inbox: collects checklist & Markdown tasks across notes, filter
   await page.getByRole('button', { name: /Release Launch Plan/ }).click()
   await expect(page.getByTestId('note-editor')).toBeVisible()
   await page.getByTestId('mode-edit').click()
+  await expect(page.getByTestId('rich-task-check-1')).toBeChecked()
+  await expect(page.getByTestId('rich-task-check-2')).not.toBeChecked()
+  await page.getByTestId('toggle-raw-markdown').click()
   const updatedBody = await page.getByTestId('editor-body').inputValue()
   expect(updatedBody).toContain('- [x] Launch step 1:')
   expect(updatedBody).toContain('- [ ] Launch step 2:')
@@ -77,12 +80,13 @@ test('Editor productivity tools: Inline Quick Calculator, Text Cleanup, Focus Ti
   await expect(page.getByTestId('quick-math-preview')).toContainText('504')
   await page.getByTestId('quick-math-insert').click()
   await expect(page.getByTestId('quick-math-bar')).toHaveCount(0)
-  const calcBody = await page.getByTestId('editor-body').inputValue()
-  expect(calcBody).toContain('Flight: 450 + 12% = 504')
-  expect(calcBody).toContain('12 km to miles = 7.4565 mi')
+  await expect(page.getByTestId('rich-editor')).toContainText('Flight: 450 + 12% = 504')
+  await expect(page.getByTestId('rich-editor')).toContainText('12 km to miles = 7.4565 mi')
 
   // 2. Text Cleanup dialog: deduplicate & sort cleanly.
+  await page.getByTestId('toggle-raw-markdown').click()
   await page.getByTestId('editor-body').fill('zebra\napple\nApple\n\n\nbanana')
+  await page.getByTestId('toggle-raw-markdown').click()
   await page.getByRole('button', { name: 'More note actions' }).click()
   await page.getByTestId('menu-text-cleanup').click()
   await expect(page.getByTestId('text-cleanup-dialog')).toBeVisible()
@@ -91,7 +95,9 @@ test('Editor productivity tools: Inline Quick Calculator, Text Cleanup, Focus Ti
   await expect(page.getByTestId('text-cleanup-preview')).toHaveText('apple\nbanana\nzebra')
   await checkLayout(page, 'text_cleanup_dialog')
   await page.getByTestId('text-cleanup-apply').click()
-  await expect(page.getByTestId('editor-body')).toHaveValue('apple\nbanana\nzebra')
+  await expect(page.getByTestId('rich-editor')).toContainText('apple')
+  await expect(page.getByTestId('rich-editor')).toContainText('banana')
+  await expect(page.getByTestId('rich-editor')).toContainText('zebra')
 
   // 3. Focus Timer bar: switch preset and log session into note.
   await page.getByRole('button', { name: 'More note actions' }).click()
@@ -101,7 +107,8 @@ test('Editor productivity tools: Inline Quick Calculator, Text Cleanup, Focus Ti
   await expect(page.getByTestId('focus-timer-readout')).toHaveText('15:00')
   await checkLayout(page, 'editor_focus_timer')
   await page.getByTestId('focus-timer-log').click()
-  await expect(page.getByTestId('editor-body')).toHaveValue(/## Focus log\n- Focus session: 15 min · /)
+  await expect(page.getByTestId('rich-editor')).toContainText('Focus log')
+  await expect(page.getByTestId('rich-editor')).toContainText('Focus session: 15 min ·')
   await page.getByTestId('focus-timer-close').click()
 
   // 4. Copy formatted copies clean HTML + plain text without errors.

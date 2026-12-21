@@ -28,6 +28,7 @@ import { PasswordDialog, PinDialog } from './VaultScreens'
 import { isAbsolutelyEmpty } from '../domain/capture'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
 import { QuickPeekDialog } from './knowledgeTools'
+import { RichLinkDialog, RichMarkdownEditor, RichNoteLinkDialog, type RichEditorHandle, type RichToolbarState } from './RichMarkdownEditor'
 import { DOCUMENT_ACCEPT, extractText } from '../docText'
 import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
 
@@ -94,6 +95,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const [refNoteId, setRefNoteId] = useState<string | null>(null)
   const [refMobileOpen, setRefMobileOpen] = useState(false)
   const [peekNote, setPeekNote] = useState<Note | null>(null)
+  const [rawMarkdown, setRawMarkdown] = useState(false)
+  const [richLinkOpen, setRichLinkOpen] = useState(false)
+  const [richNoteLinkOpen, setRichNoteLinkOpen] = useState(false)
+  const [richTableBlockId, setRichTableBlockId] = useState<string | null>(null)
+  const [richBar, setRichBar] = useState<RichToolbarState>({ activeType: 'PARAGRAPH', activeMarks: [], activeLinkUrl: null, selectedText: '' })
+  const richRef = useRef<RichEditorHandle>(null)
   const [dismissedMath, setDismissedMath] = useState<Set<string>>(() => new Set())
   const splitWide = useMediaQuery('(min-width: 1024px)')
   const refNote = refNoteId ? store.displayNotes().find((n) => n.id === refNoteId && !n.isTrashed && !isPrivate(n)) ?? null : null
@@ -158,8 +165,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   // A new note starts with the cursor in its text (or its first list item).
   useEffect(() => {
     if (!freshNotes.has(id)) return
-    const el = initial.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current
-    el?.focus()
+    if (initial.noteType === 'CHECKLIST') document.querySelector<HTMLTextAreaElement>('.cl-item textarea')?.focus()
+    else if (!rawMarkdown) richRef.current?.focus()
+    else bodyRef.current?.focus()
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Changes that arrive from sync while the note is open and unchanged here.
@@ -274,7 +282,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         })
         return
       }
-      const typing = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT'
+      const typing = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable
       if (e.key === 'Escape') { e.preventDefault(); if (mode === 'edit') void toRead(); else void close() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo() }
@@ -425,6 +433,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return
     }
+    if (hit.field.kind === 'body' && !rawMarkdown) {
+      document.querySelector('[data-testid="rich-editor"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return
+    }
     const el = hit.field.kind === 'title' ? titleRef.current : hit.field.kind === 'body' ? bodyRef.current : document.querySelector<HTMLTextAreaElement>(`textarea[data-item-id="${hit.field.id}"]`)
     if (!el) return
     el.focus()
@@ -463,6 +475,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const saveTable = (rows: string[][]) => {
     const t = tableEdit
     if (!t) return
+    if (modeRef.current === 'edit' && !rawMarkdown && (richTableBlockId != null || t.index == null)) {
+      richRef.current?.insertOrUpdateTable(rows, richTableBlockId)
+      setRichTableBlockId(null)
+      setTableEdit(null)
+      return
+    }
     if (t.index == null) {
       const at = bodyRef.current?.selectionEnd ?? draftRef.current.body.length
       const r = insertTable(draftRef.current.body, at, rows)
@@ -475,6 +493,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         else void commit({ body }, { recordVersion: true, label: 'Edited a table' })
       }
     }
+    setRichTableBlockId(null)
     setTableEdit(null)
   }
   const deleteTable = () => {
@@ -650,8 +669,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               onMouseDown={(e) => e.preventDefault()}
               onClick={async () => {
                 const b = bodyRef.current
-                const sel = mode === 'edit' && b && document.activeElement === b && b.selectionEnd > b.selectionStart
-                  ? { start: b.selectionStart, end: b.selectionEnd, text: b.value.slice(b.selectionStart, b.selectionEnd) } : null
+                const sel = mode === 'edit'
+                  ? (!rawMarkdown
+                    ? richRef.current?.getSelectionInfo() ?? null
+                    : (b && document.activeElement === b && b.selectionEnd > b.selectionStart
+                      ? { start: b.selectionStart, end: b.selectionEnd, text: b.value.slice(b.selectionStart, b.selectionEnd) } : null))
+                  : null
                 await save()
                 setAiOpen({ selection: sel })
               }}><Icon name="sparkle" /></button>
@@ -671,7 +694,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
               spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
               onChange={(e) => edit({ title: typed(draft.title, e.target.value) })}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (draft.noteType === 'CHECKLIST' ? document.querySelector<HTMLTextAreaElement>('.cl-item textarea') : bodyRef.current)?.focus() } }} />
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (draft.noteType === 'CHECKLIST') document.querySelector<HTMLTextAreaElement>('.cl-item textarea')?.focus(); else if (!rawMarkdown) richRef.current?.focus(); else bodyRef.current?.focus() } }} />
           ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title">{draft.title}</h1> : null}
 
           {live?.conflict && (
@@ -767,6 +790,19 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
           {draft.noteType === 'TEXT' || draft.body.trim() ? (
             mode === 'edit' ? (
+              !rawMarkdown ? (
+                <RichMarkdownEditor
+                  ref={richRef}
+                  value={draft.body}
+                  onChange={(md, group = true) => edit({ body: md }, group)}
+                  draft={draft}
+                  allNotes={allNotes}
+                  spellCheck={settings.spellCheck}
+                  autoCapitalize={settings.autoCapitalize}
+                  onEditTable={(blockId, rows) => { setRichTableBlockId(blockId); setTableEdit({ index: -1, rows }) }}
+                  onToolbarState={setRichBar}
+                />
+              ) : (
               <div style={{ position: 'relative' }}>
                 <textarea ref={bodyRef} className="editor-body" placeholder="Note  ·  Markdown supported, [[ to link a note" value={draft.body} aria-label="Note text" data-testid="editor-body"
                   spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
@@ -805,6 +841,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   </div>
                 )}
               </div>
+              )
             ) : draft.body.trim() ? (
               <div data-testid="read-body">
                 <Markdown text={draft.body} onOpenLink={openLink} onCopy={(code) => copyText(code, 'Copied')}
@@ -908,33 +945,74 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         </div>
 
         {mode === 'edit' && draft.noteType === 'TEXT' && (
-          <div className="format-bar" role="toolbar" aria-label="Formatting">
-            <button type="button" className="chip" onClick={() => wrapSelection('## ', '', true)}>H2</button>
-            <button type="button" className="chip" onClick={() => wrapSelection('**')}><strong>Bold</strong></button>
-            <button type="button" className="chip" onClick={() => wrapSelection('*')}><em>Italic</em></button>
-            <button type="button" className="chip" onClick={() => wrapSelection('> ', '', true)}>Quote</button>
-            <button type="button" className="chip" onClick={() => wrapSelection('`')}>Code</button>
-            <button type="button" className="chip" data-testid="format-code-block" onClick={() => {
-              const el = bodyRef.current
-              if (!el) return
-              const r = insertCodeBlock(el.value, el.selectionStart, el.selectionEnd)
-              edit({ body: r.body }, false)
-              requestAnimationFrame(() => { el.focus(); el.setSelectionRange(r.selStart, r.selEnd) })
-            }}><Icon name="code" size={16} />Code block</button>
-            <button type="button" className="chip" data-testid="format-table" onClick={() => setTableEdit(tableAtCursor >= 0 ? { index: tableAtCursor, rows: tables[tableAtCursor].rows } : { index: null, rows: blankTable(2, 3) })}>
-              <Icon name="table" size={16} />{tableAtCursor >= 0 ? 'Edit table' : 'Table'}
-            </button>
-            <button type="button" className="chip" onClick={() => wrapSelection('- ', '', true)}>Bullet</button>
-            <button type="button" className="chip" onClick={() => wrapSelection('- [ ] ', '', true)}>Task</button>
-            <button type="button" className="chip" onClick={() => {
-              const el = bodyRef.current
-              const selected = el ? el.value.slice(el.selectionStart, el.selectionEnd).trim() : ''
-              if (selected && noteAlreadyLinks(draftRef.current, selected)) {
-                store.toast('Already linked')
-                return
-              }
-              wrapSelection('[[', ']]')
-            }}>Note link</button>
+          <div className="format-bar" role="toolbar" aria-label="Formatting" data-testid="rich-format-bar">
+            {!rawMarkdown ? (
+              <>
+                <button type="button" className={`chip${richBar.activeMarks.includes('BOLD') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('BOLD')} title="Bold (Ctrl+B)" data-testid="format-bold" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('BOLD')}><strong>B</strong></button>
+                <button type="button" className={`chip${richBar.activeMarks.includes('ITALIC') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('ITALIC')} title="Italic (Ctrl+I)" data-testid="format-italic" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('ITALIC')}><em>I</em></button>
+                <button type="button" className={`chip${richBar.activeMarks.includes('UNDERLINE') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('UNDERLINE')} title="Underline (Ctrl+U)" data-testid="format-underline" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('UNDERLINE')}><u>U</u></button>
+                <button type="button" className={`chip${richBar.activeMarks.includes('STRIKE') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('STRIKE')} title="Strikethrough (Ctrl+Shift+X)" data-testid="format-strike" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('STRIKE')}><del>S</del></button>
+                <button type="button" className={`chip${richBar.activeMarks.includes('HIGHLIGHT') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('HIGHLIGHT')} title="Highlight (Ctrl+Shift+H)" data-testid="format-highlight" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('HIGHLIGHT')}>Highlight</button>
+                <button type="button" className={`chip${richBar.activeMarks.includes('CODE') ? ' selected' : ''}`} aria-pressed={richBar.activeMarks.includes('CODE')} title="Inline code (Ctrl+E)" data-testid="format-inline-code" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleMark('CODE')}>Code</button>
+                <button type="button" className={`chip${richBar.activeLinkUrl ? ' selected' : ''}`} aria-pressed={Boolean(richBar.activeLinkUrl)} title="Insert or edit link" data-testid="format-link" onMouseDown={(e) => e.preventDefault()} onClick={() => setRichLinkOpen(true)}>Link</button>
+                <button type="button" className={`chip${richBar.activeType === 'H1' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'H1'} data-testid="format-h1" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('H1')}>H1</button>
+                <button type="button" className={`chip${richBar.activeType === 'H2' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'H2'} data-testid="format-h2" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('H2')}>H2</button>
+                <button type="button" className={`chip${richBar.activeType === 'H3' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'H3'} data-testid="format-h3" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('H3')}>H3</button>
+                <button type="button" className={`chip${richBar.activeType === 'H4' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'H4'} data-testid="format-h4" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('H4')}>H4</button>
+                <button type="button" className={`chip${richBar.activeType === 'BULLET' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'BULLET'} data-testid="format-bullet" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('BULLET')}>Bullet</button>
+                <button type="button" className={`chip${richBar.activeType === 'NUMBERED' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'NUMBERED'} data-testid="format-numbered" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('NUMBERED')}>1. List</button>
+                <button type="button" className={`chip${richBar.activeType === 'TASK_OPEN' || richBar.activeType === 'TASK_DONE' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'TASK_OPEN' || richBar.activeType === 'TASK_DONE'} data-testid="format-task" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('TASK_OPEN')}>Task</button>
+                <button type="button" className={`chip${richBar.activeType === 'QUOTE' ? ' selected' : ''}`} aria-pressed={richBar.activeType === 'QUOTE'} data-testid="format-quote" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.toggleBlock('QUOTE')}>Quote</button>
+                <button type="button" className={`chip${richBar.activeType === 'CODE' ? ' selected' : ''}`} data-testid="format-code-block" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.insertCodeBlock()}><Icon name="code" size={16} />Code block</button>
+                <button type="button" className="chip" data-testid="format-table" onMouseDown={(e) => e.preventDefault()} onClick={() => { setRichTableBlockId(null); setTableEdit({ index: null, rows: blankTable(2, 3) }) }}><Icon name="table" size={16} />Table</button>
+                <button type="button" className="chip" data-testid="format-divider" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.insertDivider()}>Divider</button>
+                <button type="button" className="chip" data-testid="format-indent" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.indent(1)}>Indent</button>
+                <button type="button" className="chip" data-testid="format-outdent" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.indent(-1)}>Outdent</button>
+                <button type="button" className="chip" data-testid="format-note-link" onMouseDown={(e) => e.preventDefault()} onClick={() => {
+                  const sel = richBar.selectedText.trim()
+                  if (sel) {
+                    if (normalizeTitle(sel) === normalizeTitle(draftRef.current.title)) { store.toast('Cannot link a note to itself'); return }
+                    if (noteAlreadyLinks(draftRef.current, sel)) { store.toast('Already linked'); return }
+                  }
+                  setRichNoteLinkOpen(true)
+                }}>Note link</button>
+                <button type="button" className="chip" data-testid="format-clear" onMouseDown={(e) => e.preventDefault()} onClick={() => richRef.current?.clearFormatting()}>Clear</button>
+                <button type="button" className="chip" data-testid="toggle-raw-markdown" onMouseDown={(e) => e.preventDefault()} onClick={() => setRawMarkdown(true)}>Markdown</button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="chip selected" data-testid="toggle-raw-markdown" onClick={() => setRawMarkdown(false)}>Rich text</button>
+                <button type="button" className="chip" onClick={() => wrapSelection('## ', '', true)}>H2</button>
+                <button type="button" className="chip" onClick={() => wrapSelection('**')}><strong>Bold</strong></button>
+                <button type="button" className="chip" onClick={() => wrapSelection('*')}><em>Italic</em></button>
+                <button type="button" className="chip" onClick={() => wrapSelection('<u>', '</u>')}><u>Underline</u></button>
+                <button type="button" className="chip" onClick={() => wrapSelection('~~')}><del>Strike</del></button>
+                <button type="button" className="chip" onClick={() => wrapSelection('==')}>Highlight</button>
+                <button type="button" className="chip" onClick={() => wrapSelection('> ', '', true)}>Quote</button>
+                <button type="button" className="chip" onClick={() => wrapSelection('`')}>Code</button>
+                <button type="button" className="chip" data-testid="format-code-block" onClick={() => {
+                  const el = bodyRef.current
+                  if (!el) return
+                  const r = insertCodeBlock(el.value, el.selectionStart, el.selectionEnd)
+                  edit({ body: r.body }, false)
+                  requestAnimationFrame(() => { el.focus(); el.setSelectionRange(r.selStart, r.selEnd) })
+                }}><Icon name="code" size={16} />Code block</button>
+                <button type="button" className="chip" data-testid="format-table" onClick={() => setTableEdit(tableAtCursor >= 0 ? { index: tableAtCursor, rows: tables[tableAtCursor].rows } : { index: null, rows: blankTable(2, 3) })}>
+                  <Icon name="table" size={16} />{tableAtCursor >= 0 ? 'Edit table' : 'Table'}
+                </button>
+                <button type="button" className="chip" onClick={() => wrapSelection('- ', '', true)}>Bullet</button>
+                <button type="button" className="chip" onClick={() => wrapSelection('- [ ] ', '', true)}>Task</button>
+                <button type="button" className="chip" onClick={() => {
+                  const el = bodyRef.current
+                  const selected = el ? el.value.slice(el.selectionStart, el.selectionEnd).trim() : ''
+                  if (selected && noteAlreadyLinks(draftRef.current, selected)) {
+                    store.toast('Already linked')
+                    return
+                  }
+                  wrapSelection('[[', ']]')
+                }}>Note link</button>
+              </>
+            )}
           </div>
         )}
 
@@ -1064,7 +1142,27 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         setPanel(null)
         if (copyId) store.toast('The other version is saved as a separate note', { label: 'Open', run: () => openNote(copyId) })
       }} />}
-      {tableEdit && <TableDialog initial={tableEdit.rows} onClose={() => setTableEdit(null)} onSave={saveTable} onDelete={tableEdit.index != null ? deleteTable : undefined} />}
+      {tableEdit && <TableDialog initial={tableEdit.rows} onClose={() => { setRichTableBlockId(null); setTableEdit(null) }} onSave={saveTable} onDelete={tableEdit.index != null && tableEdit.index >= 0 ? deleteTable : undefined} />}
+      {richLinkOpen && (
+        <RichLinkDialog
+          initialLabel={richBar.selectedText}
+          initialUrl={richBar.activeLinkUrl}
+          onApply={(url, label) => { setRichLinkOpen(false); richRef.current?.applyLink(url, label) }}
+          onClose={() => setRichLinkOpen(false)}
+        />
+      )}
+      {richNoteLinkOpen && (
+        <RichNoteLinkDialog
+          allNotes={allNotes}
+          draft={draft}
+          onPick={(title) => {
+            setRichNoteLinkOpen(false)
+            if (noteAlreadyLinks(draftRef.current, title)) store.toast('Already linked')
+            else richRef.current?.insertNoteLink(title)
+          }}
+          onClose={() => setRichNoteLinkOpen(false)}
+        />
+      )}
       {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
       {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {googlePhotos && <GooglePhotosDialog onClose={() => setGooglePhotos(false)} onFiles={(files) => addFiles(files)} />}

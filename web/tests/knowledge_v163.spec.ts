@@ -117,6 +117,9 @@ test('Reusable text snippets: manage in Templates -> Snippets and insert mid-not
   await checkLayout(page, 'slash_snippets_dialog')
   await page.locator('.snippet-pick-row').filter({ hasText: 'Home address' }).click()
 
-  await expect(body).toHaveValue('Ship package to:\n42 Paper Street, Pune 411001')
+  await expect(page.getByTestId('rich-editor')).toContainText('Ship package to:')
+  await expect(page.getByTestId('rich-editor')).toContainText('42 Paper Street, Pune 411001')
+  await page.getByTestId('toggle-raw-markdown').click()
+  await expect(page.getByTestId('editor-body')).toHaveValue('Ship package to:\n42 Paper Street, Pune 411001')
   await page.getByTestId('editor-back').click()
 })

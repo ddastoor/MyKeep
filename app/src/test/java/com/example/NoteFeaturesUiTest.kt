@@ -145,7 +145,7 @@ class NoteFeaturesUiTest {
         waitForTag("link_suggestion_0")
         composeRule.onNodeWithTag("link_suggestion_0").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("note_body_input").assertTextContains("Shop from [[Grocery List]]")
+        composeRule.onNodeWithTag("note_body_input").assertTextContains("Shop from Grocery List")
         composeRule.onNodeWithTag("link_suggestions").assertDoesNotExist()
 
         composeRule.onNodeWithTag("mode_toggle_read").performClick()

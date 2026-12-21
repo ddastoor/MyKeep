@@ -78,6 +78,8 @@ test('prevents duplicate and self note links from Insights and autocomplete', as
 
   // Switch to EDIT mode and confirm [[Goa hotel]] was inserted once and cannot be duplicated via [[ autocomplete or formatting bar.
   await page.getByTestId('mode-edit').click()
+  await expect(page.getByTestId('rich-editor').locator('.rich-note-link')).toContainText('Goa hotel')
+  await page.getByTestId('toggle-raw-markdown').click()
   const body = page.getByTestId('editor-body')
   const val = await body.inputValue()
   expect(val.match(/\[\[Goa hotel]]/g)).toHaveLength(1)

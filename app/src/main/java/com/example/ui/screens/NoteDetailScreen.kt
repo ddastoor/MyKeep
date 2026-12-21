@@ -198,6 +198,11 @@ import com.example.ui.components.FocusModeEditor
 import com.example.ui.components.LinkingBodyField
 import com.example.ui.components.NoteConnectionsSection
 import com.example.ui.components.QuickPeekNoteDialog
+import com.example.ui.components.RichFormattingBar
+import com.example.ui.components.RichLinkDialog
+import com.example.ui.components.RichMarkdownEditor
+import com.example.ui.components.RichNoteLinkPickerDialog
+import com.example.ui.components.rememberRichEditorState
 import com.example.ui.components.SmartDateSuggestionCard
 import com.example.ui.components.VersionHistoryDialog
 import com.example.data.local.NoteWithDetails
@@ -409,6 +414,11 @@ private fun NoteDetailContent(
     var showOutline by remember { mutableStateOf(false) }
     // The table being edited: its index in the body (null for a new one) and its cells.
     var tableEditing by remember { mutableStateOf<Pair<Int?, List<List<String>>>?>(null) }
+    var richTableBlockId by remember(noteId) { mutableStateOf<String?>(null) }
+    var rawMarkdownMode by remember(noteId) { mutableStateOf(false) }
+    var showRichLinkDialog by remember(noteId) { mutableStateOf(false) }
+    var showRichNoteLinkDialog by remember(noteId) { mutableStateOf(false) }
+    val richEditorState = rememberRichEditorState(bodyDraft)
     var showConflict by remember { mutableStateOf(false) }
     // ✨ AI (only when the user has saved an AI key): the sheet, and the selected part of the text.
     val aiKeyState by viewModel.aiKeys.state.collectAsStateWithLifecycle()
@@ -1371,37 +1381,21 @@ private fun NoteDetailContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.navigationBarsPadding()) {
-                    // Markdown formatting quick bar when in EDIT mode + Text note
+                    // Rich text formatting toolbar when in EDIT mode + Text note
                     if (mode == NoteInteractionMode.EDIT && noteTypeDraft == NoteType.TEXT) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            AssistChip(
-                                onClick = { tableEditing = null to EditingTools.blankTable(3, 3) },
-                                label = { Text("Table", style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag("format_table"),
-                            )
-                            listOf(
-                                "H2" to "\n## ",
-                                "Bold" to "**bold**",
-                                "Italic" to "*italic*",
-                                "Quote" to "\n> ",
-                                "Code" to "\n```\n\n```",
-                                "Bullet" to "\n- ",
-                            ).forEach { (label, snippet) ->
-                                AssistChip(
-                                    onClick = {
-                                        pushUndoState()
-                                        bodyDraft += snippet
-                                    },
-                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                )
-                            }
-                        }
+                        RichFormattingBar(
+                            richState = richEditorState,
+                            rawMarkdownMode = rawMarkdownMode,
+                            onToggleRawMode = { rawMarkdownMode = !rawMarkdownMode },
+                            onPushUndo = ::pushUndoState,
+                            onOpenLinkDialog = { showRichLinkDialog = true },
+                            onOpenNoteLinkDialog = { showRichNoteLinkDialog = true },
+                            onOpenNewTable = {
+                                richTableBlockId = null
+                                tableEditing = null to EditingTools.blankTable(3, 3)
+                            },
+                            onRawSnippet = { snippet -> bodyDraft += snippet },
+                        )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
@@ -2002,7 +1996,7 @@ private fun NoteDetailContent(
                             onOpenNoteLink = ::openLinkTarget,
                         )
                     }
-                } else {
+                } else if (rawMarkdownMode) {
                     LinkingBodyField(
                         value = bodyDraft,
                         onValueChange = {
@@ -2026,6 +2020,35 @@ private fun NoteDetailContent(
                         },
                         slashSnippets = slashSnippets,
                         onSaveSnippet = viewModel::saveSnippet,
+                    )
+                } else {
+                    RichMarkdownEditor(
+                        state = richEditorState,
+                        value = bodyDraft,
+                        onValueChange = {
+                            pushUndoState()
+                            bodyDraft = it
+                        },
+                        allNotes = allNotes,
+                        currentNoteId = noteId,
+                        currentNoteTitle = titleDraft,
+                        checklistTexts = checklistDraft.map { it.text },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+                            autoCorrectEnabled = homeState.preferences.spellCheck,
+                        ),
+                        onEditTable = { blockId, rows ->
+                            richTableBlockId = blockId
+                            tableEditing = -1 to rows
+                        },
+                        slashTemplates = slashTemplates.map { t ->
+                            t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
+                                .filter { it.isNotBlank() }.joinToString("\n")
+                        },
+                        slashSnippets = slashSnippets,
+                        onSaveSnippet = viewModel::saveSnippet,
+                        onSelectionChange = { bodySelection = it },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -2347,14 +2370,53 @@ private fun NoteDetailContent(
             initial = rows,
             isNew = index == null,
             onSave = { edited ->
+                val targetBlockId = richTableBlockId
+                richTableBlockId = null
                 tableEditing = null
                 if (mode != NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.EDIT)
                 pushUndoState()
-                val existing = index?.let { EditingTools.findTables(bodyDraft).getOrNull(it) }
-                bodyDraft = if (existing != null) EditingTools.replaceTable(bodyDraft, existing, edited)
-                else EditingTools.appendBlock(bodyDraft, EditingTools.tableToMarkdown(edited))
+                if (!rawMarkdownMode && (targetBlockId != null || index == null)) {
+                    richEditorState.insertOrUpdateTable(edited, blockId = targetBlockId)
+                } else {
+                    val existing = index?.takeIf { it >= 0 }?.let { EditingTools.findTables(bodyDraft).getOrNull(it) }
+                    bodyDraft = if (existing != null) EditingTools.replaceTable(bodyDraft, existing, edited)
+                    else EditingTools.appendBlock(bodyDraft, EditingTools.tableToMarkdown(edited))
+                }
             },
-            onDismiss = { tableEditing = null },
+            onDismiss = {
+                richTableBlockId = null
+                tableEditing = null
+            },
+        )
+    }
+    if (showRichLinkDialog) {
+        RichLinkDialog(
+            initialLabel = richEditorState.selectedPlainText,
+            initialUrl = richEditorState.activeLinkUrl,
+            onApply = { url, label ->
+                showRichLinkDialog = false
+                pushUndoState()
+                richEditorState.applyLink(url, label)
+            },
+            onDismiss = { showRichLinkDialog = false },
+        )
+    }
+    if (showRichNoteLinkDialog) {
+        RichNoteLinkPickerDialog(
+            notes = allNotes,
+            currentNoteId = noteId,
+            currentNoteTitle = titleDraft,
+            linkedTitles = NoteLinks.linkedTitleKeys(bodyDraft, checklistDraft.map { it.text }),
+            onPick = { pickedTitle ->
+                showRichNoteLinkDialog = false
+                if (NoteLinks.alreadyLinked(bodyDraft, checklistDraft.map { it.text }, pickedTitle, titleDraft)) {
+                    viewModel.emitMessage("Already linked")
+                } else {
+                    pushUndoState()
+                    richEditorState.insertNoteLink(pickedTitle)
+                }
+            },
+            onDismiss = { showRichNoteLinkDialog = false },
         )
     }
     if (showConflict && conflictOther != null) {

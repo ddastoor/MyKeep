@@ -3,6 +3,7 @@
 import { Fragment, type ReactNode } from 'react'
 import { Icon } from './Icon'
 import { splitRow } from '../domain/editing'
+import { parseInlineSpans } from '../domain/richMarkdown'
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/
 const TABLE_DIVIDER = /^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/
@@ -65,36 +66,53 @@ export function parseBlocks(raw: string): Block[] {
   return out
 }
 
-const INLINE = /(\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_|~~[^~]+~~|`[^`]+`|\[\[[^[\]\n]+]]|\[[^\]]+]\((?:https?:\/\/|mailto:)[^)\s]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g
+const BARE_URL = /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g
 
-export function Inline({ text, onOpenLink, plain }: { text: string; onOpenLink?: (title: string) => void; plain?: boolean }) {
+function linkifyBareUrls(text: string, plain?: boolean): ReactNode[] {
   const parts: ReactNode[] = []
   let last = 0
   let key = 0
-  for (const m of text.matchAll(INLINE)) {
+  for (const m of text.matchAll(BARE_URL)) {
     if (m.index > last) parts.push(text.slice(last, m.index))
-    const s = m[0]
-    if (s.startsWith('**') || s.startsWith('__')) parts.push(<strong key={key++}>{s.slice(2, -2)}</strong>)
-    else if (s.startsWith('~~')) parts.push(<del key={key++}>{s.slice(2, -2)}</del>)
-    else if (s.startsWith('`')) parts.push(<code key={key++} className="md-inline-code">{s.slice(1, -1)}</code>)
-    else if (plain && (s.startsWith('[') || s.startsWith('http'))) {
-      parts.push(<span key={key++} className="md-plain-link">{s.startsWith('[[') ? s.slice(2, -2) : s.startsWith('[') ? /^\[([^\]]+)]/.exec(s)![1] : s}</span>)
-    } else if (s.startsWith('[[')) {
-      const title = s.slice(2, -2).trim()
-      parts.push(
-        <button key={key++} type="button" className="md-note-link" onClick={(e) => { e.stopPropagation(); onOpenLink?.(title) }}>
-          {title}
-        </button>,
-      )
-    } else if (s.startsWith('[')) {
-      const mm = /^\[([^\]]+)]\(([^)]+)\)$/.exec(s)!
-      parts.push(<a key={key++} href={mm[2]} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{mm[1]}</a>)
-    } else if (s.startsWith('http')) parts.push(<a key={key++} href={s} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{s}</a>)
-    else parts.push(<em key={key++}>{s.slice(1, -1)}</em>)
-    last = m.index + s.length
+    const url = m[0]
+    if (plain) parts.push(<span key={`u${key++}`} className="md-plain-link">{url}</span>)
+    else parts.push(<a key={`u${key++}`} href={url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{url}</a>)
+    last = m.index + url.length
   }
   if (last < text.length) parts.push(text.slice(last))
-  return <>{parts.map((p, i) => (typeof p === 'string' ? <Fragment key={`t${i}`}>{p}</Fragment> : p))}</>
+  return parts
+}
+
+export function Inline({ text, onOpenLink, plain }: { text: string; onOpenLink?: (title: string) => void; plain?: boolean }) {
+  const spans = parseInlineSpans(text)
+  return (
+    <>
+      {spans.map((s, i) => {
+        if (s.noteLink) {
+          if (plain) return <span key={i} className="md-plain-link">{s.text}</span>
+          return (
+            <button key={i} type="button" className="md-note-link" onClick={(e) => { e.stopPropagation(); onOpenLink?.(s.noteLink!) }}>
+              {s.text}
+            </button>
+          )
+        }
+        const marks = new Set(s.marks)
+        let node: ReactNode = s.linkUrl || marks.has('CODE') ? s.text : linkifyBareUrls(s.text, plain)
+        if (marks.has('CODE')) node = <code className="md-inline-code">{node}</code>
+        if (marks.has('BOLD')) node = <strong>{node}</strong>
+        if (marks.has('ITALIC')) node = <em>{node}</em>
+        if (marks.has('UNDERLINE')) node = <u>{node}</u>
+        if (marks.has('STRIKE')) node = <del>{node}</del>
+        if (marks.has('HIGHLIGHT')) node = <mark className="md-mark">{node}</mark>
+        if (s.linkUrl) {
+          node = plain
+            ? <span className="md-plain-link">{node}</span>
+            : <a href={s.linkUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{node}</a>
+        }
+        return <Fragment key={i}>{node}</Fragment>
+      })}
+    </>
+  )
 }
 
 export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, plain }: {
