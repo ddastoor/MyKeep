@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
 import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, openaiResearchReply, setFetchForTests } from './providers'
-import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, candidates, fromSources, parseDeep, runDeepInsights, snippet } from './deepInsights'
+import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, cached, candidates, clearCache, fromSources, parseDeep, remember, runDeepInsights, snippet } from './deepInsights'
 
 const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
 const off = { mask: false, maskNames: false }
@@ -105,5 +105,71 @@ describe('Deeper insights', () => {
     expect(JSON.stringify(body)).toContain('[phone 1]')
     expect(JSON.stringify(body)).not.toContain('Passport')
     expect(r.masked).toEqual([{ kind: 'phone', value: '+91 98765 43210', token: '[phone 1]' }])
+  })
+
+  it('handles edge cases: sensitive notes, unsafe URLs, multiple code fences, plain-text fallback, caps and cache invalidation', async () => {
+    // URL validation rejects unsafe schemes, empty inputs, and lookalike suffix domains.
+    const src = [{ title: 'www.dell.com', url: 'https://redirect.example/1' }]
+    expect(fromSources('javascript:alert(1)', src)).toBe(false)
+    expect(fromSources('ftp://dell.com/driver', src)).toBe(false)
+    expect(fromSources('data:text/html,hi', src)).toBe(false)
+    expect(fromSources('https://evil-dell.com/phish', src)).toBe(false)
+    expect(fromSources('', src)).toBe(false)
+    expect(fromSources('https://dell.com/ok', [])).toBe(false)
+    expect(fromSources('https://support.dell.com/kb216', src)).toBe(true)
+
+    // Multiple code fences: uses the last JSON block; enforces caps; downgrades incomplete suggestions; falls back link title to host.
+    const c = candidates(me, [beach])
+    const big = {
+      summary: 'Summary text',
+      facts: Array.from({ length: 15 }, (_, i) => ({ label: `L${i}`, value: `V${i}` })),
+      links: [
+        { title: '', url: 'https://dell.com/p1', why: 'a' },
+        { title: 'Dup', url: 'https://dell.com/p1', why: 'dup' },
+        ...Array.from({ length: 8 }, (_, i) => ({ title: `T${i}`, url: `https://dell.com/u${i}`, why: '' })),
+      ],
+      suggestions: [
+        { text: 'Missing todo value', type: 'todo' },
+        { text: 'Missing tag value', type: 'tag' },
+        { text: 'Unknown link note', type: 'link_note', id: 'n99' },
+        { text: 'Valid tip', type: 'tip' },
+        { text: 'Fifth', type: 'tip' },
+        { text: 'Sixth dropped', type: 'tip' },
+      ],
+      tags: ['a', 'b', 'c', 'd'],
+    }
+    const multiFence = '```json\n{"summary":"ignored"}\n```\nFinal:\n```json\n' + JSON.stringify(big) + '\n```'
+    const parsed = parseDeep(multiFence, c, [], src)!
+    expect(parsed.summary).toBe('Summary text')
+    expect(parsed.facts).toHaveLength(12)
+    expect(parsed.links).toHaveLength(6)
+    expect(parsed.links[0].title).toBe('dell.com')
+    expect(parsed.suggestions).toHaveLength(5)
+    expect(parsed.suggestions.slice(0, 3).map((s) => s.type)).toEqual(['tip', 'tip', 'tip'])
+    expect(parsed.tags).toEqual(['a', 'b', 'c'])
+    expect(parseDeep('{broken json', c)).toBeNull()
+    expect(asMarkdown({ facts: [{ label: 'A', value: '1' }], links: [] })).toBe('## From the web\n- **A:** 1')
+
+    // Sensitive note (own password) is also refused before any network request.
+    let calls = 0
+    setFetchForTests((async () => { calls++; return new Response('{}') }) as typeof fetch)
+    await expect(runDeepInsights(cfg, sensitive, [me], [], [], [], off)).rejects.toThrow(/never sent/)
+    expect(calls).toBe(0)
+
+    // Plain-text reply without JSON falls back to summary and still unmasks PII; empty reply throws.
+    setFetchForTests((async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Call [phone 1] for help.' }] } }] }), { status: 200 })) as typeof fetch)
+    const fallback = await runDeepInsights(cfg, me, [me, beach], [], [], [], { mask: true, maskNames: false })
+    expect(fallback.summary).toBe('Call +91 98765 43210 for help.')
+
+    setFetchForTests((async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '   ' }] } }] }), { status: 200 })) as typeof fetch)
+    await expect(runDeepInsights(cfg, me, [me], [], [], [], off)).rejects.toThrow(/empty answer/)
+
+    // Cache invalidates when note.updatedAt changes or clearCache() is called.
+    clearCache()
+    remember(me, fallback)
+    expect(cached(me)).toBe(fallback)
+    expect(cached({ ...me, updatedAt: me.updatedAt + 1 })).toBeNull()
+    clearCache()
+    expect(cached(me)).toBeNull()
   })
 })

@@ -33,4 +33,44 @@ describe('masking personal details', () => {
     expect(r.texts).toEqual(['Ask [name 1] at [email 1]', '[name 1] again: [email 1]'])
     expect(redact(['Ask Ravi Kumar']).texts[0]).toBe('Ask Ravi Kumar')
   })
+
+  it('handles edge cases: empty text, Luhn check, SSN, overlapping names, existing stand-ins and unmask boundaries', () => {
+    expect(redact([])).toEqual({ texts: [], items: [] })
+    expect(redact([''])).toEqual({ texts: [''], items: [] })
+
+    // Already-masked stand-ins are never double-masked, and unknown stand-ins stay intact on unmask.
+    const already = 'Call [phone 1] or mail [email 2]'
+    expect(redact([already])).toEqual({ texts: [already], items: [] })
+    expect(unmask('', [{ kind: 'phone', value: '1234567890', token: '[phone 1]' }])).toBe('')
+    expect(unmask('[phone 99]', [{ kind: 'phone', value: '1234567890', token: '[phone 1]' }])).toBe('[phone 99]')
+    expect(unmask('plain', [])).toBe('plain')
+
+    // Luhn-invalid spaced 16-digit sequence is not misclassified as a card; SSN and ungrouped international + phones are masked.
+    const mixed = 'Bad card 4111-1111-1111-1112, SSN 123-45-6789, UK +44 12345678, IN +91 9876543210, CVV: 908, date 21/12/2026.'
+    const rm = redact([mixed])
+    expect(rm.items.some((i) => i.kind === 'card')).toBe(false)
+    expect(rm.texts[0]).not.toContain('123-45-6789')
+    expect(rm.texts[0]).not.toContain('+44 12345678')
+    expect(rm.texts[0]).not.toContain('+91')
+    expect(rm.texts[0]).not.toContain('9876543210')
+    expect(rm.texts[0]).not.toContain('908')
+    expect(rm.texts[0]).toContain('21/12/2026')
+    expect(unmask(rm.texts[0], rm.items)).toBe(mixed)
+
+    // Overlapping names match longest first; <=2 char names ignored; special regex characters escaped safely.
+    const rn = redact(
+      ['Met Priya Sharma, Priya, Al, and Dr. A+ (Jr.) today.'],
+      ['Priya', 'Priya Sharma', 'Al', 'Dr. A+ (Jr.)'],
+    )
+    expect(rn.texts[0]).toContain('[name 1]')
+    expect(rn.texts[0]).toContain('[name 2]')
+    expect(rn.texts[0]).toContain('Al')
+    expect(rn.texts[0]).not.toContain('Priya')
+    expect(unmask(rn.texts[0], rn.items)).toBe('Met Priya Sharma, Priya, Al, and Dr. A+ (Jr.) today.')
+
+    // Multiple distinct phones get incrementing stand-ins.
+    const rp = redact(['First 9876543210 then 9123456789 then 9876543210'])
+    expect(rp.texts[0]).toBe('First [phone 1] then [phone 2] then [phone 1]')
+    expect(unmask(rp.texts[0], rp.items)).toBe('First 9876543210 then 9123456789 then 9876543210')
+  })
 })

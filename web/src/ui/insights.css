@@ -62,8 +62,10 @@
 .doc-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 var(--sans); max-height: 50vh; overflow: auto; background: var(--surface-container); padding: 10px; border-radius: 8px; }
 
 /* ✨ Deeper insights (AI) inside the Insights panel */
-.deep-insights { border-left: 3px solid var(--primary); padding-left: 10px; }
+.deep-insights { border-left: 3px solid var(--primary); padding-left: 10px; min-width: 0; overflow-wrap: anywhere; }
 .deep-insights .deep-summary { margin: 4px 0 8px; }
+.deep-insights .btn.text.sm { white-space: normal; text-align: left; }
+.deep-insights .dash-list li { overflow-wrap: anywhere; }
 /* Search everywhere: commands, notes and suggestions under the search bar. */
 .search .search-everywhere { left: 0; right: 0; max-width: none; max-height: min(70vh, 560px); overflow-y: auto; }
 /* The bar has its own clear button. */
@@ -76,11 +78,15 @@
 .cmd-group { flex: none; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--outline); font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 .switcher-row.command-row.on .cmd-icon { background: var(--surface); }
 @media (max-width: 520px) { .cmd-group { display: none; } }
-.deep-insights .deep-block { margin-top: 8px; }
-.deep-insights .deep-facts { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 2px 12px; margin: 4px 0; font-size: 14px; }
+.deep-insights .deep-block { margin-top: 8px; min-width: 0; }
+.deep-insights .deep-facts { display: grid; grid-template-columns: minmax(0, min(140px, 42%)) minmax(0, 1fr); gap: 4px 12px; margin: 4px 0; font-size: 14px; }
 .deep-insights .deep-facts > div { display: contents; }
-.deep-insights .deep-facts dt { color: var(--ink-muted); }
-.deep-insights .deep-facts dd { margin: 0; }
-.deep-insights .deep-sources { margin: 4px 0; padding-left: 20px; }
+.deep-insights .deep-facts dt { color: var(--ink-muted); min-width: 0; overflow-wrap: anywhere; }
+.deep-insights .deep-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .deep-insights .deep-facts { grid-template-columns: minmax(0, 1fr); }
+  .deep-insights .deep-facts dd { margin-bottom: 6px; }
+}
+.deep-insights .deep-sources { margin: 4px 0; padding-left: 20px; max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; }
 .deep-insights .deep-sent { white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; font-size: 12px; background: var(--surface-variant); padding: 8px; border-radius: 8px; }
 .deep-insights .deep-search-widget { width: 100%; height: 64px; border: 0; margin-top: 6px; }

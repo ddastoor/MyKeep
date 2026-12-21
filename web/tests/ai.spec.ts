@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { card, fresh, newTextNote, settle } from './helpers'
+import { card, checkLayout, fresh, newTextNote, settle } from './helpers'
 
 /** Answers Gemini calls in order with the given replies; model listing (Test key) always works. */
 async function mockGemini(page: Page, replies: unknown[]) {
@@ -704,4 +704,85 @@ test('regression: "show me all notes that have doctors phone numbers" shows thos
   await expect(page.getByTestId('ai-source')).toHaveCount(1)
   await expect(page.getByTestId('ai-source')).toContainText('Dr. Mehta')
   await expect(page.getByTestId('ai-retry')).toHaveCount(0)
+})
+
+test('Deeper insights dynamic content: zero clipping/overflow, automatic vertical & horizontal scrolling', async ({ page }) => {
+  await fresh(page)
+  const manyFacts = Array.from({ length: 10 }, (_, i) => ({
+    label: `Detailed Specification Metric Label Number ${i + 1}`,
+    value: `Concrete measured value ${i + 1} with extra specification details and model code KB216-REV-${i + 1}`,
+  }))
+  const manyLinks = Array.from({ length: 6 }, (_, i) => ({
+    title: `Official Support Manual and Driver Download Page ${i + 1}`,
+    url: `https://support.dell.com/documentation/very/long/unbroken/path/segment/number/${i + 1}/manual.pdf`,
+    why: `Official documentation resource ${i + 1}`,
+  }))
+  const manySources = Array.from({ length: 12 }, (_, i) => ({
+    web: { uri: `https://support.dell.com/source/${i + 1}`, title: `Official Dell Support Reference Document Number ${i + 1} — support.dell.com` },
+  }))
+  const answer = {
+    summary: 'Comprehensive research summary for a note with dense dynamic facts, long unbroken links, many sources, and long masked preview text.',
+    kind: 'product',
+    facts: manyFacts,
+    links: manyLinks,
+    suggestions: [
+      { text: 'Set a warranty expiry reminder before the coverage window ends', type: 'reminder', at: '2099-11-15T09:00' },
+      { text: 'Download the latest keyboard firmware and user manual', type: 'todo', value: 'Download firmware' },
+      { text: 'File under Hardware/Peripherals', type: 'tag', value: 'Hardware/Peripherals' },
+    ],
+    related: [],
+    tags: ['HardwarePeripherals', 'WorkstationAccessories', 'OfficeSetup2026'],
+    dates: [{ what: 'Extended manufacturer warranty deadline', at: '2099-12-01T09:00' }],
+    todos: ['Register serial number online', 'Save receipt PDF copy'],
+  }
+  await mockGemini(page, [{ candidates: [{
+    content: { parts: [{ text: '```json\n' + JSON.stringify(answer) + '\n```' }] },
+    groundingMetadata: { webSearchQueries: ['Dell KB216 specs', 'Dell KB216 manual'], groundingChunks: manySources },
+  }] }])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Dell KB216 Keyboard', ('Specs and receipt note line. Call +91 98765 43210.\n').repeat(18))
+  await card(page, 'Dell KB216').click()
+  await page.getByTestId('note-insights').locator('summary').click()
+  await page.getByTestId('deep-mask-toggle').check()
+  await page.getByTestId('deep-insights-run').click()
+  await expect(page.getByTestId('deep-facts')).toContainText('KB216-REV-10')
+
+  // Expand both dynamic collapsible lists (12 sources + long "What was sent" preview).
+  await page.getByTestId('deep-sources').locator('summary').click()
+  await page.getByTestId('deep-sent').locator('summary').click()
+  await settle(page)
+
+  // Verify zero horizontal page overflow, zero off-screen controls, zero clipped buttons, zero overlaps.
+  await checkLayout(page, 'deep-insights-dense')
+
+  // Verify automatic vertical scrolling on editor and internal bounded scroll containers (sources & sent preview).
+  const scrollInfo = await page.evaluate(() => {
+    const editor = document.querySelector('.editor-scroll') as HTMLElement
+    const sources = document.querySelector('.deep-sources') as HTMLElement
+    const sent = document.querySelector('.deep-sent') as HTMLElement
+    const tags = document.querySelector('[data-testid="deep-tags"]') as HTMLElement
+    return {
+      pageOverflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      editorScrollableY: editor.scrollHeight > editor.clientHeight && /(auto|scroll)/.test(getComputedStyle(editor).overflowY),
+      sourcesOverflowY: getComputedStyle(sources).overflowY,
+      sourcesScrollableY: sources.scrollHeight > sources.clientHeight,
+      sentOverflowY: getComputedStyle(sent).overflowY,
+      sentScrollableY: sent.scrollHeight > sent.clientHeight,
+      tagsOverflowX: getComputedStyle(tags).overflowX,
+    }
+  })
+  expect(scrollInfo.pageOverflowX).toBe(false)
+  expect(scrollInfo.editorScrollableY).toBe(true)
+  expect(scrollInfo.sourcesOverflowY).toMatch(/auto|scroll/)
+  expect(scrollInfo.sourcesScrollableY).toBe(true)
+  expect(scrollInfo.sentOverflowY).toMatch(/auto|scroll/)
+  expect(scrollInfo.sentScrollableY).toBe(true)
+  expect(scrollInfo.tagsOverflowX).toMatch(/auto|scroll/)
+
+  // Scrolling to the very bottom reaches the last dynamic button cleanly and keeps it visible in the viewport.
+  const bottomBtn = page.getByTestId('deep-run-unmasked')
+  await bottomBtn.scrollIntoViewIfNeeded()
+  await expect(bottomBtn).toBeVisible()
+  await checkLayout(page, 'deep-insights-dense-scrolled')
 })

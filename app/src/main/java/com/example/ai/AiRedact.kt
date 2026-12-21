@@ -43,8 +43,8 @@ object AiRedact {
         add(Rule(Kind.ACCOUNT, Regex("\\b[A-Z]{2}\\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\\b"))) // IBAN
         add(Rule(Kind.ACCOUNT, Regex("\\b\\d{3}-\\d{2}-\\d{4}\\b"))) // US SSN
         add(Rule(Kind.ACCOUNT, Regex("\\b[A-Z]{5}\\d{4}[A-Z]\\b"))) // Indian PAN
-        // 10 to 15 digits, or fewer after a "+": years, dates and prices stay.
-        add(Rule(Kind.PHONE, Regex("(?:\\+\\d{1,3}[\\s.-]?)?(?:\\(\\d{2,4}\\)[\\s.-]?)?\\d{2,5}(?:[\\s.-]\\d{2,5}){1,4}\\b|\\+\\d{8,14}\\b|\\b\\d{10}\\b")) { m ->
+        // 10 to 15 digits, or 8+ after a "+": years, dates and prices stay.
+        add(Rule(Kind.PHONE, Regex("(?:\\+\\d{1,3}[\\s.-]?)?(?:\\(\\d{2,4}\\)[\\s.-]?)?\\d{2,5}(?:[\\s.-]\\d{2,5}){1,4}\\b|\\+\\d{1,3}[\\s.-]?\\d{6,12}\\b|\\+\\d{8,14}\\b|\\b\\d{10}\\b")) { m ->
             val n = m.count(Char::isDigit)
             (n >= 10 || (m.trim().startsWith("+") && n >= 8)) && n <= 15 && !DATE_LIKE.matches(m.trim())
         })
@@ -52,7 +52,7 @@ object AiRedact {
         // "221B Baker Street": a house number and a street word.
         add(Rule(Kind.ADDRESS, Regex("\\b\\d{1,5}[A-Za-z]?(?:[ ,]+[A-Z][\\w'-]*){0,3}[ ,]+(?:$STREET_WORDS)\\b\\.?")))
         add(Rule(Kind.ADDRESS, Regex("\\b(?:flat|apt|apartment|house|plot|door)\\s*(?:no\\.?\\s*)?\\d[\\w/-]*(?:,?\\s+[A-Z][\\w'-]*){0,4}", RegexOption.IGNORE_CASE)))
-        names.forEach { add(Rule(Kind.NAME, Regex("\\b${Regex.escape(it)}\\b"))) }
+        names.forEach { add(Rule(Kind.NAME, Regex("(?<![A-Za-z0-9_])${Regex.escape(it)}(?![A-Za-z0-9_])"))) }
     }
 
     private val TOKEN = Regex("\\[(email|phone|card|account|secret|address|name) (\\d+)]")

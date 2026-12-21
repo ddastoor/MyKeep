@@ -373,8 +373,11 @@ class MyKeepDomainAndSyncTest {
             waitFor("the first automatic sync") { syncManager.syncStatus.value is DriveSyncStatus.Error }
             assertTrue(repository.getNoteOnce(id)!!.note.isDirty)
             fakeApi.failWithCode = null
-            // The retry comes by itself a few seconds later.
-            waitFor("the retry") { !repository.getNoteOnce(id)!!.note.isDirty }
+            // The retry comes by itself a few seconds later. Wait for syncStatus too: Drive sync
+            // clears isDirty before writing sync logs and publishing DriveSyncStatus.Synced.
+            waitFor("the retry") {
+                !repository.getNoteOnce(id)!!.note.isDirty && syncManager.syncStatus.value is DriveSyncStatus.Synced
+            }
             assertTrue(fakeApi.storedContent!!.contains("Written on the bus"))
             assertTrue(syncManager.syncStatus.value is DriveSyncStatus.Synced)
         } finally {

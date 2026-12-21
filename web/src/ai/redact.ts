@@ -34,8 +34,8 @@ function rules(names: string[]): Rule[] {
     { kind: 'account', re: /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b/g }, // IBAN
     { kind: 'account', re: /\b\d{3}-\d{2}-\d{4}\b/g }, // US SSN
     { kind: 'account', re: /\b[A-Z]{5}\d{4}[A-Z]\b/g }, // Indian PAN
-    { kind: 'phone', re: /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\d{2,5}(?:[\s.-]\d{2,5}){1,4}\b|\+\d{8,14}\b|\b\d{10}\b/g,
-      // 10 to 15 digits, or fewer after a "+": years, dates and prices stay.
+    { kind: 'phone', re: /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\d{2,5}(?:[\s.-]\d{2,5}){1,4}\b|\+\d{1,3}[\s.-]?\d{6,12}\b|\+\d{8,14}\b|\b\d{10}\b/g,
+      // 10 to 15 digits, or 8+ after a "+": years, dates and prices stay.
       test: (m) => { const n = m.replace(/\D/g, '').length; return (n >= 10 || (m.trim().startsWith('+') && n >= 8)) && n <= 15 && !/^\d{4}[-./]\d{2}[-./]\d{2}$|^\d{2}[-./]\d{2}[-./]\d{4}$/.test(m.trim()) } },
     { kind: 'account', re: /\b\d{9,18}\b/g },
     // "12 Baker Street", "Flat 4B, Sunrise Apartments", "221B Baker St": a house number and a street word.
@@ -44,7 +44,7 @@ function rules(names: string[]): Rule[] {
   ]
   for (const n of names) {
     const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    list.push({ kind: 'name', re: new RegExp(`\\b${escaped}\\b`, 'g') })
+    list.push({ kind: 'name', re: new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'g') })
   }
   return list
 }

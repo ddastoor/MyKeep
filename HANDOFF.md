@@ -4,12 +4,10 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at takeover: **main is green at v1.58.0** (release tag `v1.58.0` at `b46543b`, both CI
-workflows passed, GitHub release v1.58.0 published with phone/Wear APKs and Chrome extension zip,
-and full headless Android + Wear + Web + Playwright baseline suites verified on Ubuntu 26.04.1 LTS).
-One feature, **Deeper insights web research** (`5923c12` on `claude/project-thread-ekyhq9`), passed
-Android CI run `50619379358` and merges cleanly with `main`, queued to ship next as `v1.59.0`
-(see Pending §9.1).
+State at latest update: **main is at v1.59.0** (Deeper insights web research + optional personal-detail
+masking merged and shipped on Android and web, plus `MyKeepDomainAndSyncTest` auto-sync retry race fixed;
+full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS). Next pending work:
+Web Meeting notes from Calendar parity and remaining AI action batches (see Pending §9.2).
 
 ---
 
@@ -49,9 +47,11 @@ AI assistant.
 
 ## 2. DD's standing rules (follow these always)
 
-1. **No PRs for DD to review.** Commit straight to `main` (or merge your branch into main yourself), keep
-   CI green, and publish new versioned GitHub releases (with APK) whenever you ship something. Never ask DD
-   to review or merge.
+1. **Work directly on `main` and always ship a new GitHub Release (no PRs for DD to review).** For every
+   change DD asks for, make it directly on `main`, bump `mykeep.versionName` in `gradle.properties` to
+   the next free version (MINOR for features, PATCH for fixes), add `docs/release-notes/<version>.md`,
+   commit, push to `main`, keep CI green, and verify the new versioned GitHub Release (with phone/Wear
+   APKs and Chrome extension zip) and live GitHub Pages deployment. Never ask DD to review or merge.
 2. **1:1 parity between Android and web.** Every feature or fix goes into both apps, even if DD only names
    one. Only skip where the platform truly can't (background location, lock screen, widgets, Wear, "Hey
    Google", Android share sheet, etc.). When one side can't, mark it "phone only" / "web only" in docs and
@@ -112,7 +112,7 @@ docs/            BACKLOG.md, connected-apps.md, release-notes/<version>.md, ui-p
 
 ### Versioning
 The **only** place to bump the version is `mykeep.versionName` in `gradle.properties` (currently
-`1.58.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
+`1.59.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
 `v<versionName>` are all derived from it. Bump MINOR for features, PATCH for fixes. Versions are taken in
 order by parallel threads, so check the latest release tag before picking one (some numbers, e.g. 1.56.0,
 were skipped because of collisions).
@@ -159,7 +159,7 @@ npm run dev                                # local dev server
 Rerun only failing tests while fixing; run the full suite before pushing to main.
 
 ### Release history (short)
-All on 2026-12-19/20. ~55 releases, v1.0.0 → v1.58.0.
+All on 2026-12-19/21. ~56 releases, v1.0.0 → v1.59.0.
 - 1.0–1.4: initial app, sign-in/Drive backup fixes, versioned releases, quick capture, smart checklists, linking/history.
 - 1.5: Google app integrations (Tasks, Hey Google, Calendar-linked notes, Contacts, Docs, Gmail capture).
 - 1.6 duplicate guard · 1.7 Gemini bridge (removed in 1.57) · 1.8 when-done/self-destruct · 1.9 smart merge · 1.10 media sync for web.
@@ -168,7 +168,7 @@ All on 2026-12-19/20. ~55 releases, v1.0.0 → v1.58.0.
 - 1.21–1.22 camera note (photo or ≤1 min 720p video) · 1.23 Argon2id everywhere · 1.24 automatic Drive sync · 1.25 Ctrl/Cmd+J AI, dictation.
 - 1.26–1.40: BYOK AI assistant grows: presets (1.26), AI helpers 1–50, voice conversation (1.32), merge/split/move/plan-first + Include locked notes (1.32–1.34), action batches (1.35–1.40), editable prompt library (1.37), data-safety (1.38).
 - 1.41–1.51: UI polish batches 1–8 (warm palette, empty states, headers, dark mode, motion), AI settings/place reminders/shared lists actions (1.46, 1.49), search everywhere (1.50), web sign-in bar fix (1.51).
-- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · **1.58 AI finishes simple requests (one smart search, Retry)**.
+- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · 1.58 AI finishes simple requests (one smart search, Retry) · **1.59 Deeper insights web research with optional personal-detail masking**.
 
 ---
 
@@ -294,54 +294,19 @@ file-for-file (`AiProviders.kt` ↔ `providers.ts`, `AiAgent.kt` ↔ `agent.ts`,
 
 ## 9. PENDING WORK (pick up here)
 
-Priority order agreed with DD (2026-12-21): **(1) Merge & ship Deeper insights (`v1.59.0`)** →
-**(2) Web Meeting notes from Calendar parity + remaining AI action batches** → **(3) Optional
+Priority order agreed with DD (2026-12-21): ~~(1) Deeper insights (`v1.59.0` — shipped!)~~ →
+**(1) Web Meeting notes from Calendar parity + remaining AI action batches** → **(2) Optional
 wide-screen typography polish**.
 
-### 9.1 Deeper insights upgrade — READY TO MERGE AND SHIP AS `v1.59.0`
-Thread "Add AI-powered note insights". DD asked for Deeper insights to "go all out like the real Gemini
-app".
-
-**What's done** — one commit `5923c12` on branch **`claude/project-thread-ekyhq9`** (1 commit ahead of
-`v1.58.0` `b46543b`; confirmed no `wip/deeper-insights-web` branch exists):
-- Uses each provider's web search (Gemini Google Search grounding, OpenAI `web_search`, Claude
-  `web_search`), multi-step: summary, key facts, official links, suggested next steps, related notes,
-  tags, dates and to-dos, with cited clickable sources and the searches used.
-- Type-aware suggestions; one-tap "add to note" for facts and links.
-- **"Mask personal details"** switch under the Deeper insights button, **off by default, remembers the
-  choice**: swaps phone numbers, emails, card/account/ID numbers, passwords/OTPs and addresses for stand-ins
-  like `[phone 1]` before sending and restores them on the device (`AiRedact.kt` ↔ `web/src/ai/redact.ts`).
-- **"What was sent"** preview shows exactly what left the device. Locked notes never sent.
-- Privacy page (`web/public/privacy.html`) mentions AI providers, web search and masking.
-- Web tests passed locally in that thread (`deepInsights.test.ts`, `redact.test.ts`, `tests/ai.spec.ts`).
-- Files: `app/.../ai/AiDeepInsights.kt`, `AiDeepInsightsUi.kt`, `AiKeyStore.kt`, `AiProviders.kt`,
-  `AiRedact.kt` (new), `ui/screens/NoteDetailScreen.kt`, `app/src/test/.../AiAssistantTest.kt`;
-  `web/src/ai/deepInsights.ts`, `providers.ts`, `keyVault.ts`, `redact.ts`, `web/src/ui/insights.tsx`,
-  `insights.css`, `web/tests/ai.spec.ts`.
-
-**Verified status (2026-12-21):**
-- **Android CI passed:** GitHub Actions run **`50619379358`** (`Build and release APK` on `5923c12`)
-  completed with **`conclusion: success`** (all unit/Robolectric/Roborazzi/LayoutLint tests, phone &
-  Wear release APKs, extension zip, and `aapt2` version verification passed).
-- **Zero merge conflicts:** `git merge-tree --write-tree origin/main origin/claude/project-thread-ekyhq9`
-  merges cleanly (`main` only updated `HANDOFF.md` and `docs/BACKLOG.md` since `v1.58.0`).
-- **Note on Web CI:** `web.yml` did not run on `claude/project-thread-ekyhq9` in GitHub Actions (no PR
-  was opened on that branch), so run the full local web build/Vitest/Playwright suite alongside Android
-  tests on the merged tree before pushing.
-
-**What's left:**
-1. Merge `origin/claude/project-thread-ekyhq9` into `main` (keep web and Android prompts, JSON shape,
-   and masking rules in step if any adjustment is needed).
-2. Run the full local Android (`:app:testDebugUnitTest`, `:app:assembleDebug :wear:assembleDebug`) and
-   Web (`npm run build && npm test && npx playwright test --trace off`) suites on the merged tree.
-3. Bump `mykeep.versionName` in `gradle.properties` to `1.59.0` (verify against latest GitHub release
-   tag first), add plain-language release notes at `docs/release-notes/1.59.0.md`, update `HANDOFF.md`,
-   and push to `main`.
-4. Confirm both workflows (`Build and release APK` and `Web app (GitHub Pages)`) are green on `main`,
-   GitHub release `v1.59.0` has both APKs and the extension zip, and GitHub Pages displays `v1.59.0`.
-5. Optional ideas that were discussed earlier but dropped in favour of the final spec: "also mask names",
-   per-run "Send without masking". Only do these if DD asks.
-6. Needs a real key from DD to verify live Google Search grounding output end-to-end (see §9.5).
+### 9.1 Recently shipped: Deeper insights upgrade (`v1.59.0`)
+Merged `origin/claude/project-thread-ekyhq9` (`5923c12`) into `main` and shipped as `v1.59.0` (2026-12-21):
+- Provider web search (Gemini Google Search grounding, OpenAI `web_search`, Claude `web_search`) returning
+  summary, key facts, official links, suggested next steps, related notes, tags, dates and to-dos, with
+  cited sources, searches used, and one-tap "Add to note".
+- **"Mask personal details"** (off by default, remembered) with optional **"Also mask names"** and
+  per-run **"Send without masking this time"** (`AiRedact.kt` ↔ `web/src/ai/redact.ts`), plus **"What was
+  sent"** preview. Locked/sensitive notes never sent.
+- Still needs a real API key from DD to verify live Google Search grounding end-to-end (see §9.5).
 
 ### 9.2 Remaining AI action batches
 From `/mnt/project-files/backlog/ai-full-app-actions.md` (Claude project files; mirrored here):
@@ -371,12 +336,9 @@ than rewriting screens.
   (AppCommandsTest on Robolectric for org.json). If a UI test with a dialog + TextField goes flaky, test the
   state/logic directly or avoid text entry inside the nested dialog rather than adding sleeps. Never disable
   or skip tests to get green.
-- **Auto-sync retry status race (`MyKeepDomainAndSyncTest.kt:377-379`):** `automatic sync uploads an edit on
-  its own and retries after a failure` polls `!repository.getNoteOnce(id)!!.note.isDirty` and then immediately
-  asserts `syncManager.syncStatus.value is DriveSyncStatus.Synced`. Because `GoogleDriveSyncManager.kt:514`
-  marks notes clean before media sync / DataStore / sync-log I/O and sets `_syncStatus.value = Synced` on
-  line 539, the test can occasionally wake up inside that window. Fix in a follow-up by waiting until both
-  `!isDirty` and `syncStatus is DriveSyncStatus.Synced`.
+- *(Fixed in `v1.59.0`)* `MyKeepDomainAndSyncTest.kt`: `automatic sync uploads an edit on its own and retries
+  after a failure` now waits until both `!isDirty` and `syncStatus is DriveSyncStatus.Synced`, eliminating the
+  race between `markNotesClean()` and `_syncStatus.value = synced`.
 
 ### 9.5 Things only DD can do (not code)
 1. **Verify AI features with a real Gemini key** (free key from https://aistudio.google.com/apikey):
@@ -397,9 +359,9 @@ than rewriting screens.
    - Drive API is already enabled.
 
 ### 9.6 Housekeeping
-- Audited all 32 `origin/claude/*` remote branches (2026-12-21): only `origin/claude/project-thread-ekyhq9`
-  (`5923c12`) has unmerged code (§9.1). All 31 other historical branches are already merged/squash-merged
-  (`git diff` = 0 vs `main`) and are intentionally kept untouched for audit history per DD.
+- Audited all 32 `origin/claude/*` remote branches (2026-12-21): all historical `origin/claude/*` branches
+  (including `claude/project-thread-ekyhq9`, merged for `v1.59.0`) are now merged into `main` and are
+  intentionally kept untouched for audit history per DD.
 - `docs/BACKLOG.md` stale statuses reconciled on 2026-12-21 (Time-savers table, Sensitive notes, UI polish
   batches 1–8, and removed Gemini bridge notes).
 - Keep `docs/release-notes/<version>.md` for anything user-visible.

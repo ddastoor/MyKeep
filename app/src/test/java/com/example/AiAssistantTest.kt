@@ -1,11 +1,13 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -1005,6 +1007,185 @@ class AiAssistantTest {
         assertEquals(listOf(listOf("Pay the hotel deposit")), todos)
         assertEquals(listOf("## From the web\n- **Best season:** Nov to Feb"), appended)
         assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `masking handles empty text, Luhn check, SSN, overlapping names, existing stand-ins and unmask boundaries`() {
+        assertEquals(com.example.ai.AiRedact.Result(emptyList(), emptyList()), com.example.ai.AiRedact.redact(emptyList()))
+        assertEquals(com.example.ai.AiRedact.Result(listOf(""), emptyList()), com.example.ai.AiRedact.redact(listOf("")))
+
+        // Already-masked stand-ins are never double-masked, and unknown stand-ins stay intact on unmask.
+        val already = "Call [phone 1] or mail [email 2]"
+        assertEquals(com.example.ai.AiRedact.Result(listOf(already), emptyList()), com.example.ai.AiRedact.redact(listOf(already)))
+        val sample = listOf(com.example.ai.AiRedact.Masked(com.example.ai.AiRedact.Kind.PHONE, "1234567890", "[phone 1]"))
+        assertEquals("", com.example.ai.AiRedact.unmask("", sample))
+        assertEquals("[phone 99]", com.example.ai.AiRedact.unmask("[phone 99]", sample))
+        assertEquals("plain", com.example.ai.AiRedact.unmask("plain", emptyList()))
+
+        // Luhn-invalid spaced 16-digit sequence is not misclassified as a card; SSN and ungrouped international + phones are masked.
+        val mixed = "Bad card 4111-1111-1111-1112, SSN 123-45-6789, UK +44 12345678, IN +91 9876543210, CVV: 908, date 21/12/2026."
+        val rm = com.example.ai.AiRedact.redact(listOf(mixed))
+        assertFalse(rm.items.any { it.kind == com.example.ai.AiRedact.Kind.CARD })
+        assertFalse(rm.texts[0].contains("123-45-6789"))
+        assertFalse(rm.texts[0].contains("+44 12345678"))
+        assertFalse(rm.texts[0].contains("+91"))
+        assertFalse(rm.texts[0].contains("9876543210"))
+        assertFalse(rm.texts[0].contains("908"))
+        assertTrue(rm.texts[0].contains("21/12/2026"))
+        assertEquals(mixed, com.example.ai.AiRedact.unmask(rm.texts[0], rm.items))
+
+        // Overlapping names match longest first; <=2 char names ignored; special regex characters escaped safely.
+        val rn = com.example.ai.AiRedact.redact(
+            listOf("Met Priya Sharma, Priya, Al, and Dr. A+ (Jr.) today."),
+            listOf("Priya", "Priya Sharma", "Al", "Dr. A+ (Jr.)"),
+        )
+        assertTrue(rn.texts[0].contains("[name 1]"))
+        assertTrue(rn.texts[0].contains("[name 2]"))
+        assertTrue(rn.texts[0].contains("Al"))
+        assertFalse(rn.texts[0].contains("Priya"))
+        assertEquals("Met Priya Sharma, Priya, Al, and Dr. A+ (Jr.) today.", com.example.ai.AiRedact.unmask(rn.texts[0], rn.items))
+
+        // Multiple distinct phones get incrementing stand-ins; repeats reuse the same stand-in.
+        val rp = com.example.ai.AiRedact.redact(listOf("First 9876543210 then 9123456789 then 9876543210"))
+        assertEquals("First [phone 1] then [phone 2] then [phone 1]", rp.texts[0])
+        assertEquals("First 9876543210 then 9123456789 then 9876543210", com.example.ai.AiRedact.unmask(rp.texts[0], rp.items))
+    }
+
+    @Test
+    fun `deeper insights handles sensitive notes, unsafe URLs, multiple code fences, plain-text fallback, caps and cache`() = runBlocking {
+        val src = listOf(AiProviders.WebSource("www.dell.com", "https://redirect.example/1"))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("javascript:alert(1)", src))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("ftp://dell.com/driver", src))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("data:text/html,hi", src))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("https://evil-dell.com/phish", src))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("", src))
+        assertFalse(com.example.ai.AiDeepInsights.fromSources("https://dell.com/ok", emptyList()))
+        assertTrue(com.example.ai.AiDeepInsights.fromSources("https://support.dell.com/kb216", src))
+
+        val meId = repo.createNote(title = "Keyboard", body = "Dell KB216. Call +91 98765 43210.")
+        val sensitiveId = repo.createNote(title = "Bank", body = "secret")
+        db.dao().updateNote(repo.getNoteOnce(sensitiveId)!!.note.copy(sensitiveKey = "salt|mkv1:wrapped"))
+        val otherId = repo.createNote(title = "Office", body = "Desk")
+        val all = repo.getAllNotesOnce()
+        val me = all.first { it.note.id == meId }
+        val sensitive = all.first { it.note.id == sensitiveId }
+        val cands = com.example.ai.AiDeepInsights.candidates(me, all)
+        assertEquals(listOf(otherId), cands.map { it.note.note.id })
+
+        val factsArr = JSONArray().apply { repeat(15) { put(JSONObject().put("label", "L$it").put("value", "V$it")) } }
+        val linksArr = JSONArray().apply {
+            put(JSONObject().put("title", "").put("url", "https://dell.com/p1").put("why", "a"))
+            put(JSONObject().put("title", "Dup").put("url", "https://dell.com/p1").put("why", "dup"))
+            repeat(8) { put(JSONObject().put("title", "T$it").put("url", "https://dell.com/u$it").put("why", "")) }
+        }
+        val sugArr = JSONArray()
+            .put(JSONObject().put("text", "Missing todo value").put("type", "todo"))
+            .put(JSONObject().put("text", "Missing tag value").put("type", "tag"))
+            .put(JSONObject().put("text", "Unknown link").put("type", "link_note").put("id", "n99"))
+            .put(JSONObject().put("text", "Valid tip").put("type", "tip"))
+            .put(JSONObject().put("text", "Fifth").put("type", "tip"))
+            .put(JSONObject().put("text", "Sixth dropped").put("type", "tip"))
+        val big = JSONObject().put("summary", "Summary text").put("facts", factsArr).put("links", linksArr)
+            .put("suggestions", sugArr).put("tags", JSONArray(listOf("a", "b", "c", "d")))
+        val parsed = com.example.ai.AiDeepInsights.parse("```json\n{\"summary\":\"ignored\"}\n```\nFinal:\n```json\n$big\n```", cands, emptyList(), src)!!
+        assertEquals("Summary text", parsed.summary)
+        assertEquals(12, parsed.facts.size)
+        assertEquals(6, parsed.links.size)
+        assertEquals("dell.com", parsed.links[0].first)
+        assertEquals(5, parsed.suggestions.size)
+        assertEquals(listOf("tip", "tip", "tip"), parsed.suggestions.take(3).map { it.type })
+        assertEquals(listOf("a", "b", "c"), parsed.tags)
+        assertNull(com.example.ai.AiDeepInsights.parse("{broken json", cands))
+        assertEquals("## From the web\n- **A:** 1", com.example.ai.AiDeepInsights.asMarkdown(com.example.ai.DeepInsights(null, facts = listOf("A" to "1"))))
+
+        // Sensitive note is refused before any network request.
+        val sent0 = fakeHttp(geminiText("{\"summary\":\"nope\"}"))
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.run(cfg, sensitive, all, emptyList(), emptyList(), emptyList(), noMask) }.isFailure)
+        assertEquals(0, sent0.size)
+
+        // Plain-text non-JSON reply falls back to summary and still unmasks PII; empty reply throws.
+        fakeHttp(geminiText("Call [phone 1] for help."))
+        val fallback = com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList(), emptyList(), com.example.ai.AiDeepInsights.Options(mask = true, maskNames = false))
+        assertEquals("Call +91 98765 43210 for help.", fallback.summary)
+
+        fakeHttp(geminiText("   "))
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList(), emptyList(), noMask) }.isFailure)
+
+        // Cache invalidates when note.updatedAt changes or clearCache() is called.
+        com.example.ai.AiDeepInsights.clearCache()
+        com.example.ai.AiDeepInsights.remember(me, fallback)
+        assertEquals(fallback, com.example.ai.AiDeepInsights.cached(me))
+        assertNull(com.example.ai.AiDeepInsights.cached(me.copy(note = me.note.copy(updatedAt = me.note.updatedAt + 1))))
+        com.example.ai.AiDeepInsights.clearCache()
+        assertNull(com.example.ai.AiDeepInsights.cached(me))
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `deeper insights dense dynamic content passes layout lint and scrolls cleanly on small phone at 200 percent font`() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        try {
+            val keys = keyStore().apply { save(AiProvider.GEMINI, "", "AIzaTestKey12345"); setMaskPersonal(true) }
+            val noteId = runBlocking { repo.createNote(title = "Dell KB216 Keyboard", body = ("Specs and receipt line. Call +91 98765 43210.\n").repeat(12)) }
+            val all = runBlocking { repo.getAllNotesOnce() }
+            val facts = JSONArray().apply {
+                repeat(10) { put(JSONObject().put("label", "Detailed Specification Metric Label ${it + 1}").put("value", "Measured value ${it + 1} for KB216-REV-${it + 1}")) }
+            }
+            val links = JSONArray().apply {
+                repeat(6) { put(JSONObject().put("title", "Official Support Manual and Driver Page ${it + 1}").put("url", "https://support.dell.com/docs/very/long/unbroken/path/${it + 1}/manual.pdf").put("why", "Official support documentation ${it + 1}")) }
+            }
+            val suggestions = JSONArray()
+                .put(JSONObject().put("text", "Set a warranty reminder before expiry").put("type", "reminder").put("at", "2099-11-15T09:00"))
+                .put(JSONObject().put("text", "Download latest firmware manual").put("type", "todo").put("value", "Download firmware"))
+                .put(JSONObject().put("text", "File under Hardware").put("type", "tag").put("value", "Hardware"))
+            val bodyJson = JSONObject()
+                .put("summary", "Comprehensive web-grounded summary for a dense note on a narrow screen at 200 percent font scale.")
+                .put("kind", "product")
+                .put("facts", facts)
+                .put("links", links)
+                .put("suggestions", suggestions)
+                .put("tags", JSONArray(listOf("HardwarePeripherals", "WorkstationSetup", "Office2026")))
+                .put("dates", JSONArray().put(JSONObject().put("what", "Extended manufacturer warranty deadline").put("at", "2099-12-01T09:00")))
+                .put("todos", JSONArray(listOf("Register serial number", "Archive receipt")))
+            val chunks = JSONArray().apply {
+                repeat(12) { put(JSONObject().put("web", JSONObject().put("uri", "https://support.dell.com/source/${it + 1}").put("title", "Dell Support Reference Document ${it + 1} — support.dell.com"))) }
+            }
+            AiProviders.http = AiHttp { _, _, _, _ ->
+                HttpReply(
+                    200,
+                    JSONObject().put("candidates", JSONArray().put(JSONObject()
+                        .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "```json\n$bodyJson\n```"))))
+                        .put("groundingMetadata", JSONObject()
+                            .put("webSearchQueries", JSONArray(listOf("Dell KB216 specs", "Dell KB216 manual")))
+                            .put("groundingChunks", chunks)))).toString(),
+                )
+            }
+            val actions = com.example.ai.DeepInsightsActions(
+                onOpenNote = {}, onLinkNote = {}, onAddTag = {}, onSetReminder = {},
+                onAddTodos = {}, onNewChecklist = {}, onAppendText = { _, _ -> },
+            )
+            composeRule.setContent {
+                com.example.ui.theme.MyKeepTheme {
+                    androidx.compose.foundation.layout.Column(
+                        androidx.compose.ui.Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        com.example.ai.DeepInsightsSection(keys, all.first { it.note.id == noteId }, all, emptyList(), emptyList(), actions)
+                    }
+                }
+            }
+            composeRule.onNodeWithTag("deep_insights_run").performClick()
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_facts").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("deep_sources_toggle").performScrollTo().performClick()
+            composeRule.onNodeWithTag("deep_sent_toggle").performScrollTo().performClick()
+            composeRule.onNodeWithTag("deep_run_unmasked").performScrollTo().assertExists()
+            composeRule.waitForIdle()
+
+            val violations = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
+            assertEquals("LayoutLint violations on 320dp @ 200% font:\n${violations.joinToString("\n")}", emptyList<com.example.visual.LayoutLint.Violation>(), violations)
+        } finally {
+            org.robolectric.RuntimeEnvironment.setFontScale(1f)
+        }
     }
 
     @Test

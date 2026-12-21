@@ -141,14 +141,14 @@ fun DeepInsightsSection(
 
     @Composable
     fun MaskControls() {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("deep_mask")) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().testTag("deep_mask")) {
             Checkbox(checked = mask, onCheckedChange = { keys.setMaskPersonal(it) }, modifier = Modifier.testTag("deep_mask_toggle"))
-            Text("Mask personal details", style = MaterialTheme.typography.bodySmall)
+            Text("Mask personal details", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         }
         if (mask) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Checkbox(checked = keyState.maskNames, onCheckedChange = { keys.setMaskNames(it) })
-                Text("Also mask names", style = MaterialTheme.typography.bodySmall)
+                Text("Also mask names", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -188,16 +188,26 @@ fun DeepInsightsSection(
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("deep_insights_error")) }
             if (r != null && !busy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(AiIcon, null, Modifier.size(16.dp)); Spacer(Modifier.size(6.dp))
-                    Text("Deeper insights" + (r.kind?.let { " · $it" } ?: ""), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(AiIcon, null, Modifier.size(16.dp)); Spacer(Modifier.size(6.dp))
+                        Text("Deeper insights" + (r.kind?.let { " · $it" } ?: ""), style = MaterialTheme.typography.titleSmall)
+                    }
                     TextButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
                 }
                 r.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("deep_summary")) }
 
                 if (r.facts.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Key facts", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Key facts", style = MaterialTheme.typography.labelLarge)
                         actions.onAppendText?.let { add ->
                             if ("web" in done) DoneMark("deep_add_all_done")
                             else TextButton(onClick = { add(AiDeepInsights.asMarkdown(r), "Facts and links added by AI"); done += "web" }, modifier = Modifier.testTag("deep_add_all")) { Text("Add facts and links to note") }
@@ -294,8 +304,12 @@ fun DeepInsightsSection(
                     Text("Dates", style = MaterialTheme.typography.labelLarge)
                     r.dates.forEachIndexed { i, (what, at) ->
                         val ms = AiTools.parseLocalTime(at)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
                                 Text(what.ifBlank { "Date" }, style = MaterialTheme.typography.bodyMedium)
                                 Text(ms?.let { fmt(it) } ?: at, style = MaterialTheme.typography.bodySmall)
                             }
@@ -331,9 +345,10 @@ fun DeepInsightsSection(
                         Icon(if (showSources) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
                     }
                     if (showSources) {
-                        Column(Modifier.testTag("deep_sources")) {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).testTag("deep_sources")) {
                             r.sources.take(12).forEachIndexed { i, s ->
                                 Text("${i + 1}. ${s.title}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { runCatching { uri.openUri(s.url) } }.padding(vertical = 2.dp))
                             }
                         }
@@ -373,7 +388,9 @@ private fun SearchSuggestions(html: String) {
                 settings.javaScriptEnabled = false
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, request.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        if (request.url?.scheme in setOf("http", "https")) {
+                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, request.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        }
                         return true
                     }
                 }

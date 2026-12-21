@@ -562,15 +562,15 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
       {error && <p className="error-text small" role="alert" data-testid="deep-insights-error">{error}</p>}
       {result && !busy && (
         <div data-testid="deep-insights-result">
-          <div className="row" style={{ alignItems: 'center', gap: 8 }}>
-            <strong className="row" style={{ flex: 1, gap: 6, alignItems: 'center' }}><Icon name="sparkle" size={16} />Deeper insights{result.kind && <span className="chip" style={{ cursor: 'default', padding: '0 8px', fontWeight: 400 }}>{result.kind}</span>}</strong>
+          <div className="row" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <strong className="row" style={{ flex: '1 1 auto', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}><Icon name="sparkle" size={16} />Deeper insights{result.kind && <span className="chip" style={{ cursor: 'default', padding: '0 8px', fontWeight: 400 }}>{result.kind}</span>}</strong>
             <button type="button" className="btn text sm" data-testid="deep-insights-refresh" onClick={() => void run()}>Refresh</button>
           </div>
           {result.summary && <p className="deep-summary" data-testid="deep-summary">{result.summary}</p>}
 
           {result.facts.length > 0 && <div className="deep-block" data-testid="deep-facts">
-            <div className="row" style={{ alignItems: 'center' }}>
-              <span className="muted small" style={{ flex: 1 }}>Key facts</span>
+            <div className="row" style={{ alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="muted small" style={{ flex: '1 1 auto' }}>Key facts</span>
               {onPatch && (done.has('web') ? <Done /> : <button type="button" className="btn text sm" data-testid="deep-add-all" onClick={() => void appendText(deep.asMarkdown(result), 'Facts and links added by AI', 'web')}><Icon name="add" size={16} />Add facts and links to note</button>)}
             </div>
             <dl className="deep-facts">{result.facts.map((f, i) => (
@@ -633,8 +633,8 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
               const ms = parseLocalTime(d.at)
               const key = `date${i}`
               return (
-                <div key={key} className="row small" style={{ gap: 8, alignItems: 'center', margin: '2px 0' }}>
-                  <span style={{ flex: 1 }}><b>{d.what || 'Date'}</b> · {ms ? fmt(ms) : d.at}</span>
+                <div key={key} className="row small" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '2px 0' }}>
+                  <span style={{ flex: '1 1 140px' }}><b>{d.what || 'Date'}</b> · {ms ? fmt(ms) : d.at}</span>
                   {ms && ms > Date.now() && (done.has(key) ? <span className="muted small">Reminder set</span>
                     : <button type="button" className="btn text sm" data-testid="deep-set-reminder" onClick={() => void setReminder(ms, key)}><Icon name="alarm" size={16} />Remind me</button>)}
                 </div>

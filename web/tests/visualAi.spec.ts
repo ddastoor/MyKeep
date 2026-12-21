@@ -13,11 +13,40 @@ async function mockGemini(page: Page) {
     }
     const body = JSON.stringify(req.postDataJSON())
     let parts: unknown[]
-    if (body.includes('functionResponse')) parts = [{ text: 'Made your packing list for the beach. I added sunscreen and a towel, and tagged it **Travel**.' }]
+    if (body.includes('THIS NOTE') && body.includes('OTHER NOTES')) parts = [{ text: '```json\n' + JSON.stringify({
+      summary: 'A thorough web-grounded summary for your trip note with official links and next steps.',
+      kind: 'event',
+      facts: [
+        { label: 'Best season to visit', value: 'November to February with dry weather' },
+        { label: 'Official airline check-in window', value: 'Opens 48 hours before departure' },
+        { label: 'Typical airport transfer duration', value: '45 to 60 minutes depending on coastal traffic' },
+      ],
+      links: [
+        { title: 'Official Goa Tourism Travel Planning Guide', url: 'https://goa-tourism.com/planning/very/long/path/without/spaces/to/verify/wrapping', why: 'Official visitor information' },
+      ],
+      suggestions: [
+        { text: 'Check in online 48 hours before departure', type: 'todo', value: 'Check in online' },
+        { text: 'Tag this note under Travel', type: 'tag', value: 'Travel' },
+      ],
+      related: [],
+      tags: ['Travel', 'GoaTrip', 'BeachVacation2026'],
+      dates: [{ what: 'Flight departure', at: '2099-03-12T09:00' }],
+      todos: ['Confirm airport pickup'],
+    }) + '\n```' }]
+    else if (body.includes('functionResponse')) parts = [{ text: 'Made your packing list for the beach. I added sunscreen and a towel, and tagged it **Travel**.' }]
     else if (body.includes('weekly digest')) parts = [{ text: JSON.stringify({ title: 'Weekly digest · this week', text: '## This week\n- Booked the plumber\n- Car service on Friday', items: null }) }]
     else if (body.includes('"tools"')) parts = [{ functionCall: { name: 'create_note', args: { title: 'Beach packing', items: ['Towel', 'Sunscreen', 'Hat'], tags: ['Travel'] } } }]
     else parts = [{ text: '{"title":null,"text":"- Flights on Friday\\n- Hotel already booked","items":null,"tags":null,"reminders":null,"message":null}' }]
-    await route.fulfill({ json: { candidates: [{ content: { parts } }] } })
+    await route.fulfill({ json: { candidates: [{
+      content: { parts },
+      ...(body.includes('THIS NOTE') ? { groundingMetadata: {
+        webSearchQueries: ['Goa travel guide', 'Goa airport transfer time'],
+        groundingChunks: [
+          { web: { uri: 'https://goa-tourism.com/1', title: 'goa-tourism.com' } },
+          { web: { uri: 'https://goa-tourism.com/2', title: 'Official Goa Tourism Guide' } },
+        ],
+      } } : {}),
+    }] } })
   })
 }
 
@@ -65,4 +94,10 @@ test('AI visual tour @visual', async ({ page }, info) => {
   await page.getByTestId('ai-preset-summarize').click()
   await expect(page.getByTestId('ai-note-result')).toContainText('Hotel already booked')
   await shot(page, info, '68_ai_note_result')
+  await page.keyboard.press('Escape')
+
+  await page.getByTestId('note-insights').locator('summary').click()
+  await page.getByTestId('deep-insights-run').click()
+  await expect(page.getByTestId('deep-summary')).toContainText('web-grounded summary')
+  await shot(page, info, '69_deep_insights_result')
 })
