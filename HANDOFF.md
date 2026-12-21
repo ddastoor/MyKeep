@@ -1,11 +1,15 @@
 # MyKeep handoff guide
 
-Written 2026-12-20 for the next agent (or developer) who picks this project up. Read this first, then
-`docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and `docs/connected-apps.md`.
+Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing engineering
+continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
+`docs/connected-apps.md`.
 
-State at handoff: **main is green at v1.58.0** (commit `b46543b`, both CI workflows passed, GitHub
-release v1.58.0 published with APKs). One feature, **Deeper insights web research**, is coded but
-**not merged** (see Pending §1).
+State at takeover: **main is green at v1.58.0** (release tag `v1.58.0` at `b46543b`, both CI
+workflows passed, GitHub release v1.58.0 published with phone/Wear APKs and Chrome extension zip,
+and full headless Android + Wear + Web + Playwright baseline suites verified on Ubuntu 26.04.1 LTS).
+One feature, **Deeper insights web research** (`5923c12` on `claude/project-thread-ekyhq9`), passed
+Android CI run `50619379358` and merges cleanly with `main`, queued to ship next as `v1.59.0`
+(see Pending §9.1).
 
 ---
 
@@ -40,10 +44,6 @@ integrations, insights (Ask MyKeep BM25 Q&A, knowledge graph, entities, habits, 
 map), WhatsApp/Telegram/Signal sharing, QR share, smart folders, kanban, week view, shopping mode,
 packing templates, find & replace, tables, encrypted backups, app lock, command search (Ctrl+K), and the
 AI assistant.
-
-Note: the "Sensitive notes with their own password" section of `docs/BACKLOG.md` still says
-"Status: backlog" but it **is built** (`data/vault/SensitiveNotes.kt`, `web/src/domain/sensitive.ts`).
-Fix that line when you next touch the file.
 
 ---
 
@@ -140,14 +140,20 @@ All releases share this key, so new APKs install over old ones.
 
 ### Running locally
 ```bash
+# On the headless Ubuntu 26.04.1 LTS server, load the user-space toolchains first
+# (JDK 21 in ~/.local/jdk-21, Node 22 in ~/.local/node, Android SDK 37 in ~/Android/Sdk,
+# plus user-space rg/shellcheck/shfmt in ~/.local/bin and cached Playwright Chromium):
+source ~/.config/mykeep/env.sh
+
 # Android (JDK 21, Android SDK with platforms;android-37.0, ./debug.keystore — see TESTING.md)
 ./gradlew :app:testDebugUnitTest
+./gradlew :app:recordRoborazziDebug
 ./gradlew :app:assembleDebug :wear:assembleDebug
 ./gradlew :app:testDebugUnitTest --tests 'com.example.AiAssistantTest'   # one class
 
 # Web
 cd web && npm ci && npm run build && npm test
-npx playwright test --trace off            # uses the preinstalled Chromium in cloud sessions
+npx playwright test --trace off            # uses the preinstalled headless Chromium
 npm run dev                                # local dev server
 ```
 Rerun only failing tests while fixing; run the full suite before pushing to main.
@@ -288,12 +294,16 @@ file-for-file (`AiProviders.kt` ↔ `providers.ts`, `AiAgent.kt` ↔ `agent.ts`,
 
 ## 9. PENDING WORK (pick up here)
 
-### 9.1 Deeper insights upgrade — IN PROGRESS, not merged
+Priority order agreed with DD (2026-12-21): **(1) Merge & ship Deeper insights (`v1.59.0`)** →
+**(2) Web Meeting notes from Calendar parity + remaining AI action batches** → **(3) Optional
+wide-screen typography polish**.
+
+### 9.1 Deeper insights upgrade — READY TO MERGE AND SHIP AS `v1.59.0`
 Thread "Add AI-powered note insights". DD asked for Deeper insights to "go all out like the real Gemini
 app".
 
-**What's done** — one commit `5923c12` on branch **`claude/project-thread-ekyhq9`** (1 commit ahead of main
-at v1.58.0; check also for `wip/deeper-insights-web` in case the thread pushed there at the last minute):
+**What's done** — one commit `5923c12` on branch **`claude/project-thread-ekyhq9`** (1 commit ahead of
+`v1.58.0` `b46543b`; confirmed no `wip/deeper-insights-web` branch exists):
 - Uses each provider's web search (Gemini Google Search grounding, OpenAI `web_search`, Claude
   `web_search`), multi-step: summary, key facts, official links, suggested next steps, related notes,
   tags, dates and to-dos, with cited clickable sources and the searches used.
@@ -309,26 +319,29 @@ at v1.58.0; check also for `wip/deeper-insights-web` in case the thread pushed t
   `web/src/ai/deepInsights.ts`, `providers.ts`, `keyVault.ts`, `redact.ts`, `web/src/ui/insights.tsx`,
   `insights.css`, `web/tests/ai.spec.ts`.
 
-**Status at handoff:** the **web half is fully tested**. The **Android half is NOT yet confirmed to
-compile**: CI run **50619379358** (`release.yml` on commit `5923c12`) was still running when work stopped.
-Web and Android share the prompt, JSON shape and masking rules, so change both together.
+**Verified status (2026-12-21):**
+- **Android CI passed:** GitHub Actions run **`50619379358`** (`Build and release APK` on `5923c12`)
+  completed with **`conclusion: success`** (all unit/Robolectric/Roborazzi/LayoutLint tests, phone &
+  Wear release APKs, extension zip, and `aapt2` version verification passed).
+- **Zero merge conflicts:** `git merge-tree --write-tree origin/main origin/claude/project-thread-ekyhq9`
+  merges cleanly (`main` only updated `HANDOFF.md` and `docs/BACKLOG.md` since `v1.58.0`).
+- **Note on Web CI:** `web.yml` did not run on `claude/project-thread-ekyhq9` in GitHub Actions (no PR
+  was opened on that branch), so run the full local web build/Vitest/Playwright suite alongside Android
+  tests on the merged tree before pushing.
 
 **What's left:**
-1. Check that run: `gh api repos/ddastoor/mykeep/actions/runs/50619379358 --jq '.status,.conclusion'`
-   and, if it failed, read the job log for ` e: ` (Kotlin compile) and `FAILED` (test) lines:
-   `gh api repos/ddastoor/mykeep/actions/runs/50619379358/jobs --jq '.jobs[].id'` then
-   `gh api repos/ddastoor/mykeep/actions/jobs/<job_id>/logs | grep -E ' e: |FAILED'`.
-2. Fix any errors on the branch (mirror any rule change in the web files), push, and re-run `release.yml`
-   on the branch (a push triggers it, or `workflow_dispatch`). Repeat until green.
-3. When green, merge main into the branch (resolve conflicts with 1.58.0's `AiProviders.kt` / `providers.ts`
-   / `AiAssistantTest.kt` changes if any), set `mykeep.versionName` in `gradle.properties` to the **next free
-   tag above 1.58.0** (check `gh api repos/ddastoor/mykeep/releases?per_page=5`; most likely 1.59.0), add
-   `docs/release-notes/<version>.md` in plain language, and push to main.
-4. Confirm both workflows are green on main, the GitHub release `v<version>` exists with the APKs, and the
-   Pages site shows the new version.
+1. Merge `origin/claude/project-thread-ekyhq9` into `main` (keep web and Android prompts, JSON shape,
+   and masking rules in step if any adjustment is needed).
+2. Run the full local Android (`:app:testDebugUnitTest`, `:app:assembleDebug :wear:assembleDebug`) and
+   Web (`npm run build && npm test && npx playwright test --trace off`) suites on the merged tree.
+3. Bump `mykeep.versionName` in `gradle.properties` to `1.59.0` (verify against latest GitHub release
+   tag first), add plain-language release notes at `docs/release-notes/1.59.0.md`, update `HANDOFF.md`,
+   and push to `main`.
+4. Confirm both workflows (`Build and release APK` and `Web app (GitHub Pages)`) are green on `main`,
+   GitHub release `v1.59.0` has both APKs and the extension zip, and GitHub Pages displays `v1.59.0`.
 5. Optional ideas that were discussed earlier but dropped in favour of the final spec: "also mask names",
    per-run "Send without masking". Only do these if DD asks.
-6. Needs a real key to verify grounding output end-to-end (see §9.5).
+6. Needs a real key from DD to verify live Google Search grounding output end-to-end (see §9.5).
 
 ### 9.2 Remaining AI action batches
 From `/mnt/project-files/backlog/ai-full-app-actions.md` (Claude project files; mirrored here):
@@ -346,16 +359,24 @@ Also: `docs/BACKLOG.md` web parity table still has **"Meeting notes from Calenda
 
 ### 9.3 Optional wide-screen typography polish
 UI polish batches 1–8 are done (see `docs/ui-polish/README.md`). Remaining optional idea: line lengths and
-label sizes on very wide screens (web desktop and Android tablet). There's an old branch
-`origin/claude/typography-and-wide-layouts` — check whether anything there is still unmerged and useful
-before starting. Keep using `web/src/polish.css` and the Android theme tokens rather than rewriting screens.
+label sizes on very wide screens (web desktop and Android tablet). Audited
+`origin/claude/typography-and-wide-layouts` (2026-12-21): `0` unmerged commits (`ahead=0`), everything
+from that branch is already on `main`. Keep using `web/src/polish.css` and the Android theme tokens rather
+than rewriting screens.
 
-### 9.4 Known-flaky Robolectric dialog tests
-Compose dialogs that contain a text field (especially nested dialogs, e.g. the prompt library editor) can
-never reach idle under Robolectric, so tests hang/fail intermittently. Past fixes: `f3afb39`, `5cb37a2`
-(test the editor without typing into a nested dialog), `b97a99f` (AppCommandsTest on Robolectric for
-org.json). If a UI test with a dialog + TextField goes flaky, test the state/logic directly or avoid text
-entry inside the nested dialog rather than adding sleeps. Never disable or skip tests to get green.
+### 9.4 Known-flaky tests
+- **Robolectric nested-dialog tests:** Compose dialogs that contain a text field (especially nested dialogs,
+  e.g. the prompt library editor) can never reach idle under Robolectric, so tests hang/fail intermittently.
+  Past fixes: `f3afb39`, `5cb37a2` (test the editor without typing into a nested dialog), `b97a99f`
+  (AppCommandsTest on Robolectric for org.json). If a UI test with a dialog + TextField goes flaky, test the
+  state/logic directly or avoid text entry inside the nested dialog rather than adding sleeps. Never disable
+  or skip tests to get green.
+- **Auto-sync retry status race (`MyKeepDomainAndSyncTest.kt:377-379`):** `automatic sync uploads an edit on
+  its own and retries after a failure` polls `!repository.getNoteOnce(id)!!.note.isDirty` and then immediately
+  asserts `syncManager.syncStatus.value is DriveSyncStatus.Synced`. Because `GoogleDriveSyncManager.kt:514`
+  marks notes clean before media sync / DataStore / sync-log I/O and sets `_syncStatus.value = Synced` on
+  line 539, the test can occasionally wake up inside that window. Fix in a follow-up by waiting until both
+  `!isDirty` and `syncStatus is DriveSyncStatus.Synced`.
 
 ### 9.5 Things only DD can do (not code)
 1. **Verify AI features with a real Gemini key** (free key from https://aistudio.google.com/apikey):
@@ -376,10 +397,11 @@ entry inside the nested dialog rather than adding sleeps. Never disable or skip 
    - Drive API is already enabled.
 
 ### 9.6 Housekeeping
-- Many stale `origin/claude/project-thread-*` branches exist; most were squash-merged. Only
-  `claude/project-thread-ekyhq9` has real unmerged work (§9.1). `claude/project-thread-psydp5`/`uv9eei`
-  show many commits "ahead" only because they were squash-merged. Safe to ignore; don't delete without DD.
-- `docs/BACKLOG.md`: update stale statuses (Sensitive notes = built; UI polish = done; web meeting notes).
+- Audited all 32 `origin/claude/*` remote branches (2026-12-21): only `origin/claude/project-thread-ekyhq9`
+  (`5923c12`) has unmerged code (§9.1). All 31 other historical branches are already merged/squash-merged
+  (`git diff` = 0 vs `main`) and are intentionally kept untouched for audit history per DD.
+- `docs/BACKLOG.md` stale statuses reconciled on 2026-12-21 (Time-savers table, Sensitive notes, UI polish
+  batches 1–8, and removed Gemini bridge notes).
 - Keep `docs/release-notes/<version>.md` for anything user-visible.
 
 ---

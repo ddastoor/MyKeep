@@ -63,17 +63,17 @@ both Android and the web app, as close to 1:1 as each platform allows.
 
 | # | Feature | Android | Web |
 |---|---|---|---|
-| 1 | **Search filters and saved searches:** narrow by type, color, tag and date (today, 7 days, this month, 30 days, this year); save a search such as "Receipts this month" and reapply it with one tap | to do | to do |
+| 1 | **Search filters and saved searches:** narrow by type, color, tag and date (today, 7 days, this month, 30 days, this year); save a search such as "Receipts this month" and reapply it with one tap | built | built |
 | 2 | **Quick switcher:** type a few letters to jump to any note | swipe down on the search bar, or Ctrl+K on a keyboard | Ctrl+K / Cmd+K |
 | 3 | **Keyboard shortcuts:** new note, new list, search, switcher, archive, pin, trash, toggle checkbox, help (?) | hardware keyboards (Ctrl+N, Ctrl+K, Ctrl+F, Meta+/ shortcut list) | full set, ? shows the list |
-| 4 | **Paste to checklist:** pasting several lines into a list item makes one item per line (bullets, numbers and [x] are understood) | to do | to do |
+| 4 | **Paste to checklist:** pasting several lines into a list item makes one item per line (bullets, numbers and [x] are understood) | built | built |
 | 5 | **Web clipper:** save the current page or selected text into MyKeep in one click | "Save to MyKeep" in the text-selection menu, plus the share sheet | bookmarklet in Settings |
 | 6 | **Install the web app:** works offline and opens like a desktop app | Settings link to the web app for computers | Install button, offline precache |
 | 7 | **Share as image or PDF:** a clean, styled picture or PDF of a note | share sheet | share sheet or download |
 | 8 | **Read aloud:** listen to a note | Android text-to-speech | browser speech synthesis |
-| 9 | **Daily note:** one tap opens today's checklist; yesterday's unticked items carry over | to do | to do (shortcut t) |
+| 9 | **Daily note:** one tap opens today's checklist; yesterday's unticked items carry over | built | built (shortcut t) |
 | 10 | **Snooze reminders:** 1 hour, this evening, tomorrow morning | notification buttons | notification and in-app reminder buttons |
-| 11 | **Bulk edit:** tag, color, pin, archive, move to vault, set or clear reminders on many notes at once | to do | to do |
+| 11 | **Bulk edit:** tag, color, pin, archive, move to vault, set or clear reminders on many notes at once | built | built |
 
 Notes:
 - Saved searches are kept per device (they are view settings, not notes).
@@ -110,7 +110,7 @@ existing Duplicate Finder keeps handling near-duplicates.
 
 ## Sensitive notes with their own password
 
-Requested by DD on 2026-12-19. Status: backlog. Related: vault-note encryption (in progress).
+Requested by DD on 2026-12-19. Status: **built** (database v5, Argon2id in 1.23.0; `data/vault/SensitiveNotes.kt` and `web/src/domain/sensitive.ts`).
 
 - Any note can be marked **Sensitive** and later turned back into an ordinary note. Off by default.
 - A sensitive note shows a separate lock icon. Its content opens only after entering that note's
@@ -180,12 +180,12 @@ Status: **built on both apps** (Android 1.20.0 and the web app). Platform notes 
 
 | # | Feature | Android | Web |
 |---|---|---|---|
-| 1 | **Ask MyKeep:** ask a question in plain words; MyKeep ranks passages across all notes on the device (BM25), answers with the best sentences and cites each source note with the supporting passage. "Ask Gemini with these sources" sends the question plus the cited passages through the Gemini bridge for a written answer. | on-device | on-device |
+| 1 | **Ask MyKeep:** ask a question in plain words; MyKeep ranks passages across all notes on the device (BM25), answers with the best sentences and cites each source note with the supporting passage. (The earlier "Ask Gemini with these sources" hand-off was removed in 1.57.0 in favour of the in-app BYOK AI assistant.) | on-device | on-device |
 | 2 | **Related notes and suggested connections:** a panel in each note listing similar notes (shared words, tags, people and places), with one tap to insert a [[link]] | yes | yes |
 | 3 | **Knowledge graph:** notes as dots, links, backlinks and strong similarities as lines; tap a dot to open the note | Compose canvas | SVG |
 | 4 | **Entity extraction:** people, places, dates, amounts, emails, phone numbers and topics found in a note, shown under Insights and searchable | on-device rules | on-device rules |
 | 5 | **Automatic tag suggestions:** tags used on the most similar notes are suggested in the editor | yes | yes |
-| 6 | **Expand a short note** as a Gemini bridge task, next to Summarize and Rewrite | yes | yes |
+| 6 | **Expand a short note** (originally a Gemini bridge task; replaced by the in-app AI assistant presets in 1.57.0) | yes | yes |
 | 7 | **Better search:** "exact phrase" in quotes, `in:all` / "Search everywhere" toggle for Archive and Trash, text inside PDFs, documents and recognised images, recent search history and suggestions while typing | yes | yes |
 | 8 | **PDF and document attachments:** attach PDF, TXT, Markdown, CSV or other files; text is extracted for search and Ask MyKeep; a preview opens the file | PDF text by rendering pages and ML Kit text recognition (Android has no PDF text API); Word .docx and text files read directly | PDF text via pdf.js; .docx and text files read directly |
 | 9 | **Handwriting and image text recognition:** "Recognise text" on a drawing or image stores the text for search | ML Kit | Tesseract.js (downloads its model on first use) |
@@ -206,8 +206,8 @@ Status: **built on both apps** (Android 1.20.0 and the web app). Platform notes 
 | 24 | **Cross-device clipboard:** "Send clipboard to my devices" puts the text in a synced Clipboard note; the other app offers to copy the newest clip | yes (needs Drive sync) | yes (needs Drive sync) |
 
 Notes:
-- Everything runs on the device; nothing needs a paid backend. Gemini answers go through the existing
-  copy-and-paste bridge.
+- Everything runs on the device; nothing needs a paid backend. Optional AI answers use the in-app BYOK AI
+  assistant (which replaced the earlier copy-and-paste Gemini bridge in 1.57.0).
 - Habits, journal entries and the clipboard note are ordinary notes marked by `sourceFingerprint`
   (`habit`, `journal:YYYY-MM-DD`, `clipboard`), so Drive sync carries them with no format change.
 - Where to find them: drawer › **Insights** (Ask MyKeep, Dashboard, Today's journal, Habits, Random note,
@@ -338,7 +338,8 @@ Notes:
 
 ## UI polish pass on both apps
 
-Requested by DD on 2026-12-20. Status: **in progress**, shipped in small batches (1.41.0 is the first).
+Requested by DD on 2026-12-20. Status: **built** (batches 1–8 shipped in 1.41.0–1.51.0; optional
+wide-screen line-length and label-size polish remains optional).
 Timeless look, 1:1 between phone and web. Android refines through the theme (warm surface-container
 ladder, themed switch, default content colour); the web through `web/src/polish.css`, loaded after
 `styles.css`. The web visual tour now covers the AI screens (`web/tests/visualAi.spec.ts`).
@@ -347,3 +348,4 @@ Before/after screenshots for each batch are in `docs/ui-polish/`.
 - 1.42.0: empty states (icon, title and one helpful line, word for word the same on both apps), "Private vault" title.
 - 1.44.0: consistent screen headers and names on both apps (Tags, Templates, Google Drive sync); release notes can now carry hand-written notes from `docs/release-notes/<version>.md`.
 - 1.48.0: dark-mode background behind every screen, sentence-case labels, note-card press motion on Android.
+- 1.51.0 (batches 7–8): fixed web expired-sign-in top bar stretch, labelled sync problems on wide screens, calmer loading screen, soft-faded long card previews, and smooth Android card reordering motion.
