@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
-import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, openaiResearchReply, resetBackupKeyForTests, resetBusyForTests, setFetchForTests } from './providers'
-import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, cached, candidates, clearCache, fromSources, parseDeep, remember, runDeepInsights, snippet } from './deepInsights'
+import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, geminiResearchRequest, openaiResearchReply, resetBackupKeyForTests, resetBusyForTests, setFetchForTests } from './providers'
+import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, cached, candidates, cleanFallbackSummary, clearCache, fromSources, parseDeep, remember, runDeepInsights, snippet } from './deepInsights'
 
 const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
 const off = { mask: false, maskNames: false }
@@ -201,5 +201,53 @@ describe('Deeper insights', () => {
     const second = await runDeepInsights(backupCfg, me, [me, beach], [], [], [], off)
     expect(second.usedBackupKey).toBe(true)
     expect(keysSeen).toEqual(['main-exhausted', 'backup-ok', 'backup-ok'])
+  })
+
+  it('recovers truncated JSON, inner triple-backticks, invalid escapes, trailing commas, and unescaped quotes without showing raw JSON', () => {
+    // 1. Exact reproduction of truncated ```json response (no closing quote, brace, or fence).
+    const truncatedSummary = '```json\n{\n  "summary": "This note specifies building a C WebAssembly module targeting WASI (`wasm32-wasi`) without `main` using Zig 0.15.2 on Debian Linux. Data exchange uses `TextEncoder`'
+    const r1 = parseDeep(truncatedSummary, [])!
+    expect(r1.summary).toMatch(/^This note specifies building a C WebAssembly module/)
+    expect(r1.summary).not.toContain('```json')
+
+    // 2. Truncated mid-facts array right after a colon recovers summary, kind, and completed facts.
+    const truncatedMidFact = '```json\n{\n  "summary": "Building a C WASI library with Zig 0.15.2.",\n  "kind": "topic",\n  "facts": [\n    {"label": "Target", "value": "wasm32-wasi"},\n    {"label": "Mode", "value": "-mexec-model=reactor"},\n    {"label": "Cut off", "value":'
+    const r2 = parseDeep(truncatedMidFact, [])!
+    expect(r2.summary).toBe('Building a C WASI library with Zig 0.15.2.')
+    expect(r2.kind).toBe('topic')
+    expect(r2.facts).toEqual([
+      { label: 'Target', value: 'wasm32-wasi' },
+      { label: 'Mode', value: '-mexec-model=reactor' },
+    ])
+
+    // 3. Inner triple backticks + invalid escapes + literal newline + trailing commas + unescaped inner quotes + trailing non-insight JSON object.
+    const messy = [
+      'Here is the analysis for {wasm}:',
+      '```json',
+      '{',
+      '  "summary": "Run ```zig cc -target wasm32-wasi``` in "reactor" mode.',
+      'Path C:\\Users\\demo\\x00\\0 works.",',
+      '  "kind": "topic",',
+      '  "facts": [',
+      '    {"label": "Regex", "value": "\\d+\\s+\\w+",},',
+      '  ],',
+      '  "todos": ["Verify `_initialize` export",],',
+      '}',
+      '```',
+      'Example stub: {"env": {}}',
+    ].join('\n')
+    const r3 = parseDeep(messy, [])!
+    expect(r3.summary).toContain('```zig cc -target wasm32-wasi```')
+    expect(r3.summary).toContain('"reactor"')
+    expect(r3.summary).toContain('C:\\Users\\demo\\x00\\0')
+    expect(r3.facts).toEqual([{ label: 'Regex', value: '\\d+\\s+\\w+' }])
+    expect(r3.todos).toEqual(['Verify `_initialize` export'])
+
+    // 4. Last-resort fallback strips raw ```json wrapper while preserving plain text answers.
+    expect(cleanFallbackSummary('```json\n{"summary": "Clean summary text"')).toBe('Clean summary text')
+    expect(cleanFallbackSummary('Plain answer text')).toBe('Plain answer text')
+
+    // 5. Gemini research request explicitly sets maxOutputTokens to avoid premature truncation.
+    expect(geminiResearchRequest('sys', 'note').generationConfig.maxOutputTokens).toBeGreaterThanOrEqual(8000)
   })
 })

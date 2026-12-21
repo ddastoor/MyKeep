@@ -1315,6 +1315,64 @@ class AiAssistantTest {
     }
 
     @Test
+    fun `Deeper insights parses truncated JSON, inner backticks, invalid escapes, trailing commas, and unescaped quotes without showing raw JSON`() {
+        val cands = emptyList<com.example.ai.AiDeepInsights.Candidate>()
+
+        // 1. Exact reproduction of real Gemini truncated ```json response (no closing quote/brace/fence).
+        val truncatedSummary = "```json\n{\n  \"summary\": \"This note specifies building a C WebAssembly module targeting WASI (`wasm32-wasi`) without `main` using Zig 0.15.2 on Debian Linux. Data exchange uses `TextEncoder`"
+        val r1 = com.example.ai.AiDeepInsights.parse(truncatedSummary, cands)!!
+        assertTrue(r1.summary!!.startsWith("This note specifies building a C WebAssembly module"))
+        assertFalse(r1.summary!!.contains("```json"))
+
+        // 2. Truncated mid-facts array right after a colon recovers summary, kind, and all complete facts.
+        val truncatedMidFact = """
+            ```json
+            {
+              "summary": "Building a C WASI library with Zig 0.15.2.",
+              "kind": "topic",
+              "facts": [
+                {"label": "Target", "value": "wasm32-wasi"},
+                {"label": "Mode", "value": "-mexec-model=reactor"},
+                {"label": "Cut off", "value":
+        """.trimIndent()
+        val r2 = com.example.ai.AiDeepInsights.parse(truncatedMidFact, cands)!!
+        assertEquals("Building a C WASI library with Zig 0.15.2.", r2.summary)
+        assertEquals("topic", r2.kind)
+        assertEquals(listOf("Target" to "wasm32-wasi", "Mode" to "-mexec-model=reactor"), r2.facts)
+
+        // 3. Triple backticks inside JSON strings + invalid backslash escapes + literal newline + trailing commas + unescaped inner quotes.
+        val messy = """
+            Here is the analysis for {wasm}:
+            ```json
+            {
+              "summary": "Run ```zig cc -target wasm32-wasi``` in "reactor" mode.
+            Path C:\Users\demo\x00\0 works.",
+              "kind": "topic",
+              "facts": [
+                {"label": "Regex", "value": "\d+\s+\w+",},
+              ],
+              "todos": ["Verify `_initialize` export",],
+            }
+            ```
+            Example stub: {"env": {}}
+        """.trimIndent()
+        val r3 = com.example.ai.AiDeepInsights.parse(messy, cands)!!
+        assertTrue(r3.summary!!.contains("```zig cc -target wasm32-wasi```"))
+        assertTrue(r3.summary!!.contains("\"reactor\""))
+        assertTrue(r3.summary!!.contains("C:\\Users\\demo\\x00\\0"))
+        assertEquals(listOf("Regex" to "\\d+\\s+\\w+"), r3.facts)
+        assertEquals(listOf("Verify `_initialize` export"), r3.todos)
+
+        // 4. Last-resort fallback strips raw ```json wrapper if somehow unparseable, while preserving plain text.
+        assertEquals("Clean summary text", com.example.ai.AiDeepInsights.cleanFallbackSummary("```json\n{\"summary\": \"Clean summary text\""))
+        assertEquals("Plain answer text", com.example.ai.AiDeepInsights.cleanFallbackSummary("Plain answer text"))
+
+        // 5. Gemini research request explicitly sets maxOutputTokens to avoid premature truncation.
+        val req = AiProviders.geminiResearchRequest("sys", "note")
+        assertTrue(req.getJSONObject("generationConfig").getInt("maxOutputTokens") >= 8000)
+    }
+
+    @Test
     @org.robolectric.annotation.Config(sdk = [36], qualifiers = "w320dp-h640dp-mdpi")
     fun `Deeper insights switches to backup key on quota error and prompts unlock cleanly when locked`() {
         org.robolectric.RuntimeEnvironment.setFontScale(2f)

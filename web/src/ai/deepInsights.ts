@@ -117,19 +117,192 @@ export function fromSources(url: string, sources: WebSource[]): boolean {
 
 type Parsed = Omit<DeepInsights, 'sources' | 'queries' | 'searchWidget' | 'sent' | 'masked' | 'model'>
 
+const KNOWN_KEYS = ['summary', 'kind', 'facts', 'links', 'suggestions', 'related', 'tags', 'dates', 'todos']
+
+function looksLikeStringEnd(s: string, pos: number): boolean {
+  let k = pos + 1
+  let sawNewline = false
+  while (k < s.length && /\s/.test(s[k])) {
+    if (s[k] === '\n' || s[k] === '\r') sawNewline = true
+    k++
+  }
+  if (k >= s.length) return true
+  const next = s[k]
+  if (next === ',' || next === '}' || next === ']' || next === ':') return true
+  return sawNewline && (next === '"' || next === '`')
+}
+
+function isHex4(s: string, start: number): boolean {
+  return start + 4 <= s.length && /^[0-9a-fA-F]{4}$/.test(s.slice(start, start + 4))
+}
+
 /**
- * Reads the model's JSON, tolerating code fences and text around it. Drops unknown note ids, tags
- * the note already has, and links to sites that aren't among the pages it searched.
+ * Collects candidate JSON object substrings from [raw] using a string-aware brace scanner, so
+ * triple backticks, braces or code snippets inside JSON string values never break extraction.
+ * Complete objects come last-first (so a final ```json block wins over an earlier draft),
+ * followed by any unclosed `{...` tail (e.g. a response truncated at the output token limit).
+ */
+function extractJsonCandidates(raw: string): string[] {
+  const text = raw.trim()
+  if (!text) return []
+  const complete: string[] = []
+  const unclosed: string[] = []
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '{') { i++; continue }
+    let depth = 0
+    let inStr = false
+    let esc = false
+    let end = -1
+    for (let j = i; j < text.length; j++) {
+      const c = text[j]
+      if (inStr) {
+        if (esc) esc = false
+        else if (c === '\\') esc = true
+        else if (c === '"' && looksLikeStringEnd(text, j)) inStr = false
+      } else {
+        if (c === '"') inStr = true
+        else if (c === '{') depth++
+        else if (c === '}') {
+          depth--
+          if (depth === 0) { end = j; break }
+        }
+      }
+    }
+    if (end > i) {
+      complete.push(text.slice(i, end + 1))
+      i = end + 1
+    } else {
+      unclosed.push(text.slice(i).replace(/\s*```\s*$/, ''))
+      break
+    }
+  }
+  return [...complete.reverse(), ...unclosed]
+}
+
+/**
+ * Repairs common LLM JSON quirks without touching valid JSON: invalid backslash escapes inside
+ * strings (`\0`, `\x`, `\d`, Windows paths), unescaped newlines/tabs/quotes inside strings,
+ * trailing commas before `}` or `]`, and truncated JSON missing closing quotes/brackets.
+ */
+function repairJson(candidate: string): string {
+  let out = ''
+  const stack: string[] = []
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < candidate.length; i++) {
+    const c = candidate[i]
+    if (inStr) {
+      if (esc) {
+        esc = false
+        if ('"\\/bfnrt'.includes(c)) out += '\\' + c
+        else if (c === 'u' && isHex4(candidate, i + 1)) { out += '\\u' + candidate.slice(i + 1, i + 5); i += 4 }
+        else out += '\\\\' + c
+      } else if (c === '\\') {
+        esc = true
+      } else if (c === '"') {
+        if (looksLikeStringEnd(candidate, i)) { inStr = false; out += '"' }
+        else out += '\\"'
+      } else if (c === '\n') {
+        out += '\\n'
+      } else if (c === '\r') {
+        out += '\\r'
+      } else if (c === '\t') {
+        out += '\\t'
+      } else if (c.charCodeAt(0) >= 0x20) {
+        out += c
+      }
+    } else {
+      if (c === '"') { inStr = true; out += '"' }
+      else if (c === '{') { stack.push('}'); out += '{' }
+      else if (c === '[') { stack.push(']'); out += '[' }
+      else if (c === '}' || c === ']') {
+        if (stack.length && stack[stack.length - 1] === c) stack.pop()
+        out += c
+      } else if (c === ',') {
+        let k = i + 1
+        while (k < candidate.length && /\s/.test(candidate[k])) k++
+        if (k < candidate.length && candidate[k] !== '}' && candidate[k] !== ']') out += ','
+      } else {
+        out += c
+      }
+    }
+  }
+  if (inStr) out += '"'
+  out = out.trimEnd()
+  while (out.endsWith(',')) out = out.slice(0, -1).trimEnd()
+  while (stack.length) out += stack.pop()
+  return out
+}
+
+function lastCommaOutsideString(s: string): number {
+  let inStr = false
+  let esc = false
+  let last = -1
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+    } else {
+      if (c === '"') inStr = true
+      else if (c === ',') last = i
+    }
+  }
+  return last
+}
+
+function parseObjectLenient(candidate: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(candidate)
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+  } catch { /* try repair */ }
+  let cur = candidate.trim()
+  for (let step = 0; step < 12; step++) {
+    try {
+      const v = JSON.parse(repairJson(cur))
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+    } catch { /* trim dangling property after last comma */ }
+    const cut = lastCommaOutsideString(cur)
+    if (cut <= 0) return null
+    cur = cur.slice(0, cut).trimEnd()
+  }
+  return null
+}
+
+function decodeJsonObject(raw: string): Record<string, unknown> | null {
+  let fallback: Record<string, unknown> | null = null
+  for (const cand of extractJsonCandidates(raw)) {
+    const obj = parseObjectLenient(cand)
+    if (!obj) continue
+    if (KNOWN_KEYS.some((k) => k in obj)) return obj
+    fallback ??= obj
+  }
+  return fallback
+}
+
+/** Last-resort clean summary so raw ```json { "summary": ... ``` is never shown to the user. */
+export function cleanFallbackSummary(raw: string): string {
+  const trimmed = raw.trim()
+  if (/^```(?:json)?\s*\{|^\{\s*"/.test(trimmed)) {
+    const m = trimmed.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)
+    if (m) {
+      const text = m[1].replace(/\\n/g, '\n').replace(/\\r/g, '').replace(/\\t/g, ' ').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim()
+      if (text) return text
+    }
+  }
+  return trimmed
+}
+
+/**
+ * Reads the model's JSON, tolerating code fences, prose around it, invalid escapes, trailing
+ * commas and truncated responses. Drops unknown note ids, tags the note already has, and links
+ * to sites that aren't among the pages it searched.
  */
 export function parseDeep(raw: string, cands: Candidate[], noteTags: string[] = [], sources: WebSource[] = []): Parsed | null {
-  let s = raw.trim()
-  const fences = [...s.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)]
-  if (fences.length) s = fences[fences.length - 1][1].trim()
-  const start = s.indexOf('{')
-  const end = s.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  let j: any
-  try { j = JSON.parse(s.slice(start, end + 1)) } catch { return null }
+  const j: any = decodeJsonObject(raw)
+  if (!j) return null
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '')
   const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
   const obj = (v: unknown) => (v && typeof v === 'object' ? v as Record<string, unknown> : {})
@@ -210,7 +383,7 @@ export async function runDeepInsights(cfg: AiConfig, note: Note, all: Note[], ta
     // No JSON at all: keep what it wrote as the summary rather than failing.
     if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
     return {
-      summary: unmask(reply.text.trim(), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [],
+      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [],
       sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
     }
   }

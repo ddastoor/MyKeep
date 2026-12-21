@@ -568,6 +568,7 @@ object AiProviders {
         .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
         .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
         .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        .put("generationConfig", JSONObject().put("maxOutputTokens", MAX_TOKENS))
 
     fun geminiResearchReply(data: JSONObject): ResearchReply {
         val r = geminiReply(data)

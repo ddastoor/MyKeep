@@ -117,17 +117,224 @@ object AiDeepInsights {
         }
     }
 
+    private val KNOWN_KEYS = setOf("summary", "kind", "facts", "links", "suggestions", "related", "tags", "dates", "todos")
+
     /**
-     * Reads the model's JSON, tolerating code fences and text around it. Drops unknown note ids, tags
-     * the note already has, and links to sites that aren't among the pages it searched.
+     * Collects candidate JSON object substrings from [raw] using a string-aware brace scanner, so
+     * triple backticks, braces or code snippets inside JSON string values never break extraction.
+     * Complete objects come last-first (so a final ```json block wins over an earlier draft),
+     * followed by any unclosed `{...` tail (e.g. a response truncated at the output token limit).
+     */
+    private fun extractJsonCandidates(raw: String): List<String> {
+        val text = raw.trim()
+        if (text.isEmpty()) return emptyList()
+        val complete = mutableListOf<String>()
+        val unclosed = mutableListOf<String>()
+        var i = 0
+        while (i < text.length) {
+            if (text[i] != '{') { i++; continue }
+            var depth = 0
+            var inStr = false
+            var esc = false
+            var end = -1
+            var j = i
+            while (j < text.length) {
+                val c = text[j]
+                if (inStr) {
+                    if (esc) {
+                        esc = false
+                    } else if (c == '\\') {
+                        esc = true
+                    } else if (c == '"') {
+                        if (looksLikeStringEnd(text, j)) inStr = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) { end = j; break }
+                        }
+                    }
+                }
+                j++
+            }
+            if (end > i) {
+                complete += text.substring(i, end + 1)
+                i = end + 1
+            } else {
+                // Truncated before the closing `}`: keep the tail without any trailing closing fence.
+                val tail = text.substring(i).replace(Regex("\\s*```\\s*$"), "")
+                unclosed += tail
+                break
+            }
+        }
+        return complete.asReversed() + unclosed
+    }
+
+    /** True when the quote at [pos] can legitimately close a JSON string (vs an unescaped inner quote). */
+    private fun looksLikeStringEnd(s: String, pos: Int): Boolean {
+        var k = pos + 1
+        var sawNewline = false
+        while (k < s.length && s[k].isWhitespace()) {
+            if (s[k] == '\n' || s[k] == '\r') sawNewline = true
+            k++
+        }
+        if (k >= s.length) return true
+        val next = s[k]
+        if (next == ',' || next == '}' || next == ']' || next == ':') return true
+        return sawNewline && (next == '"' || next == '`')
+    }
+
+    private fun isHex4(s: String, start: Int): Boolean {
+        if (start + 4 > s.length) return false
+        for (k in start until start + 4) {
+            val c = s[k]
+            if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+        }
+        return true
+    }
+
+    /**
+     * Repairs common LLM JSON quirks without touching valid JSON: invalid backslash escapes inside
+     * strings (`\0`, `\x`, `\d`, Windows paths), unescaped newlines/tabs/quotes inside strings,
+     * trailing commas before `}` or `]`, and truncated JSON missing closing quotes/brackets.
+     */
+    private fun repairJson(candidate: String): String {
+        val out = StringBuilder(candidate.length + 16)
+        val stack = ArrayDeque<Char>()
+        var inStr = false
+        var esc = false
+        var i = 0
+        while (i < candidate.length) {
+            val c = candidate[i]
+            if (inStr) {
+                if (esc) {
+                    esc = false
+                    when {
+                        c in "\"\\/bfnrt" -> { out.append('\\'); out.append(c) }
+                        c == 'u' && isHex4(candidate, i + 1) -> {
+                            out.append("\\u").append(candidate, i + 1, i + 5)
+                            i += 4
+                        }
+                        else -> { out.append("\\\\"); out.append(c) }
+                    }
+                } else when {
+                    c == '\\' -> esc = true
+                    c == '"' -> {
+                        if (looksLikeStringEnd(candidate, i)) {
+                            inStr = false
+                            out.append('"')
+                        } else {
+                            out.append("\\\"")
+                        }
+                    }
+                    c == '\n' -> out.append("\\n")
+                    c == '\r' -> out.append("\\r")
+                    c == '\t' -> out.append("\\t")
+                    c.code < 0x20 -> {}
+                    else -> out.append(c)
+                }
+            } else {
+                when (c) {
+                    '"' -> { inStr = true; out.append('"') }
+                    '{' -> { stack.addLast('}'); out.append('{') }
+                    '[' -> { stack.addLast(']'); out.append('[') }
+                    '}', ']' -> {
+                        if (stack.isNotEmpty() && stack.last() == c) stack.removeLast()
+                        out.append(c)
+                    }
+                    ',' -> {
+                        var k = i + 1
+                        while (k < candidate.length && candidate[k].isWhitespace()) k++
+                        if (k < candidate.length && candidate[k] != '}' && candidate[k] != ']') out.append(',')
+                    }
+                    else -> out.append(c)
+                }
+            }
+            i++
+        }
+        if (inStr) out.append('"')
+        var result = out.toString().trimEnd()
+        while (result.endsWith(",")) result = result.dropLast(1).trimEnd()
+        val closed = StringBuilder(result)
+        while (stack.isNotEmpty()) closed.append(stack.removeLast())
+        return closed.toString()
+    }
+
+    /** Finds the last top-level-relative comma outside strings so truncated tail fragments can be trimmed. */
+    private fun lastCommaOutsideString(s: String): Int {
+        var inStr = false
+        var esc = false
+        var last = -1
+        for (i in s.indices) {
+            val c = s[i]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') inStr = false
+            } else {
+                if (c == '"') inStr = true
+                else if (c == ',') last = i
+            }
+        }
+        return last
+    }
+
+    private fun parseObjectLenient(candidate: String): JSONObject? {
+        runCatching { JSONObject(candidate) }.getOrNull()?.let { return it }
+        var cur = candidate.trim()
+        repeat(12) {
+            val repaired = repairJson(cur)
+            runCatching { JSONObject(repaired) }.getOrNull()?.let { return it }
+            // Truncation may have landed mid-property (e.g. `"key":` or lone `"key"`): trim back to the last comma.
+            val cut = lastCommaOutsideString(cur)
+            if (cut <= 0) return null
+            cur = cur.substring(0, cut).trimEnd()
+        }
+        return null
+    }
+
+    private fun decodeJsonObject(raw: String): JSONObject? {
+        var fallback: JSONObject? = null
+        for (cand in extractJsonCandidates(raw)) {
+            val obj = parseObjectLenient(cand) ?: continue
+            if (KNOWN_KEYS.any { obj.has(it) }) return obj
+            if (fallback == null) fallback = obj
+        }
+        return fallback
+    }
+
+    /**
+     * Last-resort clean text when a model output couldn't be parsed into a JSON object at all:
+     * never show raw ```json { "summary": ... ``` syntax to the user.
+     */
+    fun cleanFallbackSummary(raw: String): String {
+        val trimmed = raw.trim()
+        val looksLikeJson = Regex("^```(?:json)?\\s*\\{|^\\{\\s*\"").containsMatchIn(trimmed)
+        if (looksLikeJson) {
+            Regex("\"summary\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)").find(trimmed)?.let { m ->
+                val text = m.groupValues[1]
+                    .replace("\\n", "\n")
+                    .replace("\\r", "")
+                    .replace("\\t", " ")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                    .trim()
+                if (text.isNotEmpty()) return text
+            }
+        }
+        return trimmed
+    }
+
+    /**
+     * Reads the model's JSON, tolerating code fences, prose around it, invalid escapes, trailing
+     * commas and truncated responses. Drops unknown note ids, tags the note already has, and links
+     * to sites that aren't among the pages it searched.
      */
     fun parse(raw: String, cands: List<Candidate>, noteTags: List<String> = emptyList(), sources: List<AiProviders.WebSource> = emptyList()): DeepInsights? {
-        var s = raw.trim()
-        Regex("```(?:json)?\\s*([\\s\\S]*?)```").findAll(s).lastOrNull()?.let { s = it.groupValues[1].trim() }
-        val start = s.indexOf('{')
-        val end = s.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        val j = runCatching { JSONObject(s.substring(start, end + 1)) }.getOrNull() ?: return null
+        val j = decodeJsonObject(raw) ?: return null
         fun str(v: Any?): String = when (v) { is String -> v.trim(); is Number -> v.toString(); else -> "" }
         fun arr(key: String): List<Any?> = j.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.opt(it) } }.orEmpty()
         val byKey = cands.associate { it.key to it.note.note.id }
@@ -197,7 +404,7 @@ object AiDeepInsights {
         val reply = AiProviders.research(cfg, buildPrompt(allTags), p.input)
         // No JSON at all: keep what it wrote as the summary rather than failing.
         if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
-        val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(reply.text.trim())
+        val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(cleanFallbackSummary(reply.text))
         return unmaskAll(parsed, p.masked).copy(
             sources = reply.sources,
             queries = reply.queries,

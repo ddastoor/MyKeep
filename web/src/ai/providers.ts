@@ -539,7 +539,12 @@ export function hostOf(url: string): string {
 }
 
 export function geminiResearchRequest(system: string, text: string) {
-  return { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text }] }], tools: [{ google_search: {} }] }
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text }] }],
+    tools: [{ google_search: {} }],
+    generationConfig: { maxOutputTokens: MAX_TOKENS },
+  }
 }
 export function geminiResearchReply(data: any): Omit<ResearchReply, 'model'> {
   const r = geminiReply(data)

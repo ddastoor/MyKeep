@@ -4,13 +4,13 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.61.2** (fixed Deeper insights backup-key fallback on Android
-and web, immediate Android biometric/screen-lock prompt + above-the-fold unlock card when tapping
-Deeper insights while locked, and clear provider/model indicator in the Deeper insights panel; builds
-on v1.61.1 Deeper insights discoverability and v1.61.0's six everyday productivity tools; zero DB/sync
-schema changes; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
-All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
-checks (see §9.5).
+State at latest update: **main is at v1.61.3** (fixed Deeper insights showing raw JSON on technical
+or truncated AI responses via a 1:1 string-aware JSON extractor/repairer + `maxOutputTokens: 16000`
+on Gemini research requests across Android and web; builds on v1.61.2 backup-key fallback & Android
+unlock flow, v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity tools;
+zero DB/sync schema changes; full headless Android + Wear + Web + Playwright suites verified on
+Ubuntu 26.04.1 LTS). All backlog items are complete; remaining items are owner-only real-device and
+Google Cloud Console checks (see §9.5).
 
 ---
 
