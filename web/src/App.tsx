@@ -1,20 +1,19 @@
 import { keyOpensFilePicker } from './ui/common'
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import * as store from './store'
 import * as drive from './sync/drive'
 import { Icon } from './ui/Icon'
 import { NotesView } from './ui/NotesView'
-import { NoteEditor, freshNotes } from './ui/NoteEditor'
+import { NoteEditor } from './ui/NoteEditor'
 import { VaultScreen } from './ui/VaultScreens'
-import { DuplicatesScreen, ImportScreen, MeetingNotesScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
-import { Toasts, VersionChip, closeNote, currentView, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
+import { SharedListsScreen } from './ui/SharedLists'
+import { OrganiseScreen } from './ui/power'
+import { OpenTasksScreen } from './ui/productivity'
+import { Toasts, VersionChip, closeNote, currentView, freshNotes, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
 import { ReminderAlerts } from './ui/ReminderAlerts'
-import { AiScreen } from './ui/AiScreen'
 import { useAiState } from './ai/keyVault'
-import { SharedListsScreen } from './ui/SharedLists'
-import { OrganiseScreen } from './ui/power'
 import { CameraDialog, DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
 import { newChecklistItem, noteColor, uuid, type Attachment, type NoteType } from './model'
@@ -22,18 +21,35 @@ import { recognizeText } from './docText'
 import * as db from './db'
 import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
 import { parseMapsShare } from './domain/capture'
-import { AskScreen, DashboardScreen, GraphScreen, HabitsScreen, MapScreen, StatsScreen, openJournal, openRandom } from './ui/insights'
 import { useSearchEverywhere } from './ui/SearchEverywhere'
 import { commandsOnly, runCommand, type CommandHost } from './commands'
 import { storePort } from './ai/storePort'
-import { openAiWith } from './ui/AiScreen'
 import * as insightPrefs from './insightsStore'
 import { AppLockGate, ClipboardBanner, openFloatingNote } from './ui/privacy'
 import { ActivityScreen, RecentScreen, ReplaceAcrossScreen } from './ui/editingTools'
-import { OpenTasksScreen } from './ui/productivity'
 import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody } from './domain/integrations'
-import { todaysEvents } from './sync/googleExtras'
 import { NAV } from './nav'
+import './ui/insights.css'
+
+const DuplicatesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.DuplicatesScreen })))
+const ImportScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.ImportScreen })))
+const MeetingNotesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.MeetingNotesScreen })))
+const SettingsScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.SettingsScreen })))
+const SyncScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.SyncScreen })))
+const TagsScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TagsScreen })))
+const TemplatesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TemplatesScreen })))
+const TimelineScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TimelineScreen })))
+const AiScreen = lazy(() => import('./ui/AiScreen').then((m) => ({ default: m.AiScreen })))
+const AskScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.AskScreen })))
+const DashboardScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.DashboardScreen })))
+const GraphScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.GraphScreen })))
+const HabitsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.HabitsScreen })))
+const MapScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.MapScreen })))
+const StatsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.StatsScreen })))
+
+const openJournalLazy = () => import('./ui/insights').then((m) => m.openJournal())
+const openRandomLazy = () => import('./ui/insights').then((m) => m.openRandom(store.displayNotes()))
+const openAiWithLazy = (prompt: string) => void import('./ui/AiScreen').then((m) => m.openAiWith(prompt))
 
 
 function useTheme(): boolean {
@@ -80,11 +96,11 @@ export function App() {
     pickImage: () => imageInput.current?.click(),
     photoText: () => ocrInput.current?.click(),
     daily: () => void openDaily(),
-    journal: () => void openJournal(),
+    journal: () => void openJournalLazy(),
     floating: () => void openFloatingNote(),
     agenda: () => void openAgenda(),
     briefing: () => readBriefing(),
-    random: () => openRandom(store.displayNotes()),
+    random: () => void openRandomLazy(),
     switcher: () => setOverlay('switcher'),
     commandPalette: () => setOverlay('commands'),
     shortcuts: () => setOverlay('shortcuts'),
@@ -95,7 +111,7 @@ export function App() {
     install: () => (install.canPrompt ? void install.install() : store.toast(install.installed ? 'MyKeep is already installed' : "This browser can't install MyKeep from here; use its menu")),
     openUrl: (url) => void window.open(url, '_blank', 'noopener'),
     setSetting: (name, value) => { void storePort.setSetting(name, value); store.toast('Setting changed') },
-    askAi: (prompt) => openAiWith(prompt),
+    askAi: (prompt) => openAiWithLazy(prompt),
   }
   const runCmd = (id: string) => {
     setSearchFocus(false)
@@ -289,8 +305,8 @@ export function App() {
             ))}
             <hr />
             <button type="button" className="drawer-item" data-testid="drawer-daily" onClick={() => { setDrawer(false); void openDaily() }}><Icon name="today" /><span>Today's note</span></button>
-            <button type="button" className="drawer-item" data-testid="drawer-journal" onClick={() => { setDrawer(false); void openJournal() }}><Icon name="journal" /><span>Today's journal</span></button>
-            <button type="button" className="drawer-item" data-testid="drawer-random" onClick={() => { setDrawer(false); openRandom(store.displayNotes()) }}><Icon name="shuffle" /><span>Random note</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-journal" onClick={() => { setDrawer(false); void openJournalLazy() }}><Icon name="journal" /><span>Today's journal</span></button>
+            <button type="button" className="drawer-item" data-testid="drawer-random" onClick={() => { setDrawer(false); void openRandomLazy() }}><Icon name="shuffle" /><span>Random note</span></button>
             <button type="button" className="drawer-item" onClick={() => { setDrawer(false); void openFloatingNote() }}><Icon name="pip" /><span>Floating quick note</span></button>
             <button type="button" className="drawer-item" onClick={() => { setDrawer(false); setOverlay('switcher') }}><Icon name="jump" /><span>Jump to a note</span></button>
             <button type="button" className="drawer-item" data-testid="drawer-agenda" onClick={() => { setDrawer(false); void openAgenda() }}><Icon name="event" /><span>Today's agenda</span></button>
@@ -346,30 +362,32 @@ export function App() {
           {view === 'reminders' && <h1 className="page-title">Reminders &amp; locations</h1>}
           {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={commandsOnly(query) ? '' : query} dark={dark} onQuery={setQuery}
             initialColor={route.params.has('color') ? (route.params.get('color') ? noteColor(route.params.get('color')).key : null) : undefined} />}
-          {view === 'vault' && <VaultScreen query={query} dark={dark} />}
-          {view === 'tags' && <TagsScreen />}
-          {view === 'templates' && <TemplatesScreen dark={dark} />}
-          {view === 'timeline' && <TimelineScreen dark={dark} />}
-          {view === 'tasks' && <OpenTasksScreen />}
-          {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
-          {view === 'meeting_notes' && <MeetingNotesScreen />}
-          {view === 'ai' && <AiScreen />}
-          {view === 'shared' && <SharedListsScreen />}
-          {view === 'organise' && <OrganiseScreen dark={dark} />}
-          {view === 'expiry' && <ExpiryScreen />}
-          {view === 'qr' && <QrReceiveScreen />}
-          {view === 'import' && <ImportScreen />}
-          {view === 'sync' && <SyncScreen />}
-          {view === 'settings' && <SettingsScreen />}
-          {view === 'ask' && <AskScreen key={route.path.join('/') + location.hash.split('?')[1]} />}
-          {view === 'dashboard' && <DashboardScreen />}
-          {view === 'habits' && <HabitsScreen />}
-          {view === 'graph' && <GraphScreen dark={dark} />}
-          {view === 'map' && <MapScreen />}
-          {view === 'stats' && <StatsScreen />}
-          {view === 'recent' && <RecentScreen dark={dark} />}
-          {view === 'activity' && <ActivityScreen />}
-          {view === 'replace' && <ReplaceAcrossScreen dark={dark} />}
+          <Suspense fallback={null}>
+            {view === 'vault' && <VaultScreen query={query} dark={dark} />}
+            {view === 'tags' && <TagsScreen />}
+            {view === 'templates' && <TemplatesScreen dark={dark} />}
+            {view === 'timeline' && <TimelineScreen dark={dark} />}
+            {view === 'tasks' && <OpenTasksScreen />}
+            {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
+            {view === 'meeting_notes' && <MeetingNotesScreen />}
+            {view === 'ai' && <AiScreen />}
+            {view === 'shared' && <SharedListsScreen />}
+            {view === 'organise' && <OrganiseScreen dark={dark} />}
+            {view === 'expiry' && <ExpiryScreen />}
+            {view === 'qr' && <QrReceiveScreen />}
+            {view === 'import' && <ImportScreen />}
+            {view === 'sync' && <SyncScreen />}
+            {view === 'settings' && <SettingsScreen />}
+            {view === 'ask' && <AskScreen key={route.path.join('/') + location.hash.split('?')[1]} />}
+            {view === 'dashboard' && <DashboardScreen />}
+            {view === 'habits' && <HabitsScreen />}
+            {view === 'graph' && <GraphScreen dark={dark} />}
+            {view === 'map' && <MapScreen />}
+            {view === 'stats' && <StatsScreen />}
+            {view === 'recent' && <RecentScreen dark={dark} />}
+            {view === 'activity' && <ActivityScreen />}
+            {view === 'replace' && <ReplaceAcrossScreen dark={dark} />}
+          </Suspense>
           {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (
@@ -393,7 +411,7 @@ export function App() {
               { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
               { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
               { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
-              { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournal() },
+              { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournalLazy() },
               { label: 'New habit', icon: 'habit', onClick: () => go('habits') },
               { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
               { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
@@ -402,46 +420,48 @@ export function App() {
           </div>
         )}
       </div>
-      {route.note && <NoteEditor id={route.note} dark={dark} onClose={closeNote} />}
-      {capture === 'drawing' && <DrawingDialog onClose={() => setCapture(null)} onSave={async (png, strokes) => {
-        const a: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
-        await db.putBlob(a.id, png)
-        setCapture(null)
-        await newNote('TEXT', { attachments: [a] }, false)
-      }} />}
-      {capture === 'voice' && <VoiceDialog onClose={() => setCapture(null)} onSave={async (blob, ms, transcript) => {
-        const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
-        await db.putBlob(a.id, blob)
-        setCapture(null)
-        await newNote('TEXT', { body: transcript, attachments: [a] }, false)
-      }} />}
-      {(capture === 'camera' || capture === 'video') && <CameraDialog initialMode={capture === 'video' ? 'video' : 'photo'} onClose={() => setCapture(null)} onSave={async (shot) => {
-        const isVideo = shot.kind === 'video'
-        const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
-        await db.putBlob(a.id, shot.blob)
-        setCapture(null)
-        await newNote('TEXT', { attachments: [a] }, false)
-      }} />}
+      <Suspense fallback={null}>
+        {route.note && <NoteEditor id={route.note} dark={dark} onClose={closeNote} />}
+        {capture === 'drawing' && <DrawingDialog onClose={() => setCapture(null)} onSave={async (png, strokes) => {
+          const a: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
+          await db.putBlob(a.id, png)
+          setCapture(null)
+          await newNote('TEXT', { attachments: [a] }, false)
+        }} />}
+        {capture === 'voice' && <VoiceDialog onClose={() => setCapture(null)} onSave={async (blob, ms, transcript) => {
+          const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
+          await db.putBlob(a.id, blob)
+          setCapture(null)
+          await newNote('TEXT', { body: transcript, attachments: [a] }, false)
+        }} />}
+        {(capture === 'camera' || capture === 'video') && <CameraDialog initialMode={capture === 'video' ? 'video' : 'photo'} onClose={() => setCapture(null)} onSave={async (shot) => {
+          const isVideo = shot.kind === 'video'
+          const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
+          await db.putBlob(a.id, shot.blob)
+          setCapture(null)
+          await newNote('TEXT', { attachments: [a] }, false)
+        }} />}
+        {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
+          const atts: Attachment[] = []
+          for (const [i, b] of pages.entries()) {
+            const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+            await db.putBlob(a.id, b)
+            atts.push(a)
+          }
+          setCapture(null)
+          const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+          await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
+          store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
+        }} />}
+        {capture === 'whatsapp' && <WhatsAppImportDialog onClose={() => setCapture(null)} />}
+        {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
+        {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
+      </Suspense>
       {(overlay === 'switcher' || overlay === 'commands') && <QuickSwitcher initial={overlay === 'commands' ? '>' : ''} ai={aiConfigured} onRun={(id) => runCommand(id, commandHost)} onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
       <ReminderAlerts />
       <ClipboardBanner />
       <AppLockGate />
-      {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
-        const atts: Attachment[] = []
-        for (const [i, b] of pages.entries()) {
-          const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
-          await db.putBlob(a.id, b)
-          atts.push(a)
-        }
-        setCapture(null)
-        const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-        await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
-        store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
-      }} />}
-      {capture === 'whatsapp' && <WhatsAppImportDialog onClose={() => setCapture(null)} />}
-      {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
-      {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
       <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid="command-image-input" onChange={imagesPicked} />
       <input ref={ocrInput} type="file" accept="image/*" hidden data-testid="command-ocr-input" onChange={ocrImagePicked} />
       <Toasts />
@@ -505,6 +525,7 @@ export function App() {
   /** Today's agenda note: one heading per Calendar event, with room for notes under each. */
   async function openAgenda() {
     try {
+      const { todaysEvents } = await import('./sync/googleExtras')
       const events = await todaysEvents()
       const key = agendaKey()
       const existing = store.displayNotes().find((n) => !n.isTrashed && n.sourceFingerprint === key)

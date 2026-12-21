@@ -40,6 +40,22 @@ object NoteContentHash {
     fun normalize(text: String): String =
         text.replace("\r\n", "\n").replace('\r', '\n').lines().joinToString("\n") { it.trimEnd() }.trim()
 
+    /** Content-based key for an attachment (SHA-256 of its file bytes, or reference key when no file exists). */
+    fun attachmentKey(attachment: com.example.data.local.AttachmentEntity): String =
+        attachmentFingerprint(attachment.type, attachment.localPath)
+
+    /**
+     * Returns only [candidates] whose content is not already present in [existing] or an earlier
+     * candidate, preventing duplicate media files when notes are merged.
+     */
+    fun deduplicateAttachments(
+        existing: List<com.example.data.local.AttachmentEntity>,
+        candidates: List<com.example.data.local.AttachmentEntity>,
+    ): List<com.example.data.local.AttachmentEntity> {
+        val seen = existing.mapTo(mutableSetOf()) { attachmentKey(it) }
+        return candidates.filter { seen.add(attachmentKey(it)) }
+    }
+
     private fun attachmentFingerprint(type: String, localPath: String): String {
         val file = File(localPath)
         if (!file.isFile) return "$type:ref:$localPath"

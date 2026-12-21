@@ -84,7 +84,7 @@ class VaultSealingDao(
         val stored = raw.getNoteByIdOnce(version.noteId)
         val k = stored?.note?.let { keyFor(it) }
         val locked = stored?.note?.isPrivate == true
-        if (locked && stored != null && !stored.canOpenAll(k)) {
+        if (locked && !stored.canOpenAll(k)) {
             // Built from a masked read: an empty snapshot is worthless, and the real one can't be made.
             return
         }

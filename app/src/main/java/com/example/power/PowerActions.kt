@@ -109,7 +109,7 @@ object NagMode {
         val finished = details == null || details.note.isTrashed || details.note.doneAt != null ||
             (details.checklistItems.isNotEmpty() && details.checklistItems.all { it.isChecked })
         if (finished) { prefs.setNag(noteId, false); return }
-        scheduleNext(context, noteId, details!!.note.title, System.currentTimeMillis() + INTERVAL_MS)
+        scheduleNext(context, noteId, details.note.title, System.currentTimeMillis() + INTERVAL_MS)
     }
 
     fun scheduleNext(context: Context, noteId: String, title: String, at: Long) {

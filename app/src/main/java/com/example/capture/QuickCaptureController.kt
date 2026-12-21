@@ -54,9 +54,10 @@ class QuickCaptureController(
             null
         }
 
+        val previewTitle = preview?.title
         val title = when {
             subject.isNotEmpty() && !LinkPreviewParser.isBareUrl(subject) -> subject
-            !preview?.title.isNullOrBlank() -> preview?.title.orEmpty()
+            !previewTitle.isNullOrBlank() -> previewTitle
             url != null -> LinkPreviewParser.hostOf(url) ?: "Shared link"
             sharedImageUris.isNotEmpty() && text.isEmpty() -> "Shared image"
             else -> "Shared Clip"

@@ -2,7 +2,7 @@ import * as sensitive from '../domain/sensitive'
 import { ReadAloudBar, readAloudSupported, useReadAloud } from './timeSavers'
 import { parsePastedChecklist } from '../domain/timeSavers'
 import { shareNoteAs } from '../noteImage'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
 import { isPrivate, newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
@@ -11,7 +11,7 @@ import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
-import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
+import { Dialog, copyText, formatDuration, formatWhen, freshNotes, openNote, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
 import { FocusTimerBar, QuickMathBar, ReferencePane, ReferencePickerDialog, TextCleanupDialog, copyFormattedNote } from './productivity'
 import { appendFocusLog, applyMathResult, detectInText } from '../domain/productivity'
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
@@ -27,21 +27,20 @@ import { MAX_INDENT, toggleItem as toggleWithChildren } from '../domain/powerLis
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { isAbsolutelyEmpty } from '../domain/capture'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
-import { NoteInsights } from './insights'
 import { DOCUMENT_ACCEPT, extractText } from '../docText'
 import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
 
 import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, useNoteSyncState } from './editingTools'
 import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
-import { downloadCsv, exportToSheets } from '../sync/googleExtras'
-import { AiNoteDialog } from './AiNoteDialog'
 import { useAiState } from '../ai/keyVault'
+
+const NoteInsights = lazy(() => import('./insights').then((m) => ({ default: m.NoteInsights })))
+const AiNoteDialog = lazy(() => import('./AiNoteDialog').then((m) => ({ default: m.AiNoteDialog })))
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
 type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover' | 'cleanup' | 'reference'
 
-/** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
-export const freshNotes = new Set<string>()
+export { freshNotes }
 
 
 export function NoteEditor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () => void }) {
@@ -573,11 +572,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     { label: 'Export to Google Sheets', icon: 'sheet', testId: 'menu-sheets', onClick: async () => {
       await save()
       try {
+        const { exportToSheets } = await import('../sync/googleExtras')
         const url = await exportToSheets(draftRef.current)
         store.toast('Google Sheet created', { label: 'Open', run: () => { window.open(url, '_blank', 'noopener') } })
       } catch (e) { store.toast(e instanceof Error ? e.message : "Couldn't make the Google Sheet") }
     } },
-    { label: 'Download as CSV (spreadsheet)', icon: 'download', testId: 'menu-csv', onClick: () => downloadCsv(draftRef.current) },
+    { label: 'Download as CSV (spreadsheet)', icon: 'download', testId: 'menu-csv', onClick: () => void import('../sync/googleExtras').then((m) => m.downloadCsv(draftRef.current)) },
     { label: 'Download as Markdown', icon: 'download', onClick: () => downloadMarkdown(draft) },
     { label: 'Download as HTML', icon: 'download', testId: 'menu-download-html', onClick: () => downloadHtml(draft) },
     { label: 'Share as image', icon: 'picture', testId: 'menu-share-image', onClick: () => void shareNoteAs(draftRef.current, 'image') },
@@ -872,7 +872,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
-          {!focus && !draft.isTrashed && <NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={!draft.isTrashed ? (t) => {
+          {!focus && !draft.isTrashed && <Suspense fallback={null}><NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={!draft.isTrashed ? (t) => {
             const cur = draftRef.current
             if (noteAlreadyLinks(cur, t)) { store.toast('Already linked'); return }
             if (cur.noteType === 'CHECKLIST') {
@@ -883,7 +883,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               if (nextBody != null) void commit({ body: nextBody }, { recordVersion: true, label: 'Linked a related note' })
             }
           } : undefined}
-            onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} />}
+            onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} /></Suspense>}
           <p className="note-stats" data-testid="note-stats">{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.characters} character{stats.characters === 1 ? '' : 's'} · {stats.readingMinutes < 1 ? 'under a minute' : `${stats.readingMinutes} min`} to read</p>
         </div>
 
@@ -983,13 +983,13 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       }} />}
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {tools && <NoteToolsDialog note={draft} onClose={() => setTools(false)} beforeAction={() => save()} />}
-      {aiOpen && <AiNoteDialog note={draft} selection={aiOpen.selection} onClose={() => setAiOpen(null)}
+      {aiOpen && <Suspense fallback={null}><AiNoteDialog note={draft} selection={aiOpen.selection} onClose={() => setAiOpen(null)}
         onDeepInsights={() => { setAiOpen(null); setFocus(false); setPendingDeepRun(true); setDeepInsightsReq((n) => n + 1) }}
         onApply={async ({ patch, label }) => {
           await save()
           await store.snapshotVersion(draftRef.current, 'Before AI')
           await commit(patch, { recordVersion: true, label })
-        }} />}
+        }} /></Suspense>}
       {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <CameraDialog onClose={() => setPanel(null)} onSave={async (shot) => {

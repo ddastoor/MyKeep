@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { card, fresh, newTextNote, pngBuffer } from './helpers'
+import { card, checkLayout, fresh, newTextNote, pngBuffer } from './helpers'
 
 /**
  * A fake Google Drive appDataFolder, so the full sync (bundle merge, media upload and download)
@@ -281,4 +281,23 @@ test('automatic sync: an expired Google sign-in says so instead of stopping quie
   expect((await page.locator('.topbar').boundingBox())!.height).toBeLessThan(90)
   await page.goto('./#/sync')
   await expect(page.getByTestId('sync-overview')).toContainText('Sign in again to sync')
+})
+
+test('Sync screen records recent sync activity and clears it cleanly', async ({ page }) => {
+  const drive = new FakeDrive()
+  await drive.install(page)
+  await signedIn(page)
+  await fresh(page)
+  await expect(page.getByTestId('sync-button')).toHaveAttribute('data-state', 'synced', { timeout: 15_000 })
+
+  await page.goto('./#/sync')
+  const history = page.getByTestId('sync-history')
+  await expect(history).toContainText('Recent sync activity (1)')
+  await history.locator('summary').click()
+  await expect(history).toContainText('Synced')
+  await expect(history).toContainText('Uploaded 0 notes, pulled 0 updates')
+  await checkLayout(page, 'sync screen with recent activity open')
+
+  await page.getByTestId('sync-history-clear').click()
+  await expect(history).toContainText('No sync runs recorded yet.')
 })

@@ -694,12 +694,14 @@ class NotesRepository(
             }
         )
         (merged.tagIds - previousTagIds).forEach { dao.attachTagToNote(NoteTagCrossRef(primaryId, it)) }
-        val copiedAttachmentIds = others.flatMap { other ->
-            other.attachments.map { att ->
-                val copy = att.copy(id = UUID.randomUUID().toString(), noteId = primaryId)
-                dao.upsertAttachment(copy)
-                copy.id
-            }
+        val uniqueAttachments = com.example.domain.NoteContentHash.deduplicateAttachments(
+            existing = primary.attachments,
+            candidates = others.flatMap { it.attachments },
+        )
+        val copiedAttachmentIds = uniqueAttachments.map { att ->
+            val copy = att.copy(id = UUID.randomUUID().toString(), noteId = primaryId)
+            dao.upsertAttachment(copy)
+            copy.id
         }
         updateNoteFlags(others.map { it.note.id }, isTrashed = true)
         return MergeUndo(
@@ -731,10 +733,11 @@ class NotesRepository(
             checklistItems = combined.checklist.map { (text, checked, indent) -> ChecklistSnapshotItem(text, checked, indent) },
             tagIds = combined.tagIds.toList(),
         )
-        notes.forEach { d ->
-            d.attachments.sortedBy { it.createdAt }.forEach { att ->
-                dao.upsertAttachment(att.copy(id = UUID.randomUUID().toString(), noteId = newId))
-            }
+        com.example.domain.NoteContentHash.deduplicateAttachments(
+            existing = emptyList(),
+            candidates = notes.flatMap { it.attachments }.sortedBy { it.createdAt },
+        ).forEach { att ->
+            dao.upsertAttachment(att.copy(id = UUID.randomUUID().toString(), noteId = newId))
         }
         val trashed = if (keepOriginals) emptyList() else notes.map { it.note.id }
         if (trashed.isNotEmpty()) updateNoteFlags(trashed, isTrashed = true)

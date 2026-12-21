@@ -9,7 +9,7 @@ import {
 import * as vault from './vault'
 import * as whenDone from './domain/whenDone'
 import { combine } from './domain/mergeSuggestions'
-import { noteContentHash } from './domain/contentHash'
+import { deduplicateAttachments, noteContentHash } from './domain/contentHash'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { toggleItem as toggleWithChildren } from './domain/powerLists'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
@@ -663,10 +663,12 @@ export async function mergeInto(primaryId: string, otherIds: string[]) {
   if (!primary) return
   const before = { primary, othersTrashed: others.map((o) => o.id) }
   const m = mergeNotes(primary, others)
+  // Deduplicate by content hash and copy under new ids so emptying Trash on duplicates never drops kept blobs.
+  const copiedAttachments = await copyAttachments(others.flatMap((o) => o.attachments), primary.attachments)
   await saveNote({
     ...primary, title: m.title, body: m.body, tagIds: m.tagIds,
     checklist: m.checklist.map((c, i) => newChecklistItem(c.text, { isChecked: c.isChecked, indentLevel: c.indentLevel, sortOrder: i })),
-    attachments: [...primary.attachments, ...others.flatMap((o) => o.attachments)],
+    attachments: [...primary.attachments, ...copiedAttachments],
   }, { recordVersion: true, label: `Merged ${others.length} duplicate${others.length === 1 ? '' : 's'}` })
   await setFlags(otherIds, { isTrashed: true })
   toast(`Merged ${others.length + 1} notes`, {
@@ -678,10 +680,11 @@ export async function mergeInto(primaryId: string, otherIds: string[]) {
   })
 }
 
-/** Copies attachments and their files under new ids, for a new note; the originals keep theirs. */
-export async function copyAttachments(list: Attachment[]): Promise<Attachment[]> {
+/** Copies attachments and their files under new ids (skipping content duplicates), so originals keep theirs. */
+export async function copyAttachments(list: Attachment[], existing: Attachment[] = []): Promise<Attachment[]> {
+  const unique = await deduplicateAttachments(existing, list, db.getBlob)
   const out: Attachment[] = []
-  for (const a of list) {
+  for (const a of unique) {
     const copy = { ...a, id: uuid() }
     const blob = await db.getBlob(a.id)
     if (blob) await db.putBlob(copy.id, blob)

@@ -451,6 +451,7 @@ class GoogleDriveSyncManager(
             cachedAccessToken = token
             _syncStatus.value = DriveSyncStatus.Syncing
             val authHeader = "Bearer $token"
+            val startedAt = System.currentTimeMillis()
 
             try {
                 val synced = withTimeout(noteSyncTimeoutMs) {
@@ -534,6 +535,7 @@ class GoogleDriveSyncManager(
                     }
 
                     val now = System.currentTimeMillis()
+                    val elapsed = formatDuration(now - startedAt)
                     preferencesRepository.updateDriveAccount(
                         email = signedInEmail ?: "Google Drive AppData Connected",
                         lastSyncedAt = now,
@@ -543,7 +545,7 @@ class GoogleDriveSyncManager(
                         noteTitle = "MyKeep Vault (${localNotes.size} notes)",
                         targetApp = "Google Drive",
                         status = "Synced",
-                        details = "Uploaded ${localNotes.size} notes, pulled $downloadedCount updates to appDataFolder",
+                        details = "Uploaded ${localNotes.size} notes, pulled $downloadedCount updates to appDataFolder ($elapsed)",
                     )
 
                     DriveSyncStatus.Synced(
@@ -555,18 +557,52 @@ class GoogleDriveSyncManager(
                 }
 
                 _syncStatus.value = synced
+                if (synced is DriveSyncStatus.Error) {
+                    val elapsed = formatDuration(System.currentTimeMillis() - startedAt)
+                    runCatching {
+                        repository.logCrossAppSync(
+                            noteId = "vault",
+                            noteTitle = "Google Drive sync",
+                            targetApp = "Google Drive",
+                            status = "Failed",
+                            details = "${synced.message} ($elapsed)",
+                        )
+                    }
+                }
 
                 // Images and voice notes go AFTER marking notes Synced, with a bounded per-cycle
                 // budget so slow cellular media transfers never leave the UI stuck on "Syncing…".
                 if (synced is DriveSyncStatus.Synced) {
-                    withTimeoutOrNull(mediaSyncTimeoutMs) {
+                    val mediaCompleted = withTimeoutOrNull(mediaSyncTimeoutMs) {
                         syncMediaFiles(authHeader)
+                        true
+                    }
+                    if (mediaCompleted == null) {
+                        runCatching {
+                            repository.logCrossAppSync(
+                                noteId = "vault",
+                                noteTitle = "Media sync",
+                                targetApp = "Google Drive",
+                                status = "Deferred",
+                                details = "Paused after ${formatDuration(mediaSyncTimeoutMs)}; remaining attachments will finish on the next sync",
+                            )
+                        }
                     }
                 }
                 synced
             } catch (_: TimeoutCancellationException) {
                 val err = DriveSyncStatus.Error("Google Drive sync timed out on this connection. Try again when signal improves.")
                 _syncStatus.value = err
+                val elapsed = formatDuration(System.currentTimeMillis() - startedAt)
+                runCatching {
+                    repository.logCrossAppSync(
+                        noteId = "vault",
+                        noteTitle = "Google Drive sync",
+                        targetApp = "Google Drive",
+                        status = "Failed",
+                        details = "${err.message} ($elapsed)",
+                    )
+                }
                 err
             } catch (e: CancellationException) {
                 if (_syncStatus.value is DriveSyncStatus.Syncing) {
@@ -576,9 +612,22 @@ class GoogleDriveSyncManager(
             } catch (e: Exception) {
                 val err = DriveSyncStatus.Error(e.localizedMessage ?: "Network error while syncing with Google Drive.")
                 _syncStatus.value = err
+                val elapsed = formatDuration(System.currentTimeMillis() - startedAt)
+                runCatching {
+                    repository.logCrossAppSync(
+                        noteId = "vault",
+                        noteTitle = "Google Drive sync",
+                        targetApp = "Google Drive",
+                        status = "Failed",
+                        details = "${err.message} ($elapsed)",
+                    )
+                }
                 err
             }
         }
+
+    private fun formatDuration(ms: Long): String =
+        if (ms < 1_000L) "<1s" else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
 
     /**
      * The bundle uploaded to Drive (and used for JSON export). Locked notes go out only encrypted:

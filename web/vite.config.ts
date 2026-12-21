@@ -41,7 +41,20 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(versionName),
     __GITHUB_REPO__: JSON.stringify('ddastoor/MyKeep'),
   },
-  build: { target: 'es2022', sourcemap: true },
+  build: {
+    target: 'es2022',
+    sourcemap: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'vendor-crypto', test: /node_modules[\\/]hash-wasm[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.ts'],

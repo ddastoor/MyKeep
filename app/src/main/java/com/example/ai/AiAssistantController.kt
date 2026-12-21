@@ -141,7 +141,9 @@ class RepositoryAiPort(
     }
 
     override suspend fun copyAttachments(attachments: List<AttachmentEntity>, toNoteId: String) {
-        attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
+        val existing = repository.getNoteOnce(toNoteId)?.attachments.orEmpty()
+        com.example.domain.NoteContentHash.deduplicateAttachments(existing, attachments)
+            .forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
     }
 
     override suspend fun deleteForever(ids: List<String>) {

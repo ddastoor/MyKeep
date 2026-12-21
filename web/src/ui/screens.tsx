@@ -1,7 +1,7 @@
 import { ClipperPanel, InstallPanel } from './timeSavers'
 import { backupNow, hasCalendarAccess, meetingEvents, verifyBackupNow } from '../sync/googleExtras'
 import { buildMeetingDraft, meetingStatus, type MeetingEvent } from '../domain/integrations'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
 import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
@@ -10,10 +10,9 @@ import { suggest as suggestMerges, type Suggestion } from '../domain/mergeSugges
 import { DRIVE_READONLY_SCOPE, downloadDriveFile, findTakeoutFiles, formatSize, type DriveZip } from '../sync/driveTakeout'
 import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
 import { Icon } from './Icon'
-import { ConfirmDialog, Dialog, VersionChip, formatWhen, go, openNote, useMenu } from './common'
+import { ConfirmDialog, Dialog, VersionChip, formatWhen, freshNotes, go, openNote, useMenu } from './common'
 import { NoteCard } from './NoteCard'
 import { TagColorPicker, flattenTags } from './pickers'
-import { freshNotes } from './NoteEditor'
 import { AppLockSettings, ClipboardPanel, SecureExportPanel } from './privacy'
 
 // ---------------- Tags ----------------
@@ -419,6 +418,7 @@ export function SyncScreen() {
   const account = store.useStore((s) => s.account)
   const overviewState = store.useStore((s) => drive.overviewOf(s).state)
   const overviewLabel = store.useStore((s) => drive.overviewOf(s).label)
+  const history = useSyncExternalStore(drive.subscribeSyncHistory, drive.getSyncHistory)
   const [err, setErr] = useState('')
   const [cid, setCid] = useState(drive.clientId())
   const signedIn = drive.hasValidToken()
@@ -464,6 +464,27 @@ export function SyncScreen() {
           <p><code className="inline">{origin}</code></p>
         </div>
       )}
+      <details className="panel" data-testid="sync-history">
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Recent sync activity{history.length ? ` (${history.length})` : ''}</summary>
+        {history.length === 0 ? (
+          <p className="muted small" style={{ marginBottom: 0 }}>No sync runs recorded yet.</p>
+        ) : (
+          <div style={{ marginTop: 10 }}>
+            <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 6 }}>
+              <button type="button" className="btn text sm" data-testid="sync-history-clear" onClick={() => drive.clearSyncHistory()}>Clear</button>
+            </div>
+            <ul className="dash-list" style={{ margin: 0 }}>
+              {history.map((h, i) => (
+                <li key={`${h.at}-${i}`} className="small" style={{ wordBreak: 'break-word' }}>
+                  <strong>{h.status === 'synced' ? 'Synced' : 'Failed'}</strong>
+                  <span className="muted"> · {formatWhen(h.at)}</span>
+                  <div className={h.status === 'failed' ? 'error-text' : 'muted'}>{h.summary}</div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </details>
       <details className="panel">
         <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Advanced: OAuth client ID</summary>
         <p className="muted small">Leave this empty to use the client built into this version. Paste a different Web client ID to test another Google Cloud project.</p>

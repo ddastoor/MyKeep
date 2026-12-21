@@ -56,8 +56,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import com.example.ui.theme.Switch
 import androidx.compose.material3.Tab
@@ -137,7 +137,7 @@ fun OrganiseScreen(
                     IconButton(onClick = onBack, modifier = Modifier.testTag("organise_back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     Text("Organise & lists", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                 }
-                ScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 12.dp) {
+                PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 12.dp) {
                     OrganiseTab.entries.forEach { t ->
                         Tab(selected = tab == t, onClick = { tab = t }, text = { Text(t.label, maxLines = 1) }, modifier = Modifier.testTag("organise_tab_${t.name.lowercase()}"))
                     }

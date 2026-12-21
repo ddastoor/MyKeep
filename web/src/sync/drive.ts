@@ -212,6 +212,48 @@ async function download(id: string): Promise<Response> {
   return api<Response>(`/drive/v3/files/${id}?alt=media`, {}, true)
 }
 
+export interface SyncHistoryEntry {
+  at: number
+  status: 'synced' | 'failed'
+  durationMs: number
+  summary: string
+}
+
+const HISTORY_KEY = 'mykeep.syncHistory'
+const MAX_HISTORY = 10
+const historyListeners = new Set<() => void>()
+let historyCache: SyncHistoryEntry[] = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.slice(0, MAX_HISTORY) : []
+  } catch { return [] }
+})()
+
+export function getSyncHistory(): SyncHistoryEntry[] {
+  return historyCache
+}
+
+export function subscribeSyncHistory(listener: () => void): () => void {
+  historyListeners.add(listener)
+  return () => historyListeners.delete(listener)
+}
+
+export function clearSyncHistory() {
+  historyCache = []
+  try { localStorage.removeItem(HISTORY_KEY) } catch { /* ignore storage errors */ }
+  historyListeners.forEach((l) => l())
+}
+
+function recordSyncHistory(entry: SyncHistoryEntry) {
+  historyCache = [entry, ...historyCache].slice(0, MAX_HISTORY)
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyCache)) } catch { /* ignore storage errors */ }
+  historyListeners.forEach((l) => l())
+}
+
+function formatDuration(ms: number): string {
+  return ms < 1000 ? '<1s' : `${(ms / 1000).toFixed(1)}s`
+}
+
 let running: Promise<void> | null = null
 /** A change arrived while a sync was running: run once more when it ends. */
 let again = false
@@ -236,6 +278,7 @@ async function doSync() {
   if (!navigator.onLine) { store.setConnection({ online: false }); return }
   store.setConnection({ needsSignIn: false })
   store.setSync({ kind: 'syncing' })
+  const startedAt = Date.now()
   try {
     // 1. Pull the shared bundle and merge it (last write wins, deletions win over older edits).
     const existing = (await listFiles(`name = '${BUNDLE_FILE}' and trashed = false`))[0]
@@ -266,14 +309,16 @@ async function doSync() {
     const s = store.getState()
     const wanted = new Set<string>()
     for (const n of s.stored) for (const a of n.attachments) if (a.type !== 'LINK_PREVIEW') wanted.add(a.id)
+    let mediaSynced = 0
     for (const id of wanted) {
       if (localBlobs.has(id) && !remoteMedia.has(id)) {
         const blob = await db.getBlob(id)
-        if (blob) await createFile(MEDIA_PREFIX + id, blob)
+        if (blob) { await createFile(MEDIA_PREFIX + id, blob); mediaSynced++ }
       } else if (!localBlobs.has(id) && remoteMedia.has(id)) {
         const blob = await (await download(remoteMedia.get(id)!.id)).blob()
         await db.putBlob(id, blob)
         store.blobsArrived()
+        mediaSynced++
       }
     }
     // Media no note uses any more, once it is a day old (another device may be mid-sync).
@@ -296,15 +341,32 @@ async function doSync() {
     else await createFile(BUNDLE_FILE, blob)
 
     const at = Date.now()
+    const durationMs = Math.max(0, at - startedAt)
     await store.markSynced(new Map(after.stored.map((n) => [n.id, n.updatedAt])))
     await store.setAccount({ email: after.account.email, lastSyncedAt: at })
     lastSyncedRevision = after.revision
     failures = 0
     store.setSync({ kind: 'synced', at, uploaded: after.stored.length, downloaded })
+    const mediaNote = mediaSynced ? `, ${mediaSynced} attachment${mediaSynced === 1 ? '' : 's'}` : ''
+    recordSyncHistory({
+      at,
+      status: 'synced',
+      durationMs,
+      summary: `Uploaded ${after.stored.length} notes, pulled ${downloaded} updates${mediaNote} (${formatDuration(durationMs)})`,
+    })
     void sharedLists.syncAll(false, openNoteId())
     void import('./googleExtras').then(async (x) => { await x.backupIfDue(); await x.verifyBackupIfDue() })
   } catch (e) {
-    store.setSync({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    const message = e instanceof Error ? e.message : String(e)
+    const at = Date.now()
+    const durationMs = Math.max(0, at - startedAt)
+    store.setSync({ kind: 'error', message })
+    recordSyncHistory({
+      at,
+      status: 'failed',
+      durationMs,
+      summary: `${message} (${formatDuration(durationMs)})`,
+    })
     if (!hasValidToken()) { store.setConnection({ needsSignIn: !!store.getState().account.email }); return }
     // Offline, Drive busy or a network hiccup: try again after a growing wait (5s, 10s… 5 min).
     failures++

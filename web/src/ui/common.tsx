@@ -25,6 +25,9 @@ export const currentView = () => parseHash(location.hash).path[0] ?? 'notes'
 export function go(path: string) {
   location.hash = '#/' + path.replace(/^\//, '')
 }
+/** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
+export const freshNotes = new Set<string>()
+
 /** Opens a note over the current screen; Back closes it. */
 export function openNote(id: string) {
   const { path } = parseHash(location.hash)

@@ -758,6 +758,46 @@ class MyKeepDomainAndSyncTest {
         assertTrue("Expected media budget to cap hang, elapsed=${elapsed}ms", elapsed < 2_500L)
         assertEquals("dd@example.com", syncManager.signedInEmail)
         assertEquals("dd@example.com", prefsRepo.preferencesFlow.first().signedInEmail)
+
+        val logs = repository.syncLogsFlow.first()
+        assertTrue("Expected Failed sync log for timeout", logs.any { it.status == "Failed" && it.details.contains("timed out", ignoreCase = true) })
+        assertTrue("Expected Synced log with duration", logs.any { it.status == "Synced" && it.details.contains("s)") })
+        assertTrue("Expected Deferred media log when media timed out", logs.any { it.status == "Deferred" && it.noteTitle == "Media sync" })
+    }
+
+    @Test
+    fun `merging duplicates and smart-merging deduplicate identical attachment files and link previews`() = runTest {
+        val sameBytes = byteArrayOf(10, 20, 30, 40, 50)
+        val otherBytes = byteArrayOf(99, 88, 77)
+        val imgA = File(tempDir, "dup_a.jpg").apply { writeBytes(sameBytes) }
+        val imgB = File(tempDir, "dup_b.jpg").apply { writeBytes(sameBytes) }
+        val imgUnique = File(tempDir, "unique.jpg").apply { writeBytes(otherBytes) }
+
+        // 1. Duplicates merge (mergeNotes): keeps primary's attachment + unique attachment from duplicate, skips byte-identical & link duplicates.
+        val n1 = repository.createNote(title = "Receipts", body = "coffee 5")
+        val n2 = repository.createNote(title = "Receipts", body = "coffee 5\ntea 3")
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = n1, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgA.path, mimeType = "image/jpeg"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = n1, type = com.example.data.local.AttachmentType.LINK_PREVIEW, localPath = "https://example.com/menu", caption = "Menu"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = n2, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgB.path, mimeType = "image/jpeg"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = n2, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgUnique.path, mimeType = "image/jpeg"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = n2, type = com.example.data.local.AttachmentType.LINK_PREVIEW, localPath = "https://example.com/menu", caption = "Menu"))
+
+        assertNotNull(repository.mergeNotes(n1, listOf(n2)))
+        val mergedPrimary = repository.getNoteOnce(n1)!!
+        assertEquals(2, mergedPrimary.attachments.count { it.type == com.example.data.local.AttachmentType.IMAGE })
+        assertEquals(1, mergedPrimary.attachments.count { it.type == com.example.data.local.AttachmentType.LINK_PREVIEW })
+
+        // 2. Smart merge (mergeIntoNewNote): deduplicates identical attachments across combined notes.
+        val s1 = repository.createNote(title = "Trip A", body = "flight")
+        val s2 = repository.createNote(title = "Trip B", body = "hotel")
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = s1, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgA.path, mimeType = "image/jpeg"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = s2, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgB.path, mimeType = "image/jpeg"))
+        repository.addAttachment(com.example.data.local.AttachmentEntity(noteId = s2, type = com.example.data.local.AttachmentType.IMAGE, localPath = imgUnique.path, mimeType = "image/jpeg"))
+
+        val smartUndo = repository.mergeIntoNewNote(listOf(s1, s2), "Trip Combined", keepOriginals = false)
+        assertNotNull(smartUndo)
+        val smartMerged = repository.getNoteOnce(smartUndo!!.mergedNoteId)!!
+        assertEquals(2, smartMerged.attachments.size)
     }
 
     @Test

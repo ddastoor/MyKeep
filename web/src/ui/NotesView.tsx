@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import * as store from '../store'
 import { NOTE_COLORS, hasLocation, isPrivate, newNote, noteColor, uuid, type Note } from '../model'
 import { DATE_RANGES, inDateRange, suggestSearchName, type DateRange, type SavedSearch } from '../domain/timeSavers'
@@ -7,8 +7,8 @@ import { NoteCard } from './NoteCard'
 import { Icon, type IconName } from './Icon'
 import { Dialog, openNote, useMenu } from './common'
 import { ColorPicker, ReminderDialog, TagPicker, flattenTags } from './pickers'
-import { MergeNotesDialog } from './screens'
 import { OnThisDayCard } from './capture'
+const MergeNotesDialog = lazy(() => import('./screens').then((m) => ({ default: m.MergeNotesDialog })))
 import { matchesSearch, parseSearch } from '../domain/insights'
 import * as prefsStore from '../insightsStore'
 import { isPinnedInTag } from '../domain/editing'
@@ -322,8 +322,8 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
           <ColorPicker value={null} dark={dark} onPick={(k) => { store.setFlags(ids, { colorKey: k }); setDialog(null); clear() }} />
         </Dialog>
       )}
-      {dialog === 'merge' && <MergeNotesDialog noteIds={ids} defaultTitle={visible.find((n) => ids.includes(n.id) && n.title.trim())?.title ?? 'Merged note'}
-        onClose={() => setDialog(null)} onMerged={(id) => { clear(); openNote(id) }} />}
+      {dialog === 'merge' && <Suspense fallback={null}><MergeNotesDialog noteIds={ids} defaultTitle={visible.find((n) => ids.includes(n.id) && n.title.trim())?.title ?? 'Merged note'}
+        onClose={() => setDialog(null)} onMerged={(id) => { clear(); openNote(id) }} /></Suspense>}
       {dialog === 'tags' && (
         <Dialog title="Tags" onClose={() => { setDialog(null); clear() }}>
           <TagPicker noteIds={ids} />
