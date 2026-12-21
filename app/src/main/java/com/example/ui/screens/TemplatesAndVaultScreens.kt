@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import com.example.ui.components.MyKeepModalDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,8 @@ import androidx.fragment.app.FragmentActivity
 import com.example.data.local.NoteTemplateEntity
 import com.example.data.local.NoteType
 import com.example.data.preferences.UserPreferences
+import com.example.domain.KnowledgeTools
+import com.example.ui.components.SnippetsManagerContent
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.NoteColorTint
 import kotlinx.coroutines.launch
@@ -74,8 +78,14 @@ fun TemplatesScreen(
     onDeleteTemplate: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenMeetingNotes: (() -> Unit)? = null,
+    snippets: List<KnowledgeTools.TextSnippet> = KnowledgeTools.BUILT_IN_SNIPPETS,
+    onSaveSnippet: ((KnowledgeTools.TextSnippet) -> Unit)? = null,
+    onDeleteSnippet: ((String) -> Unit)? = null,
 ) {
     var showNewDialog by remember { mutableStateOf(false) }
+    var showNewSnippetDialog by remember { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(0) }
+    val showSnippetsTab = onSaveSnippet != null && onDeleteSnippet != null
     val isDark = LocalIsDarkTheme.current
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -83,37 +93,77 @@ fun TemplatesScreen(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .statusBarsPadding(),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("templates_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    "Templates",
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = { showNewDialog = true },
+                Row(
                     modifier = Modifier
-                        .padding(end = 8.dp)
-                        .testTag("create_template_button"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("New", maxLines = 1, softWrap = false)
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("templates_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        if (showSnippetsTab && activeTab == 1) "Snippets" else "Templates",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = {
+                            if (showSnippetsTab && activeTab == 1) showNewSnippetDialog = true
+                            else showNewDialog = true
+                        },
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag(if (showSnippetsTab && activeTab == 1) "create_snippet_button" else "create_template_button"),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (showSnippetsTab) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentWidth(Alignment.CenterHorizontally)
+                            .widthIn(max = FormMaxWidth)
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = activeTab == 0,
+                            onClick = { activeTab = 0 },
+                            label = { Text("Templates", maxLines = 1) },
+                            modifier = Modifier.testTag("templates_tab_templates"),
+                        )
+                        FilterChip(
+                            selected = activeTab == 1,
+                            onClick = { activeTab = 1 },
+                            label = { Text("Snippets (${snippets.size})", maxLines = 1) },
+                            modifier = Modifier.testTag("templates_tab_snippets"),
+                        )
+                    }
                 }
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        if (showSnippetsTab && activeTab == 1) {
+            SnippetsManagerContent(
+                snippets = snippets,
+                onSave = onSaveSnippet,
+                onDelete = onDeleteSnippet,
+                showCreateDialog = showNewSnippetDialog,
+                onDismissCreate = { showNewSnippetDialog = false },
+                modifier = Modifier.padding(innerPadding),
+            )
+        } else LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier

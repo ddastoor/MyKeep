@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
@@ -84,6 +85,7 @@ import com.example.data.local.TagEntity
 import com.example.data.preferences.InsightSettings
 import com.example.domain.INote
 import com.example.domain.Insights
+import com.example.domain.KnowledgeTools
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -491,10 +493,60 @@ private fun HabitGrid(grid: List<List<String>>, days: Set<String>, today: String
 // ---------------- Statistics ----------------
 
 @Composable
-fun StatsScreen(notes: List<NoteWithDetails>, tags: List<TagEntity>, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun StatsScreen(
+    notes: List<NoteWithDetails>,
+    tags: List<TagEntity>,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenSpending: (() -> Unit)? = null,
+) {
     val s = remember(notes, tags) { Insights.stats(notes.toINotes(), tags) }
+    val spending = remember(notes, tags) { KnowledgeTools.summarizeSpending(notes, tags) }
     InsightsScaffold("Statistics", onBack, modifier.testTag("stats_screen")) {
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (onOpenSpending != null) {
+                item(key = "spending_shortcut") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenSpending)
+                            .testTag("stats_open_spending"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ReceiptLong,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Spending & receipts",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    if (spending.byCurrency.isEmpty()) {
+                                        "Roll up totals from receipts and amounts in your notes"
+                                    } else {
+                                        spending.byCurrency.take(3).joinToString(" · ") { it.formatted } +
+                                            " across ${spending.noteCount} note${if (spending.noteCount == 1) "" else "s"}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(onClick = onOpenSpending) { Text("View") }
+                        }
+                    }
+                }
+            }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatTile("Notes", s.total, Modifier.weight(1f))

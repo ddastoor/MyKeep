@@ -156,6 +156,7 @@ object Routes {
     const val GRAPH = "graph"
     const val MAP = "map"
     const val STATS = "stats"
+    const val SPENDING = "spending"
 
     /** Menu entries that run an action instead of opening a screen. */
     const val ACTION_JOURNAL = "action:journal"
@@ -789,7 +790,21 @@ fun MyKeepApp(
                         }
                         composable(Routes.STATS) {
                             val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-                            StatsScreen(notes = allNotes, tags = homeState.allTags, onBack = { navController.popBackStack() })
+                            StatsScreen(
+                                notes = allNotes,
+                                tags = homeState.allTags,
+                                onBack = { navController.popBackStack() },
+                                onOpenSpending = { navController.navigate(Routes.SPENDING) },
+                            )
+                        }
+                        composable(Routes.SPENDING) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            com.example.ui.components.SpendingScreen(
+                                notes = allNotes,
+                                tags = homeState.allTags,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                            )
                         }
 
                         composable(Routes.TAGS) {
@@ -809,6 +824,7 @@ fun MyKeepApp(
                         }
 
                         composable(Routes.TEMPLATES) {
+                            val snippets by viewModel.snippetsFlow.collectAsStateWithLifecycle()
                             TemplatesScreen(
                                 templates = templates,
                                 onBack = { navController.popBackStack() },
@@ -825,6 +841,9 @@ fun MyKeepApp(
                                 onSaveCustomTemplate = viewModel::saveCustomTemplate,
                                 onDeleteTemplate = viewModel::deleteTemplate,
                                 onOpenMeetingNotes = { navController.navigate(Routes.MEETING_NOTES) },
+                                snippets = snippets,
+                                onSaveSnippet = viewModel::saveSnippet,
+                                onDeleteSnippet = viewModel::deleteSnippet,
                             )
                         }
 

@@ -27,6 +27,7 @@ import { MAX_INDENT, toggleItem as toggleWithChildren } from '../domain/powerLis
 import { PasswordDialog, PinDialog } from './VaultScreens'
 import { isAbsolutelyEmpty } from '../domain/capture'
 import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useSlashCommands, type CapturePanel, askForNotifications } from './capture'
+import { QuickPeekDialog } from './knowledgeTools'
 import { DOCUMENT_ACCEPT, extractText } from '../docText'
 import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
 
@@ -92,6 +93,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const [showTimer, setShowTimer] = useState(false)
   const [refNoteId, setRefNoteId] = useState<string | null>(null)
   const [refMobileOpen, setRefMobileOpen] = useState(false)
+  const [peekNote, setPeekNote] = useState<Note | null>(null)
   const [dismissedMath, setDismissedMath] = useState<Set<string>>(() => new Set())
   const splitWide = useMediaQuery('(min-width: 1024px)')
   const refNote = refNoteId ? store.displayNotes().find((n) => n.id === refNoteId && !n.isTrashed && !isPrivate(n)) ?? null : null
@@ -863,12 +865,30 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           )}
 
           {(out.length > 0 || back.length > 0) && (
-            <div className="links-box">
-              {out.length > 0 && <div><strong>Links</strong>: {out.map((l, i) => (
-                <span key={l.target}>{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => openLink(l.target)}>{l.target}</button>{!l.note && <span className="muted small"> (new)</span>}</span>
+            <div className="links-box" data-testid="note-connections">
+              {out.length > 0 && <div className="links-row"><strong>Links</strong>: {out.map((l, i) => (
+                <span key={l.target} className="link-item">{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => openLink(l.target)}>{l.target}</button>{l.note && (
+                  <button
+                    type="button"
+                    className="peek-btn"
+                    aria-label={`Quick peek ${l.note.title || l.target}`}
+                    title={`Quick peek ${l.note.title || l.target}`}
+                    data-testid={`peek-outgoing-${l.target}`}
+                    onClick={() => setPeekNote(l.note!)}
+                  ><Icon name="eye" size={15} /></button>
+                )}{!l.note && <span className="muted small"> (new)</span>}</span>
               ))}</div>}
-              {back.length > 0 && <div style={{ marginTop: 6 }}><strong>Linked from</strong>: {back.map((n, i) => (
-                <span key={n.id}>{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => { void save(); openNote(n.id) }}>{n.title || 'Untitled'}</button></span>
+              {back.length > 0 && <div className="links-row" style={{ marginTop: 6 }}><strong>Linked from</strong>: {back.map((n, i) => (
+                <span key={n.id} className="link-item">{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => { void save(); openNote(n.id) }}>{n.title || 'Untitled'}</button>
+                  <button
+                    type="button"
+                    className="peek-btn"
+                    aria-label={`Quick peek ${n.title || 'Untitled'}`}
+                    title={`Quick peek ${n.title || 'Untitled'}`}
+                    data-testid={`peek-backlink-${n.title || n.id}`}
+                    onClick={() => setPeekNote(n)}
+                  ><Icon name="eye" size={15} /></button>
+                </span>
               ))}</div>}
             </div>
           )}
@@ -1048,6 +1068,15 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
       {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {googlePhotos && <GooglePhotosDialog onClose={() => setGooglePhotos(false)} onFiles={(files) => addFiles(files)} />}
+      {peekNote && (
+        <QuickPeekDialog
+          note={allNotes.find((n) => n.id === peekNote.id) ?? peekNote}
+          tags={tags}
+          onOpenNote={(targetId) => { setPeekNote(null); void save(); openNote(targetId) }}
+          onOpenSideBySide={(targetId) => { setPeekNote(null); setRefNoteId(targetId); setRefMobileOpen(true) }}
+          onClose={() => setPeekNote(null)}
+        />
+      )}
       {menu.node}
     </div>
   )

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -93,6 +94,10 @@ fun LinkingBodyField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     /** Templates offered by the "/template" slash command, as name to text. */
     slashTemplates: List<Pair<String, String>> = emptyList(),
+    /** Reusable text snippets offered by the "/snippet" slash command. */
+    slashSnippets: List<com.example.domain.KnowledgeTools.TextSnippet> = emptyList(),
+    /** Saves a newly created snippet from the "/snippet" dialog. */
+    onSaveSnippet: ((com.example.domain.KnowledgeTools.TextSnippet) -> Unit)? = null,
     /** Told where the selection is, e.g. so ✨ AI can work on just the selected text. */
     onSelectionChange: ((TextRange) -> Unit)? = null,
     /** Title of the current note, so self-links are prevented in `[[` autocomplete. */
@@ -109,12 +114,14 @@ fun LinkingBodyField(
         if (field.selection.collapsed) com.example.domain.CaptureTools.slashQuery(field.text, field.selection.end) else null
     }
     var templateInsertAt by remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+    var snippetInsertAt by remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
     fun runSlash(cmd: com.example.domain.CaptureTools.SlashCommand) {
         val q = slashQuery ?: return
         val r = com.example.domain.CaptureTools.applySlash(cmd.id, field.text, q.start, field.selection.end)
         field = TextFieldValue(r.text, TextRange(r.cursor))
         onValueChange(r.text)
         if (r.needsTemplate) templateInsertAt = r.cursor
+        if (r.needsSnippet) snippetInsertAt = r.cursor
     }
     val linkQuery = remember(field) {
         if (field.selection.collapsed) NoteLinks.activeLinkQuery(field.text, field.selection.end) else null
@@ -179,6 +186,20 @@ fun LinkingBodyField(
                 templateInsertAt = null
             },
             onDismiss = { templateInsertAt = null },
+        )
+    }
+    snippetInsertAt?.let { at ->
+        SlashSnippetDialog(
+            snippets = slashSnippets,
+            onPick = { snippet ->
+                val pos = at.coerceIn(0, field.text.length)
+                val text = field.text.substring(0, pos) + snippet.body + field.text.substring(pos)
+                field = TextFieldValue(text, TextRange(pos + snippet.body.length))
+                onValueChange(text)
+                snippetInsertAt = null
+            },
+            onSaveNew = onSaveSnippet,
+            onDismiss = { snippetInsertAt = null },
         )
     }
 }
@@ -282,6 +303,7 @@ fun NoteConnectionsSection(
     onOpenNote: (String) -> Unit,
     onCreateLinkedNote: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onPeekNote: ((NoteWithDetails) -> Unit)? = null,
 ) {
     if (outgoing.isEmpty() && backlinks.isEmpty()) return
     Column(
@@ -296,24 +318,41 @@ fun NoteConnectionsSection(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 outgoing.forEach { link ->
                     val target = link.note
-                    AssistChip(
-                        onClick = { if (target != null) onOpenNote(target.note.id) else onCreateLinkedNote(link.target) },
-                        label = {
-                            Text(
-                                if (target != null) target.note.title else "${link.target} (new)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                if (target != null) Icons.Default.Link else Icons.AutoMirrored.Filled.NoteAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        modifier = Modifier.testTag("outgoing_link_${link.target}"),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AssistChip(
+                            onClick = { if (target != null) onOpenNote(target.note.id) else onCreateLinkedNote(link.target) },
+                            label = {
+                                Text(
+                                    if (target != null) target.note.title else "${link.target} (new)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (target != null) Icons.Default.Link else Icons.AutoMirrored.Filled.NoteAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier.testTag("outgoing_link_${link.target}"),
+                        )
+                        if (target != null && onPeekNote != null) {
+                            IconButton(
+                                onClick = { onPeekNote(target) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("peek_outgoing_${link.target}"),
+                            ) {
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    contentDescription = "Quick peek ${target.note.title}",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -343,7 +382,7 @@ fun NoteConnectionsSection(
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.primary,
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(other.note.title.ifBlank { "Untitled note" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val context = backlinkContext(other)
                             if (context.isNotBlank()) {
@@ -353,6 +392,21 @@ fun NoteConnectionsSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (onPeekNote != null) {
+                            IconButton(
+                                onClick = { onPeekNote(other) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("peek_backlink_${other.note.title}"),
+                            ) {
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    contentDescription = "Quick peek ${other.note.title.ifBlank { "Untitled note" }}",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }

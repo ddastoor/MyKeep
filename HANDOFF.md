@@ -4,17 +4,15 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.62.0** (code-split the web app reducing the main JS chunk
-by 63% from 1.05 MB to 391 KB with zero Vite warnings, synchronous note editing, and full `sw.js`
-precaching, added Recent sync activity diagnostics with duration/failure/deferred-media logging
-across Android and web, added SHA-256 attachment deduplication across all merge paths and fixed web
-duplicate-merge attachment ID isolation so emptying Trash never drops kept blobs, and cleared all
-Android manifest and main Kotlin compiler warnings; builds on v1.61.6 Android EDIT autosave & prompt
-deletion/attachment sync, v1.61.5 duplicate/self note link prevention, v1.61.4 Drive sync timeout
-fixes, v1.61.3 resilient Deeper insights JSON parsing, v1.61.2 backup-key fallback & Android unlock
-flow, v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity tools; zero
-DB/sync schema changes; full headless Android + Wear + Web + Playwright suites verified on Ubuntu
-26.04.1 LTS).
+State at latest update: **main is at v1.63.0** (added three 1:1 Android & web features with zero
+DB/sync schema changes: **Quick-Peek linked notes** with read-only preview, strict locked/sensitive
+masking, and one-tap **Open side-by-side** pinning into Reference Note; **Spending & receipt
+totals** under Insights rolling up multi-currency amounts across notes/checklists/archived receipts
+with period/tag filters, Indian/Western currency formatting, and clickable source links; and
+**Reusable text snippets** via `/snippet` slash commands with 5 built-ins, inline creation, and
+a **Snippets** management tab inside **Templates**; builds on v1.62.0 web code-splitting, Recent
+sync activity diagnostics, SHA-256 merge attachment deduplication, and zero main Kotlin/Vite
+warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

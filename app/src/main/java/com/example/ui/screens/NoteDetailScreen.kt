@@ -197,6 +197,7 @@ import com.example.domain.SmartDateParser
 import com.example.ui.components.FocusModeEditor
 import com.example.ui.components.LinkingBodyField
 import com.example.ui.components.NoteConnectionsSection
+import com.example.ui.components.QuickPeekNoteDialog
 import com.example.ui.components.SmartDateSuggestionCard
 import com.example.ui.components.VersionHistoryDialog
 import com.example.data.local.NoteWithDetails
@@ -392,6 +393,8 @@ private fun NoteDetailContent(
     var showWhenDoneDialog by remember { mutableStateOf(false) }
     var showCaptureTools by remember { mutableStateOf(false) }
     val slashTemplates by viewModel.templatesFlow.collectAsStateWithLifecycle()
+    val slashSnippets by viewModel.snippetsFlow.collectAsStateWithLifecycle()
+    var peekNote by remember(noteId) { mutableStateOf<NoteWithDetails?>(null) }
     var showShareLiveDialog by remember { mutableStateOf(false) }
     var showGoogleAppsDialog by remember { mutableStateOf(false) }
     var showPowerTools by remember { mutableStateOf(false) }
@@ -2021,6 +2024,8 @@ private fun NoteDetailContent(
                             t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
                                 .filter { it.isNotBlank() }.joinToString("\n")
                         },
+                        slashSnippets = slashSnippets,
+                        onSaveSnippet = viewModel::saveSnippet,
                     )
                 }
             }
@@ -2115,6 +2120,7 @@ private fun NoteDetailContent(
                 backlinks = backlinks,
                 onOpenNote = ::openNoteById,
                 onCreateLinkedNote = ::openLinkTarget,
+                onPeekNote = { peekNote = it },
             )
 
             // Related notes, things the note mentions and suggested tags
@@ -2647,6 +2653,22 @@ private fun NoteDetailContent(
                 showReferencePicker = false
             },
             onDismiss = { showReferencePicker = false },
+        )
+    }
+    peekNote?.let { peeking ->
+        QuickPeekNoteDialog(
+            details = peeking,
+            tags = homeState.allTags,
+            onOpenNote = { id ->
+                peekNote = null
+                openNoteById(id)
+            },
+            onPinReference = { id ->
+                peekNote = null
+                referenceNoteId = id
+                showReferenceInline = true
+            },
+            onDismiss = { peekNote = null },
         )
     }
     if (focusMode) {

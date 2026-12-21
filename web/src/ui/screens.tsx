@@ -14,6 +14,8 @@ import { ConfirmDialog, Dialog, VersionChip, formatWhen, freshNotes, go, openNot
 import { NoteCard } from './NoteCard'
 import { TagColorPicker, flattenTags } from './pickers'
 import { AppLockSettings, ClipboardPanel, SecureExportPanel } from './privacy'
+import { SnippetsPanel } from './knowledgeTools'
+import { useSnippets } from '../snippetStore'
 
 // ---------------- Tags ----------------
 
@@ -98,22 +100,39 @@ function TagEditDialog({ tag, parentId, tags, onClose }: { tag: Tag | null; pare
 // ---------------- Templates ----------------
 export function TemplatesScreen({ dark }: { dark: boolean }) {
   const templates = store.useStore((s) => s.templates)
+  const snippets = useSnippets()
+  const [tab, setTab] = useState<'templates' | 'snippets'>('templates')
   const [editing, setEditing] = useState<NoteTemplate | null>(null)
+  const [createSnippetOpen, setCreateSnippetOpen] = useState(false)
   const cats = [...new Set(templates.map((t) => t.category))]
   return (
     <div>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <h1 className="page-title">Templates</h1>
+        <h1 className="page-title">{tab === 'snippets' ? 'Snippets' : 'Templates'}</h1>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn tonal" data-testid="templates-meeting-notes" onClick={() => go('meeting_notes')}>
-            <Icon name="event" size={18} /><span>Meeting notes</span>
-          </button>
-          <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
-            <Icon name="add" size={18} /><span>New template</span>
-          </button>
+          {tab === 'templates' && (
+            <button type="button" className="btn tonal" data-testid="templates-meeting-notes" onClick={() => go('meeting_notes')}>
+              <Icon name="event" size={18} /><span>Meeting notes</span>
+            </button>
+          )}
+          {tab === 'templates' ? (
+            <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
+              <Icon name="add" size={18} /><span>New template</span>
+            </button>
+          ) : (
+            <button type="button" className="btn primary" data-testid="new-snippet-btn" onClick={() => setCreateSnippetOpen(true)}>
+              <Icon name="add" size={18} /><span>New snippet</span>
+            </button>
+          )}
         </div>
       </div>
-      {cats.map((cat) => (
+      <div className="chips" role="tablist" aria-label="Templates and snippets" style={{ marginBottom: 14 }}>
+        <button type="button" role="tab" aria-selected={tab === 'templates'} className={`chip${tab === 'templates' ? ' selected' : ''}`} data-testid="templates-tab-templates" onClick={() => setTab('templates')}>Templates</button>
+        <button type="button" role="tab" aria-selected={tab === 'snippets'} className={`chip${tab === 'snippets' ? ' selected' : ''}`} data-testid="templates-tab-snippets" onClick={() => setTab('snippets')}>Snippets ({snippets.length})</button>
+      </div>
+      {tab === 'snippets' ? (
+        <SnippetsPanel createOpen={createSnippetOpen} onCloseCreate={() => setCreateSnippetOpen(false)} />
+      ) : cats.map((cat) => (
         <div key={cat}>
           <div className="section-label">{cat}</div>
           <div className="panels">

@@ -131,6 +131,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val BACKUP_VERIFIED_AT = longPreferencesKey("backup_verified_at")
         val BACKUP_VERIFY_OK = booleanPreferencesKey("backup_verify_ok")
         val BACKUP_VERIFY_MESSAGE = stringPreferencesKey("backup_verify_message")
+        val TEXT_SNIPPETS = stringPreferencesKey("text_snippets_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -239,6 +240,26 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setSavedSearches(list: List<com.example.domain.SavedSearch>) {
         dataStore.edit { it[Keys.SAVED_SEARCHES] = com.example.domain.SavedSearch.encodeAll(list) }
+    }
+
+    val snippetsFlow: Flow<List<com.example.domain.KnowledgeTools.TextSnippet>> = dataStore.data.map { prefs ->
+        com.example.domain.KnowledgeTools.decodeSnippets(prefs[Keys.TEXT_SNIPPETS])
+    }
+
+    suspend fun saveSnippet(snippet: com.example.domain.KnowledgeTools.TextSnippet) {
+        dataStore.edit { prefs ->
+            val current = com.example.domain.KnowledgeTools.decodeSnippets(prefs[Keys.TEXT_SNIPPETS])
+            val next = com.example.domain.KnowledgeTools.upsertSnippet(current, snippet)
+            prefs[Keys.TEXT_SNIPPETS] = com.example.domain.KnowledgeTools.encodeSnippets(next)
+        }
+    }
+
+    suspend fun deleteSnippet(id: String) {
+        dataStore.edit { prefs ->
+            val current = com.example.domain.KnowledgeTools.decodeSnippets(prefs[Keys.TEXT_SNIPPETS])
+            val next = com.example.domain.KnowledgeTools.deleteSnippet(current, id)
+            prefs[Keys.TEXT_SNIPPETS] = com.example.domain.KnowledgeTools.encodeSnippets(next)
+        }
     }
 
     suspend fun setThemeMode(mode: String) {

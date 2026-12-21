@@ -46,6 +46,7 @@ const GraphScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m
 const HabitsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.HabitsScreen })))
 const MapScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.MapScreen })))
 const StatsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.StatsScreen })))
+const SpendingScreen = lazy(() => import('./ui/SpendingScreen').then((m) => ({ default: m.SpendingScreen })))
 
 const openJournalLazy = () => import('./ui/insights').then((m) => m.openJournal())
 const openRandomLazy = () => import('./ui/insights').then((m) => m.openRandom(store.displayNotes()))
@@ -384,6 +385,7 @@ export function App() {
             {view === 'graph' && <GraphScreen dark={dark} />}
             {view === 'map' && <MapScreen />}
             {view === 'stats' && <StatsScreen />}
+            {view === 'spending' && <SpendingScreen />}
             {view === 'recent' && <RecentScreen dark={dark} />}
             {view === 'activity' && <ActivityScreen />}
             {view === 'replace' && <ReplaceAcrossScreen dark={dark} />}

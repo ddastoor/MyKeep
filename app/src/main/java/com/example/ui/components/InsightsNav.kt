@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PictureInPicture
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.TaskAlt
@@ -40,6 +41,7 @@ fun InsightDrawerItems(onNavigate: (String) -> Unit) {
     Item("Knowledge graph", Icons.Default.Hub, "drawer_graph") { onNavigate(Routes.GRAPH) }
     Item("Map", Icons.Default.Map, "drawer_map") { onNavigate(Routes.MAP) }
     Item("Statistics", Icons.Default.BarChart, "drawer_stats") { onNavigate(Routes.STATS) }
+    Item("Spending & receipts", Icons.AutoMirrored.Filled.ReceiptLong, "drawer_spending") { onNavigate(Routes.SPENDING) }
     Item("Send clipboard to my devices", Icons.Default.ContentPaste, "drawer_send_clip") { onNavigate(Routes.ACTION_SEND_CLIP) }
     Item("Floating quick note", Icons.Default.PictureInPicture, "drawer_floating_note") { onNavigate(Routes.ACTION_FLOATING_NOTE) }
 }

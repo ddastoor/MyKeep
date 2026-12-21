@@ -311,11 +311,12 @@ object CaptureTools {
         SlashCommand("numbered", "Numbered list", "1. ", "ol ordered number"),
         SlashCommand("table", "Table", "3 columns", "grid columns rows"),
         SlashCommand("quote", "Quote", "> ", "blockquote citation"),
-        SlashCommand("code", "Code block", "```", "pre monospace snippet"),
+        SlashCommand("code", "Code block", "```", "pre monospace codeblock"),
         SlashCommand("divider", "Divider", "---", "line hr rule separator"),
         SlashCommand("link", "Link to a note", "[[ ]]", "note wiki backlink"),
         SlashCommand("expiry", "Expiry date", "Expires: …", "expires valid until renew passport warranty insurance"),
-        SlashCommand("template", "Insert a template", "pick one", "template snippet preset"),
+        SlashCommand("template", "Insert a template", "pick one", "template preset"),
+        SlashCommand("snippet", "Insert a snippet", "reusable text", "snippet snip block boilerplate address phrase"),
     )
 
     data class SlashQuery(val start: Int, val query: String)
@@ -340,7 +341,7 @@ object CaptureTools {
         return "${c.get(Calendar.DAY_OF_MONTH)} ${MONTHS[c.get(Calendar.MONTH)]} ${c.get(Calendar.YEAR)}"
     }
 
-    data class SlashResult(val text: String, val cursor: Int, val needsTemplate: Boolean = false)
+    data class SlashResult(val text: String, val cursor: Int, val needsTemplate: Boolean = false, val needsSnippet: Boolean = false)
 
     fun applySlash(id: String, text: String, start: Int, cursor: Int, now: Long = System.currentTimeMillis()): SlashResult {
         val head = text.substring(0, start)
@@ -364,6 +365,7 @@ object CaptureTools {
             "time" -> insert("%02d:%02d".format(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)))
             "expiry" -> insert("${br}Expires: ${formatDay(cal(now).apply { add(Calendar.YEAR, 1) }.timeInMillis)}")
             "template" -> SlashResult(head + tail, head.length, needsTemplate = true)
+            "snippet" -> SlashResult(head + tail, head.length, needsSnippet = true)
             else -> SlashResult(text, cursor)
         }
     }

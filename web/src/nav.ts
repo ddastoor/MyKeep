@@ -25,6 +25,7 @@ export const NAV = [
   { id: 'graph', label: 'Graph', icon: 'hub' },
   { id: 'map', label: 'Map', icon: 'map' },
   { id: 'stats', label: 'Statistics', icon: 'stats' },
+  { id: 'spending', label: 'Spending', icon: 'receipt' },
   { id: 'replace', label: 'Find & replace', icon: 'find_replace' },
   { id: 'activity', label: 'Activity', icon: 'devices' },
   { id: 'settings', label: 'Settings', icon: 'settings' },

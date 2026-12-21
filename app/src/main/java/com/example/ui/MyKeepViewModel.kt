@@ -264,6 +264,27 @@ class MyKeepViewModel(
     val templatesFlow: StateFlow<List<NoteTemplateEntity>> = repository.templatesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val snippetsFlow: StateFlow<List<com.example.domain.KnowledgeTools.TextSnippet>> =
+        preferencesRepository.snippetsFlow.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            com.example.domain.KnowledgeTools.BUILT_IN_SNIPPETS,
+        )
+
+    fun saveSnippet(snippet: com.example.domain.KnowledgeTools.TextSnippet) {
+        viewModelScope.launch {
+            preferencesRepository.saveSnippet(snippet)
+            emitMessage("Snippet saved")
+        }
+    }
+
+    fun deleteSnippet(id: String) {
+        viewModelScope.launch {
+            preferencesRepository.deleteSnippet(id)
+            emitMessage("Snippet deleted")
+        }
+    }
+
     val syncLogsFlow: StateFlow<List<CrossAppSyncLogEntity>> = repository.syncLogsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

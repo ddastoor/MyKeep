@@ -305,11 +305,12 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { id: 'numbered', label: 'Numbered list', hint: '1. ', keywords: 'ol ordered number' },
   { id: 'table', label: 'Table', hint: '3 columns', keywords: 'grid columns rows' },
   { id: 'quote', label: 'Quote', hint: '> ', keywords: 'blockquote citation' },
-  { id: 'code', label: 'Code block', hint: '```', keywords: 'pre monospace snippet' },
+  { id: 'code', label: 'Code block', hint: '```', keywords: 'pre monospace codeblock' },
   { id: 'divider', label: 'Divider', hint: '---', keywords: 'line hr rule separator' },
   { id: 'link', label: 'Link to a note', hint: '[[ ]]', keywords: 'note wiki backlink' },
   { id: 'expiry', label: 'Expiry date', hint: 'Expires: …', keywords: 'expires valid until renew passport warranty insurance' },
-  { id: 'template', label: 'Insert a template', hint: 'pick one', keywords: 'template snippet preset' },
+  { id: 'template', label: 'Insert a template', hint: 'pick one', keywords: 'template preset' },
+  { id: 'snippet', label: 'Insert a snippet', hint: 'reusable text', keywords: 'snippet snip block boilerplate address phrase' },
 ]
 
 /** The "/query" being typed at [cursor], when it starts a line or follows a space. */
@@ -336,7 +337,7 @@ const pad = (n: number) => String(n).padStart(2, '0')
  * Replaces "/query" (from [start] to [cursor]) with the command's text. Line commands (heading,
  * checklist…) go at the start of the line. "template" returns `needsTemplate` for the caller.
  */
-export function applySlash(id: string, text: string, start: number, cursor: number, now = Date.now()): { text: string; cursor: number; needsTemplate?: boolean } {
+export function applySlash(id: string, text: string, start: number, cursor: number, now = Date.now()): { text: string; cursor: number; needsTemplate?: boolean; needsSnippet?: boolean } {
   const head = text.slice(0, start)
   const tail = text.slice(cursor)
   const atLineStart = head === '' || head.endsWith('\n')
@@ -359,6 +360,7 @@ export function applySlash(id: string, text: string, start: number, cursor: numb
     case 'time': return insert(`${pad(d.getHours())}:${pad(d.getMinutes())}`)
     case 'expiry': return insert(`${lineBreak}Expires: ${formatDay(new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).getTime())}`)
     case 'template': return { text: head + tail, cursor: head.length, needsTemplate: true }
+    case 'snippet': return { text: head + tail, cursor: head.length, needsSnippet: true }
     default: return { text, cursor }
   }
 }

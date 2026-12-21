@@ -168,7 +168,7 @@ export interface CommandHost {
 const GO: Record<string, string> = {
   go_notes: 'notes', go_reminders: 'reminders', go_archive: 'archive', go_trash: 'trash', go_tags: 'tags',
   go_templates: 'templates', go_vault: 'vault', go_sync: 'sync', go_duplicates: 'duplicates', go_timeline: 'timeline', go_tasks: 'tasks',
-  go_dashboard: 'dashboard', go_habits: 'habits', go_graph: 'graph', go_map: 'map', go_stats: 'stats',
+  go_dashboard: 'dashboard', go_habits: 'habits', go_graph: 'graph', go_map: 'map', go_stats: 'stats', go_spending: 'spending',
   go_shared_lists: 'shared', go_recent: 'recent', go_import: 'import', go_meeting_notes: 'meeting_notes', go_organise: 'organise',
   go_board: 'organise/board', go_week: 'organise/week', go_packing: 'organise/packing', go_cleanup: 'organise/cleanup',
   go_color_rules: 'organise/colors', go_expiry: 'expiry', go_ai: 'ai', go_ask: 'ask',

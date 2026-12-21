@@ -11,6 +11,7 @@ import {
   resurfacedNote, suggestTags, visibleTiles, type AskResult, type DashboardCard, type Entities, type NoteStats,
 } from '../domain/insights'
 import { linkedTitleKeys, normalizeTitle } from '../domain/notes'
+import { summarizeSpending } from '../domain/knowledgeTools'
 import { Icon } from './Icon'
 import { Dialog, formatWhen, freshNotes, go, openNote } from './common'
 import * as vault from '../ai/keyVault'
@@ -263,9 +264,26 @@ export function StatsScreen() {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
   const stats = useMemo(() => noteStats(notes, s.tags), [notes, s.tags])
+  const spending = useMemo(() => summarizeSpending(notes, s.tags), [notes, s.tags])
   return (
     <div data-testid="stats-screen" style={{ maxWidth: 900 }}>
       <h1 className="page-title">Statistics</h1>
+      <div className="panel spending-banner" data-testid="stats-open-spending" onClick={() => go('spending')} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go('spending') } }}>
+        <div className="row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div className="row" style={{ gap: 10, minWidth: 0 }}>
+            <Icon name="receipt" size={22} />
+            <div style={{ minWidth: 0 }}>
+              <strong>Spending &amp; receipts</strong>
+              <div className="muted small">
+                {spending.byCurrency.length === 0
+                  ? 'Roll up totals from receipts and amounts in your notes'
+                  : `${spending.byCurrency.slice(0, 3).map((c) => c.formatted).join(' · ')} across ${spending.noteCount} note${spending.noteCount === 1 ? '' : 's'}`}
+              </div>
+            </div>
+          </div>
+          <button type="button" className="btn tonal" onClick={(e) => { e.stopPropagation(); go('spending') }}>View</button>
+        </div>
+      </div>
       <div className="stat-tiles wide">
         <div><b>{stats.total}</b><span>notes</span></div>
         <div><b>{stats.checklists}</b><span>checklists</span></div>

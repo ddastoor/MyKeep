@@ -19,6 +19,7 @@ import { pickFromGooglePhotos } from '../sync/googlePhotos'
 import { prepareImage } from './media'
 import { Icon } from './Icon'
 import { Dialog, copyText, go, openNote, type MenuItem } from './common'
+import { SlashSnippetDialog } from './knowledgeTools'
 
 const isPhone = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 const openExternal = (url: string) => { window.open(url, '_blank', 'noopener') }
@@ -337,6 +338,7 @@ export function useSlashCommands(opts: {
   const [index, setIndex] = useState(0)
   const [dismissedAt, setDismissedAt] = useState(-1)
   const [templatesFor, setTemplatesFor] = useState<{ text: string; cursor: number } | null>(null)
+  const [snippetsFor, setSnippetsFor] = useState<{ text: string; cursor: number } | null>(null)
   // Puts the caret after the inserted text as soon as React has rendered it, before the next key.
   const pendingCaret = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -352,6 +354,7 @@ export function useSlashCommands(opts: {
     const r = applySlash(cmd.id, opts.value, q.start, opts.cursor)
     opts.onChange(r.text, r.cursor)
     if (r.needsTemplate) setTemplatesFor({ text: r.text, cursor: r.cursor })
+    if (r.needsSnippet) setSnippetsFor({ text: r.text, cursor: r.cursor })
     pendingCaret.current = r.cursor
   }
   const onKeyDown = (e: ReactKeyboardEvent): boolean => {
@@ -389,6 +392,18 @@ export function useSlashCommands(opts: {
             ))}
           </ul>
         </Dialog>
+      )}
+      {snippetsFor && (
+        <SlashSnippetDialog
+          onPick={(snippet) => {
+            const { text, cursor } = snippetsFor
+            const block = snippet.body
+            pendingCaret.current = cursor + block.length
+            opts.onChange(text.slice(0, cursor) + block + text.slice(cursor), cursor + block.length)
+            setSnippetsFor(null)
+          }}
+          onClose={() => setSnippetsFor(null)}
+        />
       )}
     </>
   )

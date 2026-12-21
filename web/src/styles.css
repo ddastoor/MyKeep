@@ -693,3 +693,28 @@ kbd {
 .usage-meter > span { display: block; height: 100%; background: var(--primary, #1a73e8); }
 .usage-meter > span.high { background: #e37400; }
 .usage-meter > span.full { background: var(--error, #d93025); }
+
+/* Quick-Peek linked notes, Spending & receipts, Reusable text snippets */
+.links-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.link-item { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; }
+.peek-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: none; border-radius: 8px; background: transparent; color: var(--ink-muted); cursor: pointer; padding: 0; }
+.peek-btn:hover { background: var(--surface-variant); color: var(--ink); }
+.quick-peek-locked { display: flex; align-items: center; gap: 10px; padding: 14px; border-radius: 12px; background: var(--surface-variant); color: var(--ink-2); }
+.quick-peek-body { max-height: 46vh; overflow-y: auto; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-variant); overflow-wrap: anywhere; line-height: 1.5; }
+.spending-banner { margin-bottom: 14px; cursor: pointer; background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
+.spending-breakdowns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+.spending-breakdowns > .panel { margin: 0; min-width: 0; }
+.spending-list { display: flex; flex-direction: column; gap: 2px; }
+.spending-row, .spending-entry-btn { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 10px 6px; border-bottom: 1px solid var(--outline-subtle); min-width: 0; }
+.spending-row:last-child, .spending-entry-btn:last-child { border-bottom: none; }
+.spending-row.clickable { cursor: pointer; border-radius: 10px; }
+.spending-row.clickable:hover, .spending-entry-btn:hover { background: var(--surface-variant); }
+.spending-entry-btn { width: 100%; border: none; border-bottom: 1px solid var(--outline-subtle); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; border-radius: 8px; }
+.spending-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 110px; flex: 1 1 110px; }
+.spending-entry-label { font-weight: 500; overflow-wrap: anywhere; }
+.spending-amount { font-weight: 600; color: var(--primary); overflow-wrap: anywhere; }
+.snippet-picker-list { display: flex; flex-direction: column; gap: 6px; max-height: 45vh; overflow-y: auto; }
+.snippet-pick-row { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 10px 12px; border: 1px solid var(--outline-subtle); border-radius: 12px; background: var(--surface-variant); color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.snippet-pick-row:hover { border-color: var(--primary); }
+.snippet-pick-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.snippet-body-preview { margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--surface-variant); font: 13px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 110px; overflow: hidden; }
