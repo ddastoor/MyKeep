@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -819,8 +820,10 @@ class AiAssistantTest {
 
     // ---------------- Deeper insights ----------------
 
+    private val noMask = com.example.ai.AiDeepInsights.Options(mask = false, maskNames = false)
+
     @Test
-    fun `deeper insights never send locked notes, map short ids back and drop unknown ones`() = runBlocking {
+    fun `deeper insights never send locked notes, map short ids back and keep only searched links`() = runBlocking {
         val goa = repo.createNote(title = "Goa trip", body = "Flights on 12 March 2099. Pay the hotel deposit.")
         val beach = repo.createNote(title = "Beach packing", noteType = NoteType.CHECKLIST, checklistItems = listOf(ChecklistSnapshotItem("Sunscreen", false), ChecklistSnapshotItem("Towel", false)))
         val locked = repo.createNote(title = "Passport number", body = "X123", isLocked = true)
@@ -833,27 +836,114 @@ class AiAssistantTest {
         assertFalse(input.contains(beach))
         assertFalse(input.contains("Passport"))
 
+        val sources = listOf(AiProviders.WebSource("goa-tourism.gov.in", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"))
         val parsed = com.example.ai.AiDeepInsights.parse(
-            "```json\n{\"summary\":\"A Goa trip.\",\"related\":[{\"id\":\"n1\",\"why\":\"same trip\"},{\"id\":\"n7\"},{\"id\":\"n1\"}],\"tags\":[\"#Travel\",\"goa\"],\"dates\":[{\"what\":\"Flights\",\"at\":\"2099-03-12T09:00\"},{\"what\":\"x\"}],\"todos\":[\"Pay deposit\",{\"text\":\"Pack\"}]}\n```",
-            cands, listOf("Goa"),
+            "Here you go.\n```json\n{\"summary\":\"A Goa trip.\",\"kind\":\"trip\",\"facts\":[{\"label\":\"Best season\",\"value\":\"Nov to Feb\"},{\"label\":\"\"}]," +
+                "\"links\":[{\"title\":\"Goa Tourism\",\"url\":\"https://goa-tourism.gov.in/plan\",\"why\":\"official\"},{\"title\":\"Made up\",\"url\":\"https://nowhere.example/x\"}]," +
+                "\"suggestions\":[{\"text\":\"Book early\",\"type\":\"reminder\",\"at\":\"2099-01-02T09:00\"},{\"text\":\"Tag it\",\"type\":\"tag\"},{\"text\":\"Link packing\",\"type\":\"link_note\",\"id\":\"n1\"}]," +
+                "\"related\":[{\"id\":\"n1\",\"why\":\"same trip\"},{\"id\":\"n7\"},{\"id\":\"n1\"}],\"tags\":[\"#Travel\",\"goa\"],\"dates\":[{\"what\":\"Flights\",\"at\":\"2099-03-12T09:00\"},{\"what\":\"x\"}],\"todos\":[\"Pay deposit\",{\"text\":\"Pack\"}]}\n```",
+            cands, listOf("Goa"), sources,
         )!!
         assertEquals("A Goa trip.", parsed.summary)
+        assertEquals("trip", parsed.kind)
+        assertEquals(listOf("Best season" to "Nov to Feb"), parsed.facts)
+        assertEquals(listOf("https://goa-tourism.gov.in/plan"), parsed.links.map { it.second })
+        assertEquals(listOf("reminder", "tip", "link_note"), parsed.suggestions.map { it.type })
+        assertEquals(beach, parsed.suggestions[2].noteId)
         assertEquals(listOf(beach to "same trip"), parsed.related)
         assertEquals(listOf("Travel"), parsed.tags)
         assertEquals(listOf("Flights" to "2099-03-12T09:00"), parsed.dates)
         assertEquals(listOf("Pay deposit", "Pack"), parsed.todos)
         assertNull(com.example.ai.AiDeepInsights.parse("no json", cands))
 
-        // A locked note is refused before anything is sent; a normal one is one JSON request.
+        // A locked note is refused before anything is sent; a normal one is one web-grounded request.
         val sent = fakeHttp(geminiText("{\"summary\":\"Trip\",\"related\":[{\"id\":\"n1\",\"why\":\"packing\"}],\"tags\":[],\"dates\":[],\"todos\":[]}"))
         val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
-        assertTrue(runCatching { com.example.ai.AiDeepInsights.run(cfg, all.first { it.note.id == locked }, all, emptyList(), emptyList()) }.isFailure)
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.run(cfg, all.first { it.note.id == locked }, all, emptyList(), emptyList(), emptyList(), noMask) }.isFailure)
         assertEquals(0, sent.size)
-        val r = com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList())
+        val r = com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList(), emptyList(), noMask)
         assertEquals(listOf(beach to "packing"), r.related)
         assertEquals(1, sent.size)
-        assertEquals("application/json", sent[0].getJSONObject("generationConfig").getString("responseMimeType"))
+        assertEquals("google_search", sent[0].getJSONArray("tools").getJSONObject(0).keys().next())
         assertFalse(sent[0].toString().contains("Passport"))
+        assertTrue(r.sent.contains("Goa trip"))
+        assertTrue(r.masked.isEmpty())
+    }
+
+    @Test
+    fun `masking is optional and puts the real details back on the phone`() = runBlocking {
+        val home = repo.createNote(title = "Plumber", body = "Call Ravi on +91 98765 43210 to fix the tap at 221B Baker Street.")
+        val all = repo.getAllNotesOnce()
+        val me = all.first { it.note.id == home }
+        val sent = fakeHttp(geminiText("```json\n{\"summary\":\"Ring [phone 1] about the tap at [address 1].\"}\n```"))
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+        val r = com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList(), emptyList(), com.example.ai.AiDeepInsights.Options(mask = true, maskNames = false))
+        val body = sent[0].toString()
+        assertFalse(body.contains("98765 43210"))
+        assertFalse(body.contains("Baker Street"))
+        assertTrue(body.contains("[phone 1]"))
+        assertTrue(r.summary.orEmpty(), r.summary.orEmpty().contains("98765 43210") && r.summary.orEmpty().contains("221B Baker Street") && !r.summary.orEmpty().contains("["))
+        assertTrue(r.masked.map { it.kind }.containsAll(listOf(com.example.ai.AiRedact.Kind.PHONE, com.example.ai.AiRedact.Kind.ADDRESS)))
+        // Off (the default): sent as written.
+        val sent2 = fakeHttp(geminiText("{\"summary\":\"ok\"}"))
+        com.example.ai.AiDeepInsights.run(cfg, me, all, emptyList(), emptyList(), emptyList(), noMask)
+        assertTrue(sent2[0].toString().contains("98765 43210"))
+        assertFalse(keyStore().state.value.maskPersonal)
+    }
+
+    @Test
+    fun `masking finds contact details, cards, IDs, secrets and addresses, and leaves the rest alone`() {
+        val text = listOf(
+            "Call Priya on +91 98765 43210 or 020-2612-3456, mail priya.s@example.com.",
+            "Card 4111 1111 1111 1111, account 123456789012, PAN ABCDE1234F, IBAN GB82 WEST 1234 5698 7654 32.",
+            "Wifi password: blue-falcon-42. OTP 482913.",
+            "Deliver to 221B Baker Street, Flat 4B Sunrise Apartments.",
+        ).joinToString("\n")
+        val r = com.example.ai.AiRedact.redact(listOf(text))
+        val out = r.texts[0]
+        for (secret in listOf("98765 43210", "020-2612-3456", "priya.s@example.com", "4111 1111 1111 1111", "123456789012", "ABCDE1234F", "GB82 WEST", "blue-falcon-42", "482913", "Baker Street", "Flat 4B"))
+            assertFalse(secret, out.contains(secret))
+        for (token in listOf("[phone 1]", "[email 1]", "[card 1]", "[secret 1]", "[address 1]")) assertTrue(token, out.contains(token))
+        assertEquals(text, com.example.ai.AiRedact.unmask(out, r.items))
+
+        val plain = "Dell KB216 keyboard, ₹1,299. Bought 12 March 2026 (2026-03-12). Pin it to the board. Hot Keys: Volume, Mute. Model 2024 2025."
+        assertEquals(plain, com.example.ai.AiRedact.redact(listOf(plain)).texts[0])
+
+        val n = com.example.ai.AiRedact.redact(listOf("Ask Ravi Kumar at ravi@x.io", "Ravi Kumar again: ravi@x.io"), listOf("Ravi Kumar"))
+        assertEquals(listOf("Ask [name 1] at [email 1]", "[name 1] again: [email 1]"), n.texts)
+        assertEquals("Ask Ravi Kumar", com.example.ai.AiRedact.redact(listOf("Ask Ravi Kumar")).texts[0])
+    }
+
+    @Test
+    fun `web research replies give their sources and searches for every provider`() {
+        val g = AiProviders.geminiResearchReply(JSONObject().put("candidates", JSONArray().put(JSONObject()
+            .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "Answer")))).put("groundingMetadata", JSONObject()
+                .put("groundingChunks", JSONArray().put(JSONObject().put("web", JSONObject().put("uri", "https://r/1").put("title", "dell.com"))))
+                .put("webSearchQueries", JSONArray().put("Dell KB216 specs"))
+                .put("searchEntryPoint", JSONObject().put("renderedContent", "<div>chips</div>"))))))
+        assertEquals("Answer", g.text)
+        assertEquals(listOf(AiProviders.WebSource("dell.com", "https://r/1")), g.sources)
+        assertEquals(listOf("Dell KB216 specs"), g.queries)
+        assertEquals("<div>chips</div>", g.searchWidget)
+
+        val o = AiProviders.openaiResearchReply(JSONObject().put("output", JSONArray()
+            .put(JSONObject().put("type", "web_search_call").put("action", JSONObject().put("query", "kb216 manual")))
+            .put(JSONObject().put("type", "message").put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", "Hi")
+                .put("annotations", JSONArray().put(JSONObject().put("type", "url_citation").put("url", "https://dell.com/kb216").put("title", "KB216"))))))))
+        assertEquals("Hi", o.text)
+        assertEquals(listOf("kb216 manual"), o.queries)
+        assertEquals("https://dell.com/kb216", o.sources.single().url)
+
+        val a = AiProviders.anthropicResearchReply(listOf(
+            JSONObject().put("type", "server_tool_use").put("input", JSONObject().put("query", "KB216")),
+            JSONObject().put("type", "web_search_tool_result").put("content", JSONArray().put(JSONObject().put("url", "https://seen.example/a").put("title", "Seen"))),
+            JSONObject().put("type", "text").put("text", "Done").put("citations", JSONArray().put(JSONObject().put("url", "https://dell.com/x").put("title", "Dell"))),
+        ))
+        assertEquals("Done", a.text)
+        assertEquals(listOf("https://dell.com/x", "https://seen.example/a"), a.sources.map { it.url })
+        assertEquals(listOf("KB216"), a.queries)
+        assertEquals("web_search_20260318", AiProviders.anthropicSearchTool("claude-opus-5-5").getString("type"))
+        assertEquals("web_search_20250305", AiProviders.anthropicSearchTool("claude-3-5-haiku-latest").getString("type"))
     }
 
     @Test
@@ -864,6 +954,7 @@ class AiAssistantTest {
         val all = runBlocking { repo.getAllNotesOnce() }
         val sent = fakeHttp(geminiText(JSONObject()
             .put("summary", "Plans for a beach trip to Goa.")
+            .put("facts", JSONArray().put(JSONObject().put("label", "Best season").put("value", "Nov to Feb")))
             .put("related", JSONArray().put(JSONObject().put("id", "n1").put("why", "packing for the same trip")))
             .put("tags", JSONArray().put("Travel"))
             .put("dates", JSONArray().put(JSONObject().put("what", "Flights").put("at", "2099-03-12T09:00")))
@@ -871,17 +962,23 @@ class AiAssistantTest {
         val tags = mutableListOf<String>()
         val reminders = mutableListOf<Long>()
         val todos = mutableListOf<List<String>>()
+        val appended = mutableListOf<String>()
         val actions = com.example.ai.DeepInsightsActions(
             onOpenNote = {}, onLinkNote = {}, onAddTag = { tags += it }, onSetReminder = { reminders += it },
-            onAddTodos = { todos += it }, onNewChecklist = {},
+            onAddTodos = { todos += it }, onNewChecklist = {}, onAppendText = { t, _ -> appended += t },
         )
         composeRule.setContent {
-            com.example.ai.DeepInsightsSection(keys, all.first { it.note.id == goa }, all, emptyList(), emptyList(), actions)
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                com.example.ai.DeepInsightsSection(keys, all.first { it.note.id == goa }, all, emptyList(), emptyList(), actions)
+            }
         }
         // No key: nothing shows.
         composeRule.onNodeWithTag("deep_insights").assertDoesNotExist()
         composeRule.runOnIdle { keys.save(AiProvider.GEMINI, "", "AIzaTestKey12345") }
         composeRule.onNodeWithTag("deep_insights_run").assertExists()
+        // Masking is offered but off until the user turns it on.
+        composeRule.onNodeWithTag("deep_mask_toggle").assertExists()
+        assertFalse(keys.state.value.maskPersonal)
         assertEquals(0, sent.size)
         composeRule.onNodeWithTag("deep_insights_run").performClick()
         composeRule.waitUntil(5_000) {
@@ -892,15 +989,21 @@ class AiAssistantTest {
             throw AssertionError("Deeper insights failed: " + it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.joinToString())
         }
         composeRule.onNodeWithText("Plans for a beach trip to Goa.").assertExists()
+        composeRule.onNodeWithTag("deep_facts").assertExists()
         composeRule.onNodeWithTag("deep_related_$beach").assertExists()
-        composeRule.onNodeWithTag("deep_tag_Travel").performClick()
-        composeRule.onNodeWithTag("deep_set_reminder").performClick()
-        composeRule.onNodeWithTag("deep_todos_add").performClick()
+        composeRule.onNodeWithTag("deep_add_all").performScrollTo().performClick()
+        composeRule.onNodeWithTag("deep_add_all_done").assertExists()
+        composeRule.onNodeWithTag("deep_tag_Travel").performScrollTo().performClick()
+        composeRule.onNodeWithTag("deep_set_reminder").performScrollTo().performClick()
+        composeRule.onNodeWithTag("deep_todos_add").performScrollTo().performClick()
         composeRule.onNodeWithTag("deep_todos_done").assertExists()
         composeRule.onNodeWithText("Reminder set").assertExists()
+        composeRule.onNodeWithTag("deep_sent_toggle").performScrollTo().performClick()
+        composeRule.onNodeWithTag("deep_sent").assertExists()
         assertEquals(listOf("Travel"), tags)
         assertEquals(1, reminders.size)
         assertEquals(listOf(listOf("Pay the hotel deposit")), todos)
+        assertEquals(listOf("## From the web\n- **Best season:** Nov to Feb"), appended)
         assertEquals(1, sent.size)
     }
 

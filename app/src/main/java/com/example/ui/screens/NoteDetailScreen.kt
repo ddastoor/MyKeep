@@ -1890,7 +1890,13 @@ private fun NoteDetailContent(
                             onNewChecklist = { todos ->
                                 viewModel.createNoteFromAi("To-dos: ${titleDraft.ifBlank { "note" }}", "", todos, currentDetails.tags.map { it.id })
                             },
+                            onAppendText = if (!editable) null else { text, label ->
+                                pushUndoState()
+                                bodyDraft = bodyDraft.trimEnd() + (if (bodyDraft.isNotBlank()) "\n\n" else "") + text
+                                commitEdits(recordVersion = true, label = label)
+                            },
                         ),
+                        tags = insightTags,
                     )
                 },
             )

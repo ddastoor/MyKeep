@@ -96,7 +96,7 @@ data class HttpReply(val status: Int, val body: String, val retryAfterSeconds: D
 
 object OkHttpAi : AiHttp {
     private val client by lazy {
-        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
+        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(170, TimeUnit.SECONDS).build()
     }
 
     // Asynchronous, so cancelling the coroutine (Stop, or the request deadline) cancels the call
@@ -394,8 +394,9 @@ object AiProviders {
     /** Waits between retries of a busy model: about 2, 4 and 8 seconds, a little randomised. */
     var retryBaseMs = 2000L
 
-    private suspend fun post(cfg: AiConfig, model: String, body: JSONObject, maxRetries: Int = 3): JSONObject {
-        val (url, headers) = endpoint(cfg, model)
+    private suspend fun post(cfg: AiConfig, model: String, body: JSONObject, maxRetries: Int = 3, urlOverride: String? = null, timeoutMs: Long? = null): JSONObject {
+        val (defaultUrl, headers) = endpoint(cfg, model)
+        val url = urlOverride ?: defaultUrl
         var attempt = 0
         var timeouts = 0
         // Retries on rate limits, server hiccups and one timeout, waiting as long as the provider asks.
@@ -404,7 +405,7 @@ object AiProviders {
             AiUsage.record()
             // Each request gets its own deadline, so a provider that never answers can't leave the
             // assistant on "Thinking…" forever.
-            val res = withTimeoutOrNull(requestTimeoutMs) { http.send("POST", url, headers + ("content-type" to "application/json"), body.toString()) }
+            val res = withTimeoutOrNull(timeoutMs ?: requestTimeoutMs) { http.send("POST", url, headers + ("content-type" to "application/json"), body.toString()) }
             if (res == null) {
                 if (timeouts++ < 1) continue
                 throw AiException(timeoutMessage(cfg.provider, model), 408)
@@ -532,6 +533,145 @@ object AiProviders {
             mainKeyOutUntil = System.currentTimeMillis() + MAIN_KEY_OUT_FOR_MS
             callChain(backup, system, messages, tools, json).copy(usedBackupKey = true)
         }
+    }
+
+    // ---------------- Web research ----------------
+    // One request in which the model searches the web itself (Gemini: Google Search grounding;
+    // OpenAI: the Responses API web_search tool; Claude: the web_search server tool) and answers in
+    // text. Same on the web (providers.ts research).
+
+    data class WebSource(val title: String, val url: String)
+    data class ResearchReply(
+        val text: String,
+        /** Pages the provider says it used, most cited first. */
+        val sources: List<WebSource>,
+        /** What it searched for. */
+        val queries: List<String>,
+        /** Gemini only: the Google Search suggestions widget, which has to be shown with grounded answers. */
+        val searchWidget: String?,
+        val model: String = "",
+    )
+
+    /** Research can take a few searches, so it gets longer than a normal turn. */
+    var researchTimeoutMs = 150_000L
+
+    fun hostOf(url: String): String = runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: url
+
+    private fun MutableList<WebSource>.addSource(url: String?, title: String?) {
+        if (url == null || !Regex("^https?://").containsMatchIn(url) || any { it.url == url }) return
+        add(WebSource(title?.trim()?.takeIf { it.isNotEmpty() } ?: hostOf(url), url))
+    }
+
+    fun geminiResearchRequest(system: String, text: String): JSONObject = JSONObject()
+        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+        .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
+        .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+
+    fun geminiResearchReply(data: JSONObject): ResearchReply {
+        val r = geminiReply(data)
+        val meta = data.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("groundingMetadata") ?: JSONObject()
+        val sources = mutableListOf<WebSource>()
+        meta.optJSONArray("groundingChunks")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.optJSONObject("web")?.let { sources.addSource(it.optString("uri").ifEmpty { null }, it.optString("title")) } }
+        val queries = meta.optJSONArray("webSearchQueries")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val widget = meta.optJSONObject("searchEntryPoint")?.optString("renderedContent")?.takeIf { it.isNotEmpty() }
+        return ResearchReply(r.text, sources, queries, widget)
+    }
+
+    fun openaiResearchRequest(model: String, system: String, text: String): JSONObject = JSONObject()
+        .put("model", model).put("instructions", system).put("input", text)
+        .put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+
+    fun openaiResearchReply(data: JSONObject): ResearchReply {
+        val sources = mutableListOf<WebSource>()
+        val queries = mutableListOf<String>()
+        val text = StringBuilder()
+        val out = data.optJSONArray("output") ?: JSONArray()
+        for (i in 0 until out.length()) {
+            val item = out.optJSONObject(i) ?: continue
+            if (item.optString("type") == "web_search_call") item.optJSONObject("action")?.optString("query")?.takeIf { it.isNotEmpty() }?.let { queries += it }
+            if (item.optString("type") != "message") continue
+            val content = item.optJSONArray("content") ?: continue
+            for (k in 0 until content.length()) {
+                val c = content.optJSONObject(k) ?: continue
+                if (c.optString("type") == "refusal") throw AiException(c.optString("refusal"))
+                if (c.optString("type") != "output_text") continue
+                text.append(c.optString("text"))
+                val ann = c.optJSONArray("annotations") ?: continue
+                for (n in 0 until ann.length()) ann.optJSONObject(n)?.takeIf { it.optString("type") == "url_citation" }?.let { sources.addSource(it.optString("url"), it.optString("title")) }
+            }
+        }
+        if (text.isEmpty()) throw AiException("OpenAI sent back an empty answer.")
+        return ResearchReply(text.toString(), sources, queries, null)
+    }
+
+    /** Claude 4.6 and later get the web search with dynamic filtering; older ones the basic tool. */
+    fun anthropicSearchTool(model: String): JSONObject {
+        val modern = Regex("^claude-(fable|mythos|opus-5|sonnet-5|haiku-5|opus-4-[6-9]|sonnet-4-6)").containsMatchIn(model)
+        return JSONObject().put("type", if (modern) "web_search_20260318" else "web_search_20250305").put("name", "web_search").put("max_uses", 6)
+    }
+
+    fun anthropicResearchRequest(model: String, system: String, messages: JSONArray): JSONObject {
+        val body = JSONObject().put("model", model).put("max_tokens", MAX_TOKENS).put("system", system).put("messages", messages)
+            .put("tools", JSONArray().put(anthropicSearchTool(model)))
+        if (Regex("^claude-(opus|sonnet|haiku|fable)-5").containsMatchIn(model)) body.put("output_config", JSONObject().put("effort", "medium"))
+        return body
+    }
+
+    fun anthropicResearchReply(content: List<JSONObject>): ResearchReply {
+        val cited = mutableListOf<WebSource>()
+        val seen = mutableListOf<WebSource>()
+        val queries = mutableListOf<String>()
+        val text = StringBuilder()
+        for (b in content) {
+            when (b.optString("type")) {
+                "server_tool_use" -> b.optJSONObject("input")?.optString("query")?.takeIf { it.isNotEmpty() }?.let { queries += it }
+                "web_search_tool_result" -> b.optJSONArray("content")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { seen.addSource(it.optString("url"), it.optString("title")) } }
+                "text" -> {
+                    text.append(b.optString("text"))
+                    b.optJSONArray("citations")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { cited.addSource(it.optString("url"), it.optString("title")) } }
+                }
+            }
+        }
+        val sources = cited.toMutableList()
+        seen.forEach { sources.addSource(it.url, it.title) }
+        return ResearchReply(text.toString(), sources, queries, null)
+    }
+
+    private suspend fun researchOne(cfg: AiConfig, model: String, system: String, text: String, retries: Int): ResearchReply = when (cfg.provider) {
+        AiProvider.GEMINI -> geminiResearchReply(post(cfg, model, geminiResearchRequest(system, text), retries, timeoutMs = researchTimeoutMs))
+        AiProvider.OPENAI -> openaiResearchReply(post(cfg, model, openaiResearchRequest(model, system, text), retries, urlOverride = "https://api.openai.com/v1/responses", timeoutMs = researchTimeoutMs))
+        AiProvider.ANTHROPIC -> {
+            // A long research turn can pause; send it back to let Claude carry on (a few times at most).
+            val messages = JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text))))
+            val all = mutableListOf<JSONObject>()
+            for (i in 0 until 4) {
+                val data = post(cfg, model, anthropicResearchRequest(model, system, messages), retries, timeoutMs = researchTimeoutMs)
+                if (data.optString("stop_reason") == "refusal") throw AiException("Claude declined this request.")
+                val content = data.optJSONArray("content") ?: JSONArray()
+                for (k in 0 until content.length()) content.optJSONObject(k)?.let { all += it }
+                if (data.optString("stop_reason") != "pause_turn") break
+                messages.put(JSONObject().put("role", "assistant").put("content", content))
+            }
+            anthropicResearchReply(all)
+        }
+    }
+
+    /** Asks the model to research [text] on the web; falls back to the next model when one is busy. */
+    suspend fun research(cfg: AiConfig, system: String, text: String): ResearchReply {
+        val chosen = cfg.model.ifBlank { cfg.provider.defaultModel }
+        val order = (listOf(chosen) + fallbackModels(cfg.provider, chosen)).filterIndexed { i, m -> i == 0 || !isBusy(cfg.provider, m) }
+        var first: AiException? = null
+        for (model in order) {
+            val c = if (model == chosen) cfg else cfg.copy(model = model, effort = null)
+            try {
+                return researchOne(c, model, system, text, if (model == chosen) 2 else 1).copy(model = model)
+            } catch (e: AiException) {
+                if (e.status !in BUSY_STATUSES) throw e
+                busyUntil["${cfg.provider.id}:$model"] = System.currentTimeMillis() + BUSY_FOR_MS
+                if (first == null) first = e
+            }
+        }
+        throw first!!
     }
 
     sealed interface KeyTest {

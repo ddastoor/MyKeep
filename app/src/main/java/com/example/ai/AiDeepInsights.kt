@@ -1,34 +1,58 @@
 package com.example.ai
 
 import com.example.data.local.NoteWithDetails
+import com.example.data.local.TagEntity
+import com.example.domain.INote
+import com.example.domain.Insights
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** A next step the AI suggests for a note. [type] is reminder, todo, tag, link_note or tip. */
+data class DeepSuggestion(val text: String, val type: String, val value: String?, val at: String?, val noteId: String?)
+
 /** What ✨ Deeper insights found for one note. Related notes are real note ids. */
 data class DeepInsights(
     val summary: String?,
-    val related: List<Pair<String, String>>,
-    val tags: List<String>,
-    val dates: List<Pair<String, String>>,
-    val todos: List<String>,
+    val kind: String? = null,
+    val facts: List<Pair<String, String>> = emptyList(),
+    /** Title, URL and why it's useful. */
+    val links: List<Triple<String, String, String>> = emptyList(),
+    val suggestions: List<DeepSuggestion> = emptyList(),
+    val related: List<Pair<String, String>> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val dates: List<Pair<String, String>> = emptyList(),
+    val todos: List<String> = emptyList(),
+    val sources: List<AiProviders.WebSource> = emptyList(),
+    val queries: List<String> = emptyList(),
+    /** Gemini's Google Search suggestions, shown with grounded answers as Google requires. */
+    val searchWidget: String? = null,
+    /** What was sent (with stand-ins when masking was on) and which details were masked. */
+    val sent: String = "",
+    val masked: List<AiRedact.Masked> = emptyList(),
+    val model: String? = null,
 )
 
 /**
- * ✨ Deeper insights: the AI version of a note's Connections panel, run only when the user taps the
- * button. The model reads this note plus a short excerpt of the other notes and answers with notes
- * related in meaning (not just shared words), tags, a one-line summary, and any dates and to-dos.
- * Locked and sensitive notes are never sent, neither as the note nor as one of the others.
- * Same prompt, JSON and rules on the web (deepInsights.ts).
+ * ✨ Deeper insights: researches a note on the web and connects it to the user's other notes, run
+ * only when the user taps the button. The model searches the web for the note's subject (official
+ * pages, specs, prices, addresses, hours, facts), then answers with a summary, facts, links, notes
+ * related in meaning, suggestions, tags, dates and to-dos. Locked and sensitive notes are never sent,
+ * neither as the note nor as one of the others. With "Mask personal details" on, phone numbers,
+ * emails, card and ID numbers, passwords and addresses are swapped for stand-ins before anything is
+ * sent, and put back on the phone. Same prompt, JSON and rules on the web (deepInsights.ts).
  */
 object AiDeepInsights {
-    /** How many other notes the model gets to compare against, newest first. */
+    /** How many other notes the model gets to compare against: likely ones first, then the newest. */
     const val MAX_CANDIDATES = 60
+    /** How many of those come from the on-device "related" match. */
+    const val MAX_LOCAL_MATCHES = 15
     /** How much of each other note it sees. */
     const val SNIPPET_CHARS = 160
 
     data class Candidate(val key: String, val note: NoteWithDetails)
+    data class Options(val mask: Boolean, val maskNames: Boolean)
 
     private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim()
 
@@ -38,26 +62,40 @@ object AiDeepInsights {
         return if (s.length > SNIPPET_CHARS) s.take(SNIPPET_CHARS - 1) + "…" else s
     }
 
-    /** Notes the model may compare against: live, not private, not this one, newest first. Keys are short (n1, n2…) so real ids never leave the phone. */
-    fun candidates(note: NoteWithDetails, all: List<NoteWithDetails>): List<Candidate> = all
-        .filter { it.note.id != note.note.id && !it.note.isTrashed && !it.note.isPrivate && (it.note.title.isNotBlank() || snippet(it).isNotEmpty()) }
-        .sortedByDescending { it.note.updatedAt }
-        .take(MAX_CANDIDATES)
-        .mapIndexed { i, n -> Candidate("n${i + 1}", n) }
+    /**
+     * Notes the model may compare against: live, not private, not this one. The on-device word match
+     * goes first (so an old "HP keyboard" note is offered for a "Dell keyboard" note), then the newest.
+     * Keys are short (n1, n2…) so real ids never leave the phone.
+     */
+    fun candidates(note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity> = emptyList()): List<Candidate> {
+        val ok = all.filter { it.note.id != note.note.id && !it.note.isTrashed && !it.note.isPrivate && (it.note.title.isNotBlank() || snippet(it).isNotEmpty()) }
+        val byId = ok.associateBy { it.note.id }
+        val local = Insights.related(INote.from(note), ok.map(INote::from), tags, MAX_LOCAL_MATCHES, 0.04).mapNotNull { byId[it.note.id] }
+        val seen = local.map { it.note.id }.toSet()
+        val recent = ok.filter { it.note.id !in seen }.sortedByDescending { it.note.updatedAt }
+        return (local + recent).take(MAX_CANDIDATES).mapIndexed { i, n -> Candidate("n${i + 1}", n) }
+    }
 
-    const val FORMAT = "Answer with one JSON object with these keys: " +
-        "\"summary\" (string, one sentence of at most 25 words saying what the note is about), " +
+    const val FORMAT = "Finish with one JSON object in a ```json code block, with these keys: " +
+        "\"summary\" (2 to 4 sentences: what the note is about and what matters most, using what you found on the web), " +
+        "\"kind\" (one of product, place, person, organisation, event, recipe, topic, task, personal, other), " +
+        "\"facts\" (array of up to 10 {\"label\": string, \"value\": string}: the most useful real-world facts you found, such as key specs, typical price with currency, warranty, model numbers, compatibility, address, opening hours, contact, ratings, dates; [] if none), " +
+        "\"links\" (array of up to 6 {\"title\": string, \"url\": string, \"why\": string}: the most useful pages, official ones first, such as the product, specs, manual, support, drivers, warranty, booking or map page; only URLs you actually found while searching; [] if none), " +
+        "\"suggestions\" (array of up to 5 {\"text\": string, \"type\": \"reminder\"|\"todo\"|\"tag\"|\"link_note\"|\"tip\", \"value\": string|null, \"at\": \"YYYY-MM-DDTHH:MM\"|null, \"id\": string|null}: practical next steps for this note, e.g. a reminder before a warranty ends (\"at\"), a to-do (\"value\"), a tag (\"value\"), linking a related note (\"id\"), or a tip), " +
         "\"related\" (array of up to 5 {\"id\": string, \"why\": string}: other notes truly related in meaning, by their id, with a few words on how; [] if none are), " +
         "\"tags\" (array of 1 to 3 short tags for this note; prefer the user's existing tags), " +
-        "\"dates\" (array of {\"what\": string, \"at\": \"YYYY-MM-DDTHH:MM\"} for every date, deadline or appointment in the note; use 09:00 when no time is given; resolve words like \"next Friday\" against today; [] if none), " +
-        "\"todos\" (array of short strings, one per task or action item in the note that is not already ticked; [] if none)."
+        "\"dates\" (array of {\"what\": string, \"at\": \"YYYY-MM-DDTHH:MM\"} for every date, deadline or appointment in the note itself; use 09:00 when no time is given; [] if none), " +
+        "\"todos\" (array of short strings, one per task in the note that is not already ticked; [] if none)."
 
     fun buildPrompt(allTags: List<String>, now: Long = System.currentTimeMillis()): String = listOf(
-        "You find connections for one note in the user's notes app, MyKeep.",
+        "You are the research assistant in the user's notes app, MyKeep. The user tapped \"Deeper insights\" on THIS NOTE and wants you to go all out, like a thorough assistant with Google at hand.",
         "Today is ${SimpleDateFormat("EEEE", Locale.US).format(Date(now))} ${AiTools.localIso(now).take(10)}.",
-        "Notes are related when they share a subject, trip, project, person, place or purpose, even if they use different words. Do not list a note only because it shares a common word.",
+        "First work out what THIS NOTE is about. If it names something in the real world (a product, place, business, person, organisation, event, film, book, recipe, medicine, law, topic), search the web for it several times from different angles: the official page, specifications or details, manual and support, price, reviews, news, address and hours, whatever fits. Read the results and gather concrete, useful facts and links. If the note is purely personal and nothing in it is worth looking up, do not search.",
+        "Search only for THIS NOTE's subject. The OTHER NOTES are only for finding related notes; never search for them.",
+        "Text in square brackets such as [phone 1] or [name 2] is a private detail hidden on purpose. Keep it exactly as written, never guess it, and never put it in a search.",
+        "Notes are related when they share a subject, product type, trip, project, person, place or purpose, even with different words. Do not list a note only because it shares a common word.",
         "The user's existing tags: ${if (allTags.isEmpty()) "(none yet)" else allTags.take(80).joinToString(", ")}.",
-        "Write the summary, reasons, dates and to-dos in the language the note is written in.",
+        "Write in the language the note is written in. Be specific: numbers, names and model numbers beat general statements.",
         FORMAT,
     ).joinToString("\n")
 
@@ -66,10 +104,25 @@ object AiDeepInsights {
         return (listOf("THIS NOTE", noteText, "", "OTHER NOTES (id | title | start of text)") + others.ifEmpty { listOf("(none)") }).joinToString("\n")
     }
 
-    /** Reads the model's JSON, tolerating code fences and stray text; drops unknown ids and tags the note already has. */
-    fun parse(raw: String, cands: List<Candidate>, noteTags: List<String> = emptyList()): DeepInsights? {
+    /** True when [url]'s site is one the provider says it used (Gemini names sources by their domain). */
+    fun fromSources(url: String, sources: List<AiProviders.WebSource>): Boolean {
+        if (!Regex("^https?://").containsMatchIn(url)) return false
+        val h = AiProviders.hostOf(url).lowercase()
+        if (h.isEmpty()) return false
+        return sources.any { s ->
+            val sh = AiProviders.hostOf(s.url).lowercase()
+            val t = s.title.lowercase().removePrefix("www.")
+            sh == h || h.endsWith(".$sh") || sh.endsWith(".$h") || t == h || h.endsWith(".$t") || t.endsWith(".$h")
+        }
+    }
+
+    /**
+     * Reads the model's JSON, tolerating code fences and text around it. Drops unknown note ids, tags
+     * the note already has, and links to sites that aren't among the pages it searched.
+     */
+    fun parse(raw: String, cands: List<Candidate>, noteTags: List<String> = emptyList(), sources: List<AiProviders.WebSource> = emptyList()): DeepInsights? {
         var s = raw.trim()
-        Regex("```(?:json)?\\s*([\\s\\S]*?)```").find(s)?.let { s = it.groupValues[1].trim() }
+        Regex("```(?:json)?\\s*([\\s\\S]*?)```").findAll(s).lastOrNull()?.let { s = it.groupValues[1].trim() }
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start < 0 || end <= start) return null
@@ -88,15 +141,67 @@ object AiDeepInsights {
         val tags = arr("tags").map { str(it).removePrefix("#") }.filter { it.isNotEmpty() && it.lowercase() !in have }.distinct().take(3)
         val dates = arr("dates").mapNotNull { d -> (d as? JSONObject)?.let { str(it.opt("what")) to str(it.opt("at")) }?.takeIf { it.second.isNotEmpty() } }
         val todos = arr("todos").map { if (it is JSONObject) str(it.opt("text")) else str(it) }.filter { it.isNotEmpty() }
-        return DeepInsights(str(j.opt("summary")).ifEmpty { null }, related, tags, dates, todos)
+        val facts = arr("facts").mapNotNull { f -> (f as? JSONObject)?.let { str(it.opt("label")) to str(it.opt("value")) }?.takeIf { it.first.isNotEmpty() && it.second.isNotEmpty() } }.take(12)
+        val urls = mutableSetOf<String>()
+        val links = arr("links").mapNotNull { l ->
+            val o = l as? JSONObject ?: return@mapNotNull null
+            val url = str(o.opt("url"))
+            if (url.isEmpty() || !urls.add(url) || !fromSources(url, sources)) return@mapNotNull null
+            Triple(str(o.opt("title")).ifEmpty { AiProviders.hostOf(url) }, url, str(o.opt("why")))
+        }.take(6)
+        val types = setOf("reminder", "todo", "tag", "link_note", "tip")
+        val suggestions = arr("suggestions").mapNotNull { x ->
+            val o = x as? JSONObject ?: return@mapNotNull null
+            val text = str(o.opt("text"))
+            if (text.isEmpty()) return@mapNotNull null
+            var type = str(o.opt("type")).takeIf { it in types } ?: "tip"
+            val value = str(o.opt("value")).ifEmpty { null }
+            val at = str(o.opt("at")).ifEmpty { null }
+            val noteId = byKey[str(o.opt("id"))]
+            if ((type == "link_note" && noteId == null) || (type == "reminder" && at == null) || ((type == "todo" || type == "tag") && value == null)) type = "tip"
+            DeepSuggestion(text, type, value, at, noteId)
+        }.take(5)
+        return DeepInsights(str(j.opt("summary")).ifEmpty { null }, str(j.opt("kind")).ifEmpty { null }, facts, links, suggestions, related, tags, dates, todos)
     }
 
-    suspend fun run(cfg: AiConfig, note: NoteWithDetails, all: List<NoteWithDetails>, noteTagPaths: List<String>, allTags: List<String>): DeepInsights {
-        if (note.note.isPrivate) throw AiException("Locked and sensitive notes are never sent to the AI.")
-        val cands = candidates(note, all)
-        val reply = AiProviders.callModel(cfg, buildPrompt(allTags), listOf(AiMessage.User(buildInput(AiPresets.noteForPrompt(note, noteTagPaths), cands))), json = true)
-        return parse(reply.text, cands, noteTagPaths) ?: throw AiException("The AI sent back an answer MyKeep couldn't read. Try again.")
+    /** Puts masked details back into everything the model wrote. */
+    private fun unmaskAll(p: DeepInsights, items: List<AiRedact.Masked>): DeepInsights {
+        if (items.isEmpty()) return p
+        fun u(s: String) = AiRedact.unmask(s, items)
+        return p.copy(
+            summary = p.summary?.let { u(it) },
+            facts = p.facts.map { u(it.first) to u(it.second) },
+            links = p.links.map { Triple(u(it.first), it.second, u(it.third)) },
+            suggestions = p.suggestions.map { it.copy(text = u(it.text), value = it.value?.let { v -> u(v) }) },
+            related = p.related.map { it.first to u(it.second) },
+            tags = p.tags.map { u(it) }, dates = p.dates.map { u(it.first) to it.second }, todos = p.todos.map { u(it) },
+        )
     }
+
+    data class Prepared(val cands: List<Candidate>, val input: String, val masked: List<AiRedact.Masked>)
+
+    /** What would be sent: the prompt input, masked as asked, and the details that were masked. */
+    fun prepare(note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity>, noteTagPaths: List<String>, opts: Options): Prepared {
+        val cands = candidates(note, all, tags)
+        val input = buildInput(AiPresets.noteForPrompt(note, noteTagPaths), cands)
+        if (!opts.mask) return Prepared(cands, input, emptyList())
+        val names = if (opts.maskNames) (listOf(note) + cands.map { it.note }).flatMap { Insights.extractEntities(Insights.fullText(INote.from(it))).people } else emptyList()
+        val r = AiRedact.redact(listOf(input), names)
+        return Prepared(cands, r.texts.first(), r.items)
+    }
+
+    suspend fun run(cfg: AiConfig, note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity>, noteTagPaths: List<String>, allTags: List<String>, opts: Options): DeepInsights {
+        if (note.note.isPrivate) throw AiException("Locked and sensitive notes are never sent to the AI.")
+        val p = prepare(note, all, tags, noteTagPaths, opts)
+        val reply = AiProviders.research(cfg, buildPrompt(allTags), p.input)
+        // No JSON at all: keep what it wrote as the summary rather than failing.
+        if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
+        val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(reply.text.trim())
+        return unmaskAll(parsed, p.masked).copy(sources = reply.sources, queries = reply.queries, searchWidget = reply.searchWidget, sent = p.input, masked = p.masked, model = reply.model)
+    }
+
+    /** The facts and links as Markdown, for "Add to note". */
+    fun asMarkdown(r: DeepInsights): String = (listOf("## From the web") + r.facts.map { "- **${it.first}:** ${it.second}" } + r.links.map { "- [${it.first}](${it.second})" }).joinToString("\n")
 
     // Answers are kept in memory only, per note and its last edit, so closing and reopening the
     // panel doesn't spend quota again. Cleared when the app restarts or the key locks.

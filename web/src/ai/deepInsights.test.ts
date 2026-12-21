@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
-import { setFetchForTests } from './providers'
-import { MAX_CANDIDATES, buildDeepInput, buildDeepPrompt, candidates, parseDeep, runDeepInsights, snippet } from './deepInsights'
+import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, openaiResearchReply, setFetchForTests } from './providers'
+import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, candidates, fromSources, parseDeep, runDeepInsights, snippet } from './deepInsights'
 
 const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
+const off = { mask: false, maskNames: false }
 
 describe('Deeper insights', () => {
-  const me = newNote({ title: 'Goa trip', body: 'Flights booked for 12 March. Pay hotel deposit.', updatedAt: 10 })
+  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  const me = newNote({ title: 'Goa trip', body: 'Flights booked for 12 March. Pay hotel deposit. Call +91 98765 43210.', updatedAt: 10 })
   const beach = newNote({ title: 'Beach packing list', noteType: 'CHECKLIST', checklist: [newChecklistItem('Sunscreen'), newChecklistItem('Towel', { sortOrder: 1 })], updatedAt: 9 })
   const locked = newNote({ title: 'Passport number', body: 'X123', isLocked: true, updatedAt: 8 })
   const sensitive = newNote({ title: 'Bank', body: 'pin', sensitiveKey: 'k', updatedAt: 7 })
@@ -22,50 +24,86 @@ describe('Deeper insights', () => {
     expect(input).not.toContain('Passport')
   })
 
-  it('caps the candidates and their length', () => {
-    const many = Array.from({ length: MAX_CANDIDATES + 10 }, (_, i) => newNote({ title: `N${i}`, body: 'x'.repeat(500), updatedAt: i }))
-    const c = candidates(me, many)
+  it('offers word matches first, however old, then the newest notes', () => {
+    const dell = newNote({ title: 'Keyboard', body: 'Dell KB216 wired multimedia keyboard', updatedAt: 1000 })
+    const hp = newNote({ title: 'Hp keyboard', body: 'HP wired keyboard for the office', updatedAt: 1 })
+    const many = Array.from({ length: MAX_CANDIDATES + 10 }, (_, i) => newNote({ title: `N${i}`, body: `unrelated ${i} `.repeat(30), updatedAt: 100 + i }))
+    const c = candidates(dell, [dell, hp, ...many])
     expect(c).toHaveLength(MAX_CANDIDATES)
-    expect(c[0].note.title).toBe(`N${MAX_CANDIDATES + 9}`)
+    expect(c[0].note.id).toBe(hp.id)
     expect(snippet(many[0]).length).toBeLessThanOrEqual(160)
   })
 
-  it('reads the JSON, maps keys back to notes and drops unknown ids and tags already on the note', () => {
+  it('reads the JSON, maps keys back, keeps only links to sites it searched, and checks suggestions', () => {
     const c = candidates(me, [beach])
-    const r = parseDeep('```json\n{"summary":"Planning a Goa beach trip.","related":[{"id":"n1","why":"packing for it"},{"id":"n9","why":"?"},{"id":"n1","why":"dup"}],"tags":["#travel","Goa"],"dates":[{"what":"Flight","at":"2027-03-12T09:00"},{"what":"bad"}],"todos":["Pay hotel deposit",{"text":"Pack"}]}\n```', c, ['goa'])
-    expect(r).toEqual({
-      summary: 'Planning a Goa beach trip.',
-      related: [{ noteId: beach.id, why: 'packing for it' }],
-      tags: ['travel'],
-      dates: [{ what: 'Flight', at: '2027-03-12T09:00' }],
-      todos: ['Pay hotel deposit', 'Pack'],
-    })
+    const sources = [{ title: 'dell.com', url: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc' }]
+    const raw = 'Here is what I found.\n```json\n' + JSON.stringify({
+      summary: 'A Goa beach trip.', kind: 'event',
+      facts: [{ label: 'Flight', value: '12 March' }, { label: '', value: 'x' }],
+      links: [{ title: 'Dell support', url: 'https://www.dell.com/support', why: 'drivers' }, { title: 'Made up', url: 'https://example.org/fake' }],
+      suggestions: [{ text: 'Remind me', type: 'reminder', at: '2099-03-10T09:00' }, { text: 'Link packing', type: 'link_note', id: 'n1' }, { text: 'No date', type: 'reminder' }],
+      related: [{ id: 'n1', why: 'same trip' }, { id: 'n9' }], tags: ['#travel', 'Goa'], dates: [{ what: 'Flight', at: '2099-03-12T09:00' }], todos: ['Pay deposit'],
+    }) + '\n```'
+    const r = parseDeep(raw, c, ['goa'], sources)!
+    expect(r.summary).toBe('A Goa beach trip.')
+    expect(r.facts).toEqual([{ label: 'Flight', value: '12 March' }])
+    expect(r.links.map((l) => l.url)).toEqual(['https://www.dell.com/support'])
+    expect(r.suggestions.map((s) => s.type)).toEqual(['reminder', 'link_note', 'tip'])
+    expect(r.suggestions[1].noteId).toBe(beach.id)
+    expect(r.related).toEqual([{ noteId: beach.id, why: 'same trip' }])
+    expect(r.tags).toEqual(['travel'])
     expect(parseDeep('no json here', c)).toBeNull()
+    expect(fromSources('https://support.dell.com/x', [{ title: 'dell.com', url: 'https://redirect.example/1' }])).toBe(true)
+    expect(asMarkdown(r)).toBe('## From the web\n- **Flight:** 12 March\n- [Dell support](https://www.dell.com/support)')
   })
 
-  it('asks for JSON with the user\'s tags and today\'s date', () => {
+  it('reads web sources from each provider', () => {
+    const g = geminiResearchReply({ candidates: [{ content: { parts: [{ text: 'ok' }] }, groundingMetadata: { webSearchQueries: ['dell kb216 specs'], groundingChunks: [{ web: { uri: 'https://r/1', title: 'dell.com' } }], searchEntryPoint: { renderedContent: '<div>chips</div>' } } }] })
+    expect(g).toEqual({ text: 'ok', sources: [{ url: 'https://r/1', title: 'dell.com' }], queries: ['dell kb216 specs'], searchWidget: '<div>chips</div>' })
+    const o = openaiResearchReply({ output: [{ type: 'web_search_call', action: { type: 'search', query: 'kb216' } }, { type: 'message', content: [{ type: 'output_text', text: 'hi', annotations: [{ type: 'url_citation', url: 'https://dell.com/a', title: 'Dell' }] }] }] })
+    expect(o.sources).toEqual([{ url: 'https://dell.com/a', title: 'Dell' }])
+    expect(o.queries).toEqual(['kb216'])
+    const a = anthropicResearchReply([
+      { type: 'server_tool_use', name: 'web_search', input: { query: 'kb216' } },
+      { type: 'web_search_tool_result', content: [{ type: 'web_search_result', url: 'https://b.com', title: 'B' }, { type: 'web_search_result', url: 'https://a.com', title: 'A' }] },
+      { type: 'text', text: 'It has ', citations: [] }, { type: 'text', text: 'chiclet keys.', citations: [{ type: 'web_search_result_location', url: 'https://a.com', title: 'A' }] },
+    ])
+    expect(a.text).toBe('It has chiclet keys.')
+    expect(a.sources.map((s) => s.url)).toEqual(['https://a.com', 'https://b.com'])
+    expect(anthropicSearchTool('claude-opus-5-5').type).toBe('web_search_20260318')
+    expect(anthropicSearchTool('claude-3-haiku').type).toBe('web_search_20250305')
+  })
+
+  it('asks for web research with the user\'s tags and today\'s date', () => {
     const p = buildDeepPrompt(['travel', 'work'], new Date(2026, 11, 20).getTime())
     expect(p).toContain('2026-12-20')
     expect(p).toContain('travel, work')
-    expect(p).toContain('"related"')
+    expect(p).toContain('search the web')
+    expect(p).toContain('[phone 1]')
   })
 
   it('refuses a locked note before sending anything', async () => {
     let calls = 0
     setFetchForTests((async () => { calls++; return new Response('{}') }) as typeof fetch)
-    await expect(runDeepInsights(cfg, locked, [me], [], [])).rejects.toThrow(/never sent/)
+    await expect(runDeepInsights(cfg, locked, [me], [], [], [], off)).rejects.toThrow(/never sent/)
     expect(calls).toBe(0)
   })
 
-  it('sends one JSON request and returns the parsed answer', async () => {
+  it('sends one grounded request, masks personal details when asked, and puts them back', async () => {
     let body: any = null
     setFetchForTests((async (_u: unknown, init?: RequestInit) => {
       body = JSON.parse(String(init?.body))
-      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"summary":"Trip","related":[{"id":"n1","why":"same trip"}],"tags":[],"dates":[],"todos":[]}' }] } }] }), { status: 200 })
+      const json = { summary: 'Trip; call [phone 1] to confirm', related: [{ id: 'n1', why: 'same trip' }], tags: [], dates: [], todos: [], facts: [], links: [], suggestions: [] }
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n' + JSON.stringify(json) + '\n```' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://r/1', title: 'goa.gov.in' } }] } }] }), { status: 200 })
     }) as typeof fetch)
-    const r = await runDeepInsights(cfg, me, [me, beach, locked], [], [])
+    const r = await runDeepInsights(cfg, me, [me, beach, locked], [], [], [], { mask: true, maskNames: false })
     expect(r.related).toEqual([{ noteId: beach.id, why: 'same trip' }])
-    expect(body.generationConfig.responseMimeType).toBe('application/json')
+    expect(r.summary).toBe('Trip; call +91 98765 43210 to confirm')
+    expect(r.sources).toEqual([{ url: 'https://r/1', title: 'goa.gov.in' }])
+    expect(body.tools).toEqual([{ google_search: {} }])
+    expect(JSON.stringify(body)).not.toContain('98765')
+    expect(JSON.stringify(body)).toContain('[phone 1]')
     expect(JSON.stringify(body)).not.toContain('Passport')
+    expect(r.masked).toEqual([{ kind: 'phone', value: '+91 98765 43210', token: '[phone 1]' }])
   })
 })
