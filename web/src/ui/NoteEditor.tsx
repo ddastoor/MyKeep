@@ -145,6 +145,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       ? sensitive.detectSensitive([draft.title, draft.body, ...draft.checklist.map((c) => c.text)].join('\n')) : []),
     [aiReady, sensitiveHidden, draft.isTrashed, draft.isLocked, draft.sensitiveKey, draft.title, draft.body, draft.checklist])
   const [aiOpen, setAiOpen] = useState<null | { selection: { start: number; end: number; text: string } | null }>(null)
+  const [deepInsightsReq, setDeepInsightsReq] = useState(0)
+  const [pendingDeepRun, setPendingDeepRun] = useState(false)
   const [tableEdit, setTableEdit] = useState<null | { index: number | null; rows: string[][] }>(null)
   const settings = store.useStore((s) => s.settings)
   const syncState = useNoteSyncState(live)
@@ -858,7 +860,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
-          {!focus && !draft.isTrashed && <NoteInsights note={draft} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
+          {!focus && !draft.isTrashed && <NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
             ? { checklist: [...items, newChecklistItem(`[[${t}]]`, { sortOrder: items.length })] }
             : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined}
             onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} />}
@@ -954,6 +956,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
       {tools && <NoteToolsDialog note={draft} onClose={() => setTools(false)} beforeAction={() => save()} />}
       {aiOpen && <AiNoteDialog note={draft} selection={aiOpen.selection} onClose={() => setAiOpen(null)}
+        onDeepInsights={() => { setAiOpen(null); setFocus(false); setPendingDeepRun(true); setDeepInsightsReq((n) => n + 1) }}
         onApply={async ({ patch, label }) => {
           await save()
           await store.snapshotVersion(draftRef.current, 'Before AI')

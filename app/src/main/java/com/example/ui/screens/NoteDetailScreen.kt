@@ -360,6 +360,8 @@ private fun NoteDetailContent(
     var timerRunning by remember(noteId) { mutableStateOf(false) }
     var timerCompleted by remember(noteId) { mutableStateOf(false) }
     var showTextCleanup by remember(noteId) { mutableStateOf(false) }
+    var deepInsightsRequest by remember(noteId) { mutableIntStateOf(0) }
+    var pendingDeepRun by remember(noteId) { mutableStateOf(false) }
     var showReferencePicker by remember(noteId) { mutableStateOf(false) }
     var referenceNoteId by remember(noteId) { mutableStateOf<String?>(null) }
     var showReferenceInline by remember(noteId) { mutableStateOf(false) }
@@ -449,6 +451,15 @@ private fun NoteDetailContent(
     LaunchedEffect(mode) {
         if (mode == NoteInteractionMode.READ) {
             keyboard?.hide()
+        }
+    }
+
+    LaunchedEffect(deepInsightsRequest) {
+        if (deepInsightsRequest > 0) {
+            // Wait two frames for the expanded Insights panel to compose and measure before scrolling.
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.withFrameNanos { }
+            bodyScroll.animateScrollTo(bodyScroll.maxValue)
         }
     }
 
@@ -2043,6 +2054,8 @@ private fun NoteDetailContent(
                 onLinkNote = linkNote,
                 onAddTag = { tagId -> scope.launch { viewModel.repository.toggleTagOnNote(noteId, tagId, attach = true) } },
                 modifier = Modifier.padding(top = 8.dp),
+                hasDeepInsights = aiKeyState.configured && !currentDetails.note.isPrivate && !currentDetails.note.isTrashed,
+                externalOpenRequest = deepInsightsRequest,
                 deepInsights = {
                     val tagPathOf = { id: String -> com.example.ai.AiTools.tagPath(id, insightTags) }
                     val editable = !currentDetails.note.isTrashed
@@ -2077,6 +2090,8 @@ private fun NoteDetailContent(
                             },
                         ),
                         tags = insightTags,
+                        autoRun = pendingDeepRun,
+                        onAutoRunConsumed = { pendingDeepRun = false },
                     )
                 },
             )
@@ -2361,6 +2376,11 @@ private fun NoteDetailContent(
                 onAskAssistant = {
                     viewModel.askAiAbout(noteId, titleDraft)
                     onOpenAiAssistant()
+                },
+                onDeepInsights = {
+                    focusMode = false
+                    pendingDeepRun = true
+                    deepInsightsRequest += 1
                 },
                 onDismiss = { showAiSheet = false },
             )

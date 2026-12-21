@@ -786,3 +786,42 @@ test('Deeper insights dynamic content: zero clipping/overflow, automatic vertica
   await expect(bottomBtn).toBeVisible()
   await checkLayout(page, 'deep-insights-dense-scrolled')
 })
+
+test('Deeper insights is surfaced in Insights summary and top-bar AI dialog, auto-expands and runs cleanly', async ({ page }) => {
+  await fresh(page)
+  const answer = {
+    summary: 'Noise-cancelling headphones with 1-year standard warranty.',
+    kind: 'Product',
+    facts: [{ label: 'Warranty', value: '1 year limited' }],
+    links: [], suggestions: [], related: [], tags: [], dates: [], todos: [],
+  }
+  const sent = await mockGemini(page, [text(JSON.stringify(answer))])
+  await addKey(page)
+  await page.goto('./#/notes')
+  await newTextNote(page, 'Sony WH-1000XM5', 'Check warranty and earpad replacement options')
+  await card(page, 'Sony WH-1000XM5').click()
+
+  // Collapsed summary cues Deeper insights when an AI key is configured.
+  const summary = page.locator('[data-testid="note-insights"] > summary')
+  await expect(summary).toContainText('Deeper insights')
+
+  // Open top-bar ✨ AI dialog -> Deeper insights card is right at the top.
+  await page.getByTestId('editor-ai').click()
+  const deepBtn = page.getByTestId('ai-dialog-deep-insights')
+  await expect(deepBtn).toBeVisible()
+  await checkLayout(page, 'ai-dialog-with-deep-insights')
+
+  // Clicking it closes the dialog, expands Insights, and runs Deeper insights once.
+  await deepBtn.click()
+  await expect(page.getByTestId('ai-note-dialog')).toHaveCount(0)
+  await expect(page.getByTestId('deep-insights-result')).toContainText('1 year limited')
+  expect(sent.length).toBe(1)
+  await checkLayout(page, 'deep-insights-from-ai-dialog')
+
+  // Collapsing and re-expanding Insights keeps the cached result and does not fire another API call.
+  await summary.click()
+  await expect(page.getByTestId('deep-insights')).toHaveCount(0)
+  await summary.click()
+  await expect(page.getByTestId('deep-insights-result')).toContainText('1 year limited')
+  expect(sent.length).toBe(1)
+})

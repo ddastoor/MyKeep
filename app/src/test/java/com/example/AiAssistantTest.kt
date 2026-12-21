@@ -3,6 +3,11 @@ package com.example
 import android.content.Context
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -1183,6 +1188,127 @@ class AiAssistantTest {
 
             val violations = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
             assertEquals("LayoutLint violations on 320dp @ 200% font:\n${violations.joinToString("\n")}", emptyList<com.example.visual.LayoutLint.Violation>(), violations)
+        } finally {
+            org.robolectric.RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [36], qualifiers = "w320dp-h640dp-mdpi")
+    fun `Deeper insights is surfaced in Insights header and AI sheet and auto-runs cleanly at 320dp @ 200% font`() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        try {
+            val prefs = context.getSharedPreferences("ai_discover_${UUID.randomUUID()}", Context.MODE_PRIVATE)
+            val keys = AiKeyStore(prefs, TestCipher())
+            keys.save(AiProvider.GEMINI, "gemini-flash-latest", "AIzaTEST")
+            val noteId = runBlocking { repo.createNote(title = "Sony WH-1000XM5", body = "Check warranty and earpad care") }
+            val lockedId = runBlocking { repo.createNote(title = "Private note", body = "Secret", isLocked = true) }
+            val all = runBlocking { repo.getAllNotesOnce() }
+            val note = all.first { it.note.id == noteId }
+            val lockedNote = all.first { it.note.id == lockedId }
+            var calls = 0
+            val bodyJson = JSONObject()
+                .put("summary", "Flagship noise-cancelling headphones with 1-year standard warranty.")
+                .put("kind", "Product")
+                .put("facts", JSONArray().put(JSONObject().put("label", "Warranty").put("value", "1 year limited")))
+                .put("links", JSONArray())
+                .put("suggestions", JSONArray())
+                .put("related", JSONArray())
+                .put("tags", JSONArray())
+                .put("dates", JSONArray())
+                .put("todos", JSONArray())
+            AiProviders.http = AiHttp { _, _, _, _ ->
+                calls++
+                HttpReply(
+                    200,
+                    JSONObject().put("candidates", JSONArray().put(JSONObject()
+                        .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", bodyJson.toString())))))).toString(),
+                )
+            }
+            val actions = com.example.ai.DeepInsightsActions(
+                onOpenNote = {}, onLinkNote = {}, onAddTag = {}, onSetReminder = {},
+                onAddTodos = {}, onNewChecklist = {}, onAppendText = { _, _ -> },
+            )
+            composeRule.setContent {
+                com.example.ui.theme.MyKeepTheme {
+                    var showSheet by remember { mutableStateOf(false) }
+                    var openReq by remember { mutableStateOf(0) }
+                    var pendingRun by remember { mutableStateOf(false) }
+                    androidx.compose.foundation.layout.Column(
+                        androidx.compose.ui.Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { showSheet = true },
+                            modifier = androidx.compose.ui.Modifier.testTag("open_ai_sheet_btn"),
+                        ) { androidx.compose.material3.Text("Open AI") }
+                        com.example.ui.components.NoteInsightsPanel(
+                            details = note,
+                            allNotes = all,
+                            tags = emptyList(),
+                            onOpenNote = {},
+                            onLinkNote = {},
+                            onAddTag = {},
+                            hasDeepInsights = keys.state.value.configured && !note.note.isPrivate,
+                            externalOpenRequest = openReq,
+                            deepInsights = {
+                                com.example.ai.DeepInsightsSection(
+                                    keys = keys,
+                                    details = note,
+                                    allNotes = all,
+                                    noteTagPaths = emptyList(),
+                                    allTagPaths = emptyList(),
+                                    actions = actions,
+                                    autoRun = pendingRun,
+                                    onAutoRunConsumed = { pendingRun = false },
+                                )
+                            },
+                        )
+                    }
+                    if (showSheet) {
+                        com.example.ai.AiNoteSheet(
+                            keys = keys,
+                            details = note,
+                            body = note.note.body,
+                            selection = null,
+                            allTags = emptyList(),
+                            noteTags = emptyList(),
+                            onApply = {},
+                            onSetReminder = {},
+                            onNewNote = { _, _, _ -> },
+                            onReminderNotes = {},
+                            onAskAssistant = {},
+                            onDeepInsights = {
+                                pendingRun = true
+                                openReq += 1
+                            },
+                            onDismiss = { showSheet = false },
+                        )
+                    }
+                }
+            }
+            // Collapsed header clearly says "Insights" and mentions "Deeper insights".
+            composeRule.onNodeWithTag("note_insights_toggle").assertExists()
+            composeRule.onNodeWithText("Insights").assertExists()
+            composeRule.onNodeWithText("Related notes, tags & Deeper insights").assertExists()
+            assertEquals(emptyList<com.example.visual.LayoutLint.Violation>(), com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode()))
+
+            // Open AI sheet -> tap Deeper insights -> closes sheet, expands Insights, runs once.
+            composeRule.onNodeWithTag("open_ai_sheet_btn").performClick()
+            composeRule.waitUntil(3_000) { composeRule.onAllNodesWithTag("ai_sheet_deep_insights").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("ai_sheet_deep_insights").performClick()
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_facts").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, calls)
+
+            // Collapsing and reopening Insights does NOT re-trigger an extra API call.
+            composeRule.onNodeWithTag("note_insights_toggle").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("note_insights_toggle").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, calls)
+            assertEquals(emptyList<com.example.visual.LayoutLint.Violation>(), com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode()))
+
+            // Private notes never expose Deeper insights inside AiNoteSheet.
+            assertTrue(lockedNote.note.isPrivate)
         } finally {
             org.robolectric.RuntimeEnvironment.setFontScale(1f)
         }

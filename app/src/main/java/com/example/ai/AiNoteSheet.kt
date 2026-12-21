@@ -86,6 +86,7 @@ fun AiNoteSheet(
     /** Each found date as its own note with a reminder (bills, medicines, services), so several can ring. */
     onReminderNotes: (List<Pair<String, Long>>) -> Unit,
     onAskAssistant: () -> Unit,
+    onDeepInsights: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val keyState by keys.state.collectAsState()
@@ -172,6 +173,45 @@ fun AiNoteSheet(
                 when {
                     !keyState.unlocked -> AiUnlockCard(keys)
                     r == null -> {
+                        if (selected == null && onDeepInsights != null && !details.note.isPrivate && !details.note.isTrashed) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = job == null) {
+                                        onDismiss()
+                                        onDeepInsights()
+                                    }
+                                    .testTag("ai_sheet_deep_insights"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        AiIcon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Deeper insights",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                        Text(
+                                            "Research this note on the web: facts, links, next steps and related notes",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         presets.groupBy { it.group }.toSortedMap().forEach { (group, list) ->
                           Text(group.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
                           list.forEach { p ->

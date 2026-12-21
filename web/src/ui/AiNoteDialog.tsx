@@ -27,11 +27,13 @@ export interface AiApply {
   label: string
 }
 
-export function AiNoteDialog({ note, selection, onApply, onClose }: {
+export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose }: {
   note: Note
   /** The selected part of the text, when the user selected some before tapping ✨. */
   selection: { start: number; end: number; text: string } | null
   onApply: (a: AiApply) => Promise<void>
+  /** Opens and runs Deeper insights for this whole note. */
+  onDeepInsights?: () => void
   onClose: () => void
 }) {
   const ai = vault.useAiState()
@@ -142,6 +144,15 @@ export function AiNoteDialog({ note, selection, onApply, onClose }: {
   return (
     <Dialog title={<span className="ai-title"><Icon name="sparkle" /> AI{selection ? ' · selected text' : ''}</span>} onClose={() => { controller.current?.abort(); onClose() }} wide testId="ai-note-dialog" footer={footer}>
       {!ai.unlocked ? <AiUnlock compact /> : !result ? <>
+        {!selection && onDeepInsights && !note.isLocked && !note.sensitiveKey && !note.isTrashed && (
+          <button type="button" className="ai-deep-banner" disabled={busy} data-testid="ai-dialog-deep-insights" onClick={onDeepInsights}>
+            <Icon name="sparkle" size={18} />
+            <span className="ai-deep-banner-text">
+              <b>Deeper insights</b>
+              <span>Research this note on the web: facts, links, next steps and related notes</span>
+            </span>
+          </button>
+        )}
         {PRESET_GROUPS.map((g) => {
           const list = presets.filter((p) => p.group === g)
           if (!list.length) return null

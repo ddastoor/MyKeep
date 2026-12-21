@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -189,7 +190,7 @@ fun CoverDialog(details: NoteWithDetails, onPick: (String?) -> Unit, onDismiss: 
 }
 
 /**
- * Connections for the open note: related notes (with "Link it"), people, places, dates and other
+ * Insights for the open note: related notes (with "Link it"), people, places, dates and other
  * things it mentions, and tags similar notes use; with an AI key, ✨ Deeper insights on top.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -202,18 +203,41 @@ fun NoteInsightsPanel(
     onLinkNote: ((String) -> Unit)?,
     onAddTag: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Whether Deeper insights is available for this note (AI key configured and note not private). */
+    hasDeepInsights: Boolean = false,
+    /** Increment to expand the panel programmatically (e.g. from the top-bar ✨ AI menu). */
+    externalOpenRequest: Int = 0,
     /** ✨ Deeper insights, shown first when the panel is open (only with an AI key). */
     deepInsights: (@Composable () -> Unit)? = null,
 ) {
     var open by rememberSaveable(details.note.id) { mutableStateOf(false) }
+    var handledOpenReq by remember(details.note.id) { mutableIntStateOf(0) }
+    LaunchedEffect(externalOpenRequest) {
+        if (externalOpenRequest > handledOpenReq) {
+            handledOpenReq = externalOpenRequest
+            open = true
+        }
+    }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         modifier = modifier.fillMaxWidth().testTag("note_insights"),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { open = !open }.testTag("note_insights_toggle")) {
-                Text("Connections", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { open = !open }.testTag("note_insights_toggle"),
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text("Insights", style = MaterialTheme.typography.titleSmall)
+                    if (!open && !details.note.isPrivate) {
+                        Text(
+                            if (hasDeepInsights) "Related notes, tags & Deeper insights" else "Related notes, tags and mentions",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
             }
             if (!open) return@Column

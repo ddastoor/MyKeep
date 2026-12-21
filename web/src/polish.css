@@ -229,3 +229,15 @@ a.btn { text-decoration: none; }
   background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: 13px; line-height: 1.5;
   max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+
+.ai-deep-banner {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left;
+  padding: 12px 14px; margin-bottom: 10px; border-radius: 14px; border: 1px solid var(--outline-subtle);
+  background: var(--secondary-container); color: var(--on-secondary-container);
+  font: inherit; cursor: pointer;
+}
+.ai-deep-banner:hover, .ai-deep-banner:focus-visible { border-color: var(--primary); }
+.ai-deep-banner .icon { flex: none; margin-top: 2px; }
+.ai-deep-banner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.ai-deep-banner-text b { font-weight: 600; }
+.ai-deep-banner-text span { font-size: 13px; line-height: 1.4; opacity: 0.9; }

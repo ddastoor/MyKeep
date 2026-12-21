@@ -96,6 +96,9 @@ fun DeepInsightsSection(
     allTagPaths: List<String>,
     actions: DeepInsightsActions,
     tags: List<TagEntity> = emptyList(),
+    /** When true, starts Deeper insights once (e.g. opened from the ✨ AI menu) and calls [onAutoRunConsumed]. */
+    autoRun: Boolean = false,
+    onAutoRunConsumed: () -> Unit = {},
 ) {
     val keyState by keys.state.collectAsState()
     if (!keyState.configured || details.note.isPrivate) return
@@ -138,6 +141,12 @@ fun DeepInsightsSection(
     }
     // Unlocking from here carries straight on with the request.
     LaunchedEffect(wantUnlock, keyState.unlocked) { if (wantUnlock && keyState.unlocked) run() }
+    LaunchedEffect(autoRun) {
+        if (autoRun) {
+            onAutoRunConsumed()
+            if (result == null && !busy) run()
+        }
+    }
 
     @Composable
     fun MaskControls() {

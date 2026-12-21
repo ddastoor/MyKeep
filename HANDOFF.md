@@ -4,12 +4,11 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.61.0** (six new everyday productivity tools shipped 1:1 on
-Android and web — Open Tasks inbox, Inline Quick Calculator & Unit Converter, Copy Formatted rich
-HTML clipboard, Built-in Focus/Pomodoro Timer, Side-by-Side Reference Note, and One-Tap Text Cleanup
-Utilities + AI `text_cleanup` actions; zero DB/sync schema changes; full headless Android + Wear + Web +
-Playwright suites verified on Ubuntu 26.04.1 LTS). All backlog items are complete; remaining items are
-owner-only real-device and Google Cloud Console checks (see §9.5).
+State at latest update: **main is at v1.61.1** (surfaced **Deeper insights** directly in the top-bar
+✨ AI menu and aligned the collapsible **Insights** panel label & cue across Android and web, on top
+of the six everyday productivity tools shipped in v1.61.0; zero DB/sync schema changes; full headless
+Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS). All backlog items are
+complete; remaining items are owner-only real-device and Google Cloud Console checks (see §9.5).
 
 ---
 

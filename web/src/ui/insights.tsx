@@ -398,24 +398,39 @@ const ENTITY_LABELS: [keyof Entities, string][] = [
 ]
 
 /** Related notes (with "link it"), suggested tags and what the note mentions; ✨ Deeper insights with an AI key. */
-export function NoteInsights({ note, onInsertLink, onPatch }: {
+export function NoteInsights({ note, onInsertLink, onPatch, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
   note: Note
   onInsertLink?: (title: string) => void
   /** Saves a change to the note through the editor, as one version; absent when the note can't be edited. */
   onPatch?: (patch: Partial<Note>, label: string) => Promise<void>
+  /** Increment to expand the panel and scroll it into view (e.g. from the top-bar ✨ AI dialog). */
+  openRequest?: number
+  /** When true, runs Deeper insights once when open and notifies [onAutoRunConsumed]. */
+  autoRun?: boolean
+  onAutoRunConsumed?: () => void
 }) {
+  const ai = vault.useAiState()
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
   const [open, setOpen] = useState(false)
+  const detailsRef = useRef<HTMLDetailsElement>(null)
+  const handledOpenRef = useRef(0)
+  useEffect(() => {
+    if (openRequest > handledOpenRef.current) {
+      handledOpenRef.current = openRequest
+      setOpen(true)
+      requestAnimationFrame(() => detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    }
+  }, [openRequest])
   const related = useMemo(() => (open ? relatedNotes(note, notes, tags) : []), [open, note, notes, tags])
   const tagSuggestions = useMemo(() => (open ? suggestTags(note, notes, tags) : []), [open, note, notes, tags])
   const entities = useMemo(() => (open ? extractEntities(fullText(note)) : null), [open, note])
   if (note.isLocked || note.sensitiveKey) return null
   return (
-    <details className="insights" data-testid="note-insights" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary><Icon name="hub" size={18} />Insights: related notes, tags and mentions</summary>
+    <details ref={detailsRef} className="insights" data-testid="note-insights" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary><Icon name="hub" size={18} /><span>{ai.sealed ? 'Insights: related notes, tags & Deeper insights' : 'Insights: related notes, tags and mentions'}</span></summary>
       {open && <>
-        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} />
+        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
         <div className="insights-sec">
           <strong>Related notes</strong>
           {related.length === 0 ? <p className="muted small">No similar notes found.</p> : (
@@ -459,7 +474,7 @@ export function NoteInsights({ note, onInsertLink, onPatch }: {
  * and to-dos, plus the sources it used and what was sent. Optional masking of personal details.
  * Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
  */
-function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void> }) {
+function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
   const ai = vault.useAiState()
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
@@ -497,6 +512,12 @@ function DeepInsightsSection({ note, onInsertLink, onPatch }: { note: Note; onIn
   }
   // Unlocking from here carries straight on with the request.
   useEffect(() => { if (wantUnlock && ai.unlocked) void run() }, [wantUnlock, ai.unlocked]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (autoRun) {
+      onAutoRunConsumed?.()
+      if (!result && !busy) void run()
+    }
+  }, [autoRun]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!ai.sealed) return null
   const byId = new Map(notes.map((n) => [n.id, n]))
