@@ -1937,6 +1937,8 @@ private fun NoteDetailContent(
                         keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck),
                         modifier = Modifier.fillMaxWidth(),
                         onSelectionChange = { bodySelection = it },
+                        currentNoteTitle = titleDraft,
+                        checklistTexts = checklistDraft.map { it.text },
                         slashTemplates = slashTemplates.map { t ->
                             t.name to (listOf(t.defaultBody.trim()) + viewModel.repository.decodeChecklist(t.defaultChecklistJson).map { "- [ ] ${it.text}" })
                                 .filter { it.isNotBlank() }.joinToString("\n")
@@ -2022,7 +2024,11 @@ private fun NoteDetailContent(
             }
 
             // Note links and backlinks
-            val outgoingLinks = remember(currentDetails, allNotes) { NoteLinks.outgoingLinks(currentDetails, allNotes) }
+            val liveNoteDetails = currentDetails.copy(
+                note = currentDetails.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft),
+                checklistItems = checklistDraft,
+            )
+            val outgoingLinks = remember(liveNoteDetails, allNotes) { NoteLinks.outgoingLinks(liveNoteDetails, allNotes) }
             val backlinks = remember(currentDetails.note.id, currentDetails.note.title, allNotes) {
                 NoteLinks.backlinks(currentDetails.note.id, currentDetails.note.title, allNotes)
             }
@@ -2036,18 +2042,34 @@ private fun NoteDetailContent(
             // Related notes, things the note mentions and suggested tags
             val insightTags by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
             val linkNote: (String) -> Unit = { title ->
-                val link = "[[$title]]"
-                if (mode == NoteInteractionMode.EDIT) {
+                val checklistTexts = checklistDraft.map { it.text }
+                val updated = NoteLinks.appendLinkIfMissing(bodyDraft, checklistTexts, title, titleDraft)
+                if (updated == null) {
+                    viewModel.emitMessage("Already linked")
+                } else if (mode == NoteInteractionMode.EDIT) {
                     pushUndoState()
-                    bodyDraft = if (bodyDraft.isBlank()) link else bodyDraft.trimEnd() + "\n" + link
+                    bodyDraft = updated
                 } else {
+                    // Optimistically reflect the link immediately so rapid double-taps can't duplicate it.
+                    bodyDraft = updated
                     scope.launch {
-                        viewModel.repository.updateNote(noteId) { n -> n.copy(body = if (n.body.isBlank()) link else n.body.trimEnd() + "\n" + link) }
+                        val latest = viewModel.repository.getNoteOnce(noteId)
+                        val latestChecklist = (latest?.sortedChecklist ?: currentDetails.sortedChecklist).map { it.text }
+                        val latestBody = latest?.note?.body ?: currentDetails.note.body
+                        val latestTitle = latest?.note?.title ?: currentDetails.note.title
+                        if (NoteLinks.alreadyLinked(latestBody, latestChecklist, title, latestTitle)) {
+                            viewModel.emitMessage("Already linked")
+                        } else {
+                            viewModel.repository.updateNote(noteId) { n ->
+                                val nextBody = NoteLinks.appendLinkIfMissing(n.body, latestChecklist, title, n.title)
+                                if (nextBody != null) n.copy(body = nextBody) else n
+                            }
+                        }
                     }
                 }
             }
             com.example.ui.components.NoteInsightsPanel(
-                details = currentDetails,
+                details = liveNoteDetails,
                 allNotes = allNotes,
                 tags = insightTags,
                 onOpenNote = ::openNoteById,
@@ -2061,7 +2083,7 @@ private fun NoteDetailContent(
                     val editable = !currentDetails.note.isTrashed
                     com.example.ai.DeepInsightsSection(
                         keys = viewModel.aiKeys,
-                        details = currentDetails.copy(note = currentDetails.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft), checklistItems = checklistDraft),
+                        details = liveNoteDetails,
                         allNotes = allNotes,
                         noteTagPaths = currentDetails.tags.map { tagPathOf(it.id) },
                         allTagPaths = insightTags.map { tagPathOf(it.id) }.distinct().sorted(),

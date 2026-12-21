@@ -101,6 +101,59 @@ class NoteFeaturesLogicTest {
         assertTrue(NoteLinks.renameLinks(untouched, "a", "b") === untouched)
     }
 
+    @Test
+    fun `prevents duplicate links across body, checklist, casing, whitespace and self-links`() {
+        val body = "Check [[Grocery  List]] before driving."
+        val items = listOf("Bring [[Packing List]]")
+
+        assertTrue(NoteLinks.hasLink(body, "grocery list"))
+        assertTrue(NoteLinks.hasLink(body, "  GROCERY   LIST  "))
+        assertTrue(!NoteLinks.hasLink(body, "Hardware store"))
+        assertTrue(!NoteLinks.hasLink(body, "   "))
+
+        assertEquals(setOf("grocery list", "packing list"), NoteLinks.linkedTitleKeys(body, items))
+
+        // Duplicate in body, duplicate in checklist, self-link, and blank target are all rejected.
+        assertTrue(NoteLinks.alreadyLinked(body, items, "GROCERY LIST", currentTitle = "Weekend plan"))
+        assertTrue(NoteLinks.alreadyLinked(body, items, "packing  list", currentTitle = "Weekend plan"))
+        assertTrue(NoteLinks.alreadyLinked(body, items, "weekend   plan", currentTitle = "Weekend plan"))
+        assertTrue(NoteLinks.alreadyLinked(body, items, "   ", currentTitle = "Weekend plan"))
+        assertTrue(!NoteLinks.alreadyLinked(body, items, "Goa hotel", currentTitle = "Weekend plan"))
+
+        // appendLinkIfMissing adds once and refuses duplicates / self-links / blanks.
+        assertNull(NoteLinks.appendLinkIfMissing(body, items, "grocery list", "Weekend plan"))
+        assertNull(NoteLinks.appendLinkIfMissing(body, items, "Packing List", "Weekend plan"))
+        assertNull(NoteLinks.appendLinkIfMissing(body, items, "Weekend plan", "Weekend plan"))
+        assertNull(NoteLinks.appendLinkIfMissing(body, items, "", "Weekend plan"))
+        assertEquals(
+            "Check [[Grocery  List]] before driving.\n[[Goa hotel]]",
+            NoteLinks.appendLinkIfMissing(body, items, "  Goa hotel  ", "Weekend plan"),
+        )
+        assertEquals(
+            "Related: [[Goa hotel]]",
+            NoteLinks.appendLinkIfMissing("", emptyList(), "Goa hotel", "Weekend plan", prefix = "Related: "),
+        )
+
+        // Autocomplete suggestions omit already-linked notes.
+        val all = listOf(
+            note("1", "Weekend plan"),
+            note("2", "Grocery List"),
+            note("3", "Goa hotel"),
+            note("4", "Garden notes"),
+        )
+        val excluded = NoteLinks.linkedTitleKeys(body, items) + NoteLinks.normalize("Weekend plan")
+        assertEquals(
+            listOf("3", "4"),
+            NoteLinks.suggestions("g", all, excludeNoteId = "1", excludeTitles = excluded).map { it.note.id },
+        )
+        assertTrue(NoteLinks.suggestions("grocery", all, excludeNoteId = "1", excludeTitles = excluded).isEmpty())
+
+        // Outgoing links deduplicate manually typed repeats and exclude self-links.
+        val messy = note("1", "Weekend plan", body = "[[Goa hotel]] and [[goa  hotel]] and [[Weekend plan]]")
+        val outgoing = NoteLinks.outgoingLinks(messy, all)
+        assertEquals(listOf("Goa hotel"), outgoing.map { it.target })
+    }
+
     // ---- Smart dates ----
 
     @Test

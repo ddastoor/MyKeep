@@ -121,6 +121,9 @@ fun DeepInsightsSection(
     val mask = keyState.maskPersonal
     val activeProvider = keyState.provider
     val activeModel = keyState.model.ifBlank { activeProvider?.defaultModel.orEmpty() }
+    val linkedKeys = remember(details) {
+        com.example.domain.NoteLinks.linkedTitleKeys(details.note.body, details.checklistItems.map { it.text })
+    }
 
     fun run(unmasked: Boolean = false) {
         val cfg = keys.config()
@@ -185,10 +188,10 @@ fun DeepInsightsSection(
     }
 
     @Composable
-    fun DoneMark(tag: String? = null) {
+    fun DoneMark(tag: String? = null, label: String = "Done") {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = if (tag != null) Modifier.testTag(tag) else Modifier) {
             Icon(Icons.Default.Check, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp))
-            Text("Done", style = MaterialTheme.typography.bodySmall)
+            Text(label, style = MaterialTheme.typography.bodySmall)
         }
     }
 
@@ -312,8 +315,13 @@ fun DeepInsightsSection(
                                 }
                                 s.type == "todo" && s.value != null && actions.onAddTodos != null -> TextButton(onClick = { actions.onAddTodos.invoke(listOf(s.value)); done += key }) { Text("Add to-do") }
                                 s.type == "tag" && s.value != null -> TextButton(onClick = { actions.onAddTag(s.value); done += key }) { Text("Add tag ${s.value}") }
-                                s.type == "link_note" && target != null && target.note.title.isNotBlank() && actions.onLinkNote != null ->
-                                    TextButton(onClick = { actions.onLinkNote.invoke(target.note.title.trim()); done += key }) { Text("Link ${target.note.title.trim()}") }
+                                s.type == "link_note" && target != null && target.note.title.isNotBlank() && actions.onLinkNote != null -> {
+                                    if (com.example.domain.NoteLinks.normalize(target.note.title) in linkedKeys) {
+                                        DoneMark("deep_sug_linked_${target.note.id}", "Linked")
+                                    } else {
+                                        TextButton(onClick = { actions.onLinkNote.invoke(target.note.title.trim()); done += key }) { Text("Link ${target.note.title.trim()}") }
+                                    }
+                                }
                                 else -> {}
                             }
                         }
@@ -332,7 +340,14 @@ fun DeepInsightsSection(
                                 if (why.isNotBlank()) Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                             }
                             val link = actions.onLinkNote
-                            if (link != null && n.note.title.isNotBlank()) TextButton(onClick = { link(n.note.title.trim()) }) { Text("Link it") }
+                            val relKey = "rel:$id"
+                            val alreadyLinked = n.note.title.isNotBlank() &&
+                                (relKey in done || com.example.domain.NoteLinks.normalize(n.note.title) in linkedKeys)
+                            if (alreadyLinked) {
+                                DoneMark("deep_related_linked_$id", "Linked")
+                            } else if (link != null && n.note.title.isNotBlank()) {
+                                TextButton(onClick = { link(n.note.title.trim()); done += relKey }) { Text("Link it") }
+                            }
                         }
                     }
                 }

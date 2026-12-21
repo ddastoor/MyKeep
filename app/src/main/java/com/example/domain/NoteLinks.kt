@@ -27,6 +27,50 @@ object NoteLinks {
         details.checklistItems.forEach { append('\n').append(it.text) }
     }
 
+    /** True when [text] already contains a `[[...]]` link matching [targetTitle]. */
+    fun hasLink(text: String, targetTitle: String): Boolean {
+        val key = normalize(targetTitle)
+        if (key.isEmpty()) return false
+        return extractLinkTargets(text).any { normalize(it) == key }
+    }
+
+    /** Normalized set of link targets already written across [body] and [checklistTexts]. */
+    fun linkedTitleKeys(body: String, checklistTexts: List<String> = emptyList()): Set<String> =
+        extractLinkTargets((listOf(body) + checklistTexts).joinToString("\n")).map(::normalize).toSet()
+
+    /**
+     * True when [targetTitle] cannot be added as a new link: blank, matches [currentTitle]
+     * (self-link), or is already linked in [body] or [checklistTexts].
+     */
+    fun alreadyLinked(
+        body: String,
+        checklistTexts: List<String>,
+        targetTitle: String,
+        currentTitle: String = "",
+    ): Boolean {
+        val key = normalize(targetTitle)
+        if (key.isEmpty()) return true
+        if (currentTitle.isNotBlank() && normalize(currentTitle) == key) return true
+        return key in linkedTitleKeys(body, checklistTexts)
+    }
+
+    /**
+     * Appends `[[targetTitle]]` (with optional [prefix]) to [body], or returns null if the note
+     * already links to [targetTitle], [targetTitle] matches [currentTitle], or [targetTitle] is blank.
+     */
+    fun appendLinkIfMissing(
+        body: String,
+        checklistTexts: List<String>,
+        targetTitle: String,
+        currentTitle: String = "",
+        prefix: String = "",
+    ): String? {
+        val trimmed = targetTitle.trim()
+        if (alreadyLinked(body, checklistTexts, trimmed, currentTitle)) return null
+        val link = "${prefix}[[$trimmed]]"
+        return if (body.isBlank()) link else body.trimEnd() + "\n" + link
+    }
+
     /** Notes that links may point to: not trashed and with a title. */
     private fun linkableNotes(allNotes: List<NoteWithDetails>): List<NoteWithDetails> =
         allNotes.filter { !it.note.isTrashed && it.note.title.isNotBlank() }
@@ -46,10 +90,13 @@ object NoteLinks {
     data class OutgoingLink(val target: String, val note: NoteWithDetails?)
 
     /** Links written in [details], each resolved to its note or null when no note has that title. */
-    fun outgoingLinks(details: NoteWithDetails, allNotes: List<NoteWithDetails>): List<OutgoingLink> =
-        extractLinkTargets(linkableText(details))
+    fun outgoingLinks(details: NoteWithDetails, allNotes: List<NoteWithDetails>): List<OutgoingLink> {
+        val selfKey = normalize(details.note.title)
+        return extractLinkTargets(linkableText(details))
+            .filter { selfKey.isEmpty() || normalize(it) != selfKey }
             .map { OutgoingLink(it, resolve(it, allNotes)) }
             .filter { it.note?.note?.id != details.note.id }
+    }
 
     /** Notes that link to [noteTitle], most recently edited first. */
     fun backlinks(noteId: String, noteTitle: String, allNotes: List<NoteWithDetails>): List<NoteWithDetails> {
@@ -103,10 +150,12 @@ object NoteLinks {
         allNotes: List<NoteWithDetails>,
         excludeNoteId: String?,
         limit: Int = 6,
+        /** Normalized titles already linked in the current note, omitted to prevent duplicate links. */
+        excludeTitles: Set<String> = emptySet(),
     ): List<NoteWithDetails> {
         val key = normalize(query)
         val candidates = linkableNotes(allNotes)
-            .filter { it.note.id != excludeNoteId }
+            .filter { it.note.id != excludeNoteId && normalize(it.note.title) !in excludeTitles }
             .distinctBy { normalize(it.note.title) }
         val ranked = if (key.isEmpty()) {
             candidates.sortedByDescending { it.note.updatedAt }

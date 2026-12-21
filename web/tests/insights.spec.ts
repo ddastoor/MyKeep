@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { card, fresh, shot } from './helpers'
+import { card, checkLayout, fresh, shot } from './helpers'
 
 // Knowledge and insight features: Ask MyKeep, related notes, graph, dashboard, habits, stats, map, search.
 
@@ -54,6 +54,58 @@ test('a note shows related notes, tag suggestions and mentions', async ({ page }
   await expect(page.getByTestId('entities')).toContainText('₹25,000')
   await page.locator('.editor-scroll').evaluate((el) => el.scrollTo({ top: el.scrollHeight }))
   await shot(page, info, 'insights_note_panel')
+})
+
+test('prevents duplicate and self note links from Insights and autocomplete', async ({ page }) => {
+  await fresh(page)
+  await seed(page)
+
+  // Router setup already links [[Home wifi]]: Home wifi appears in Links, not as a linkable suggestion.
+  await card(page, 'Router setup').click()
+  await expect(page.locator('.links-box')).toContainText('Home wifi')
+  await page.locator('[data-testid="note-insights"] > summary').click()
+  await expect(page.getByTestId('related-notes').getByRole('button', { name: 'Link it' })).toHaveCount(0)
+  await page.getByTestId('editor-back').click()
+
+  // Goa trip is not yet linked to Goa hotel: clicking "Link it" adds [[Goa hotel]] once, removes it from Related notes, and shows it in Links.
+  await card(page, 'Goa trip').click()
+  await page.locator('[data-testid="note-insights"] > summary').click()
+  await expect(page.getByTestId('related-notes')).toContainText('Goa hotel')
+  await page.getByTestId('related-notes').getByRole('button', { name: 'Link it' }).click()
+  await expect(page.locator('.links-box')).toContainText('Goa hotel')
+  await expect(page.getByTestId('related-notes').getByRole('button', { name: 'Link it' })).toHaveCount(0)
+  await checkLayout(page, 'insights after linking related note')
+
+  // Switch to EDIT mode and confirm [[Goa hotel]] was inserted once and cannot be duplicated via [[ autocomplete or formatting bar.
+  await page.getByTestId('mode-edit').click()
+  const body = page.getByTestId('editor-body')
+  const val = await body.inputValue()
+  expect(val.match(/\[\[Goa hotel]]/g)).toHaveLength(1)
+
+  await body.fill(`${val}\n[[Goa hotel`)
+  await expect(page.getByTestId('link-already-linked')).toContainText('Already linked')
+  await expect(page.locator('.suggest button', { hasText: 'Goa hotel' })).toHaveCount(0)
+
+  // Typing the current note's own title prevents self-linking.
+  await body.fill(`${val}\n[[Goa trip`)
+  await expect(page.getByTestId('link-already-linked')).toContainText('This is the current note')
+
+  // Unlinked notes are still offered in autocomplete.
+  await body.fill(`${val}\n[[Home`)
+  await expect(page.locator('.suggest button', { hasText: 'Home wifi' })).toBeVisible()
+
+  // Formatting bar "Note link" chip refuses to wrap an already-linked title.
+  const withPlain = `${val}\nGoa hotel`
+  await body.fill(withPlain)
+  await body.evaluate((el: HTMLTextAreaElement) => {
+    const start = el.value.lastIndexOf('Goa hotel')
+    el.focus()
+    el.setSelectionRange(start, start + 'Goa hotel'.length)
+  })
+  await page.locator('.format-bar').getByRole('button', { name: 'Note link' }).click()
+  await expect(page.getByText('Already linked')).toBeVisible()
+  expect((await body.inputValue()).match(/\[\[Goa hotel]]/g)).toHaveLength(1)
+  await checkLayout(page, 'editor duplicate link autocomplete')
 })
 
 test('search: exact phrase, in:all and suggestions', async ({ page }) => {

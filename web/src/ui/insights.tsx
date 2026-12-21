@@ -10,6 +10,7 @@ import {
   fullText, habitDays, habitGrid, habitStats, isHabit, mapPoints, moveCard, noteStats, noteTitle, project, randomNote, relatedNotes,
   resurfacedNote, suggestTags, visibleTiles, type AskResult, type DashboardCard, type Entities, type NoteStats,
 } from '../domain/insights'
+import { linkedTitleKeys, normalizeTitle } from '../domain/notes'
 import { Icon } from './Icon'
 import { Dialog, formatWhen, go, openNote } from './common'
 import { freshNotes } from './NoteEditor'
@@ -424,6 +425,7 @@ export function NoteInsights({ note, onInsertLink, onPatch, openRequest = 0, aut
     }
   }, [openRequest])
   const related = useMemo(() => (open ? relatedNotes(note, notes, tags) : []), [open, note, notes, tags])
+  const linkedKeys = useMemo(() => (open ? linkedTitleKeys(note) : new Set<string>()), [open, note])
   const tagSuggestions = useMemo(() => (open ? suggestTags(note, notes, tags) : []), [open, note, notes, tags])
   const entities = useMemo(() => (open ? extractEntities(fullText(note)) : null), [open, note])
   if (note.isLocked || note.sensitiveKey) return null
@@ -435,13 +437,19 @@ export function NoteInsights({ note, onInsertLink, onPatch, openRequest = 0, aut
         <div className="insights-sec">
           <strong>Related notes</strong>
           {related.length === 0 ? <p className="muted small">No similar notes found.</p> : (
-            <ul className="dash-list" data-testid="related-notes">{related.map((r) => (
-              <li key={r.note.id}>
-                <button type="button" className="md-note-link" onClick={() => openNote(r.note.id)}>{noteTitle(r.note)}</button>
-                <span className="muted small"> · {r.reasons.join(', ')}</span>
-                {onInsertLink && r.note.title.trim() && <button type="button" className="btn text sm" onClick={() => onInsertLink(r.note.title.trim())}>Link it</button>}
-              </li>
-            ))}</ul>
+            <ul className="dash-list" data-testid="related-notes">{related.map((r) => {
+              const title = r.note.title.trim()
+              const already = !!title && linkedKeys.has(normalizeTitle(title))
+              return (
+                <li key={r.note.id}>
+                  <button type="button" className="md-note-link" onClick={() => openNote(r.note.id)}>{noteTitle(r.note)}</button>
+                  <span className="muted small"> · {r.reasons.join(', ')}</span>
+                  {onInsertLink && title && (already
+                    ? <span className="muted small" data-testid="related-linked" style={{ marginLeft: 6 }}><Icon name="check" size={14} /> Linked</span>
+                    : <button type="button" className="btn text sm" onClick={() => onInsertLink(title)}>Link it</button>)}
+                </li>
+              )
+            })}</ul>
           )}
         </div>
         {tagSuggestions.length > 0 && (
@@ -524,6 +532,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
 
   if (!ai.sealed) return null
   const byId = new Map(notes.map((n) => [n.id, n]))
+  const linkedKeys = linkedTitleKeys(note)
   const related = result?.related.filter((r) => byId.has(r.noteId)) ?? []
   const mark = (k: string) => setDone((d) => new Set(d).add(k))
   const appendText = async (text: string, label: string, key: string) => {
@@ -629,7 +638,11 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
                 : ms && ms > Date.now() ? <button type="button" className="btn text sm" onClick={() => void setReminder(ms, key)}><Icon name="alarm" size={14} />Remind me {fmt(ms)}</button>
                 : s.type === 'todo' && s.value && onPatch ? <button type="button" className="btn text sm" onClick={() => void addTodos([s.value!], key)}>Add to-do</button>
                 : s.type === 'tag' && s.value ? <button type="button" className="btn text sm" onClick={() => void addTag(s.value!, key)}>Add tag {s.value}</button>
-                : s.type === 'link_note' && target?.title.trim() && onInsertLink ? <button type="button" className="btn text sm" onClick={() => { onInsertLink(target.title.trim()); mark(key) }}>Link {target.title.trim()}</button>
+                : s.type === 'link_note' && target?.title.trim() && onInsertLink ? (
+                  linkedKeys.has(normalizeTitle(target.title))
+                    ? <span className="muted small" data-testid="deep-sug-linked"><Icon name="check" size={14} /> Linked</span>
+                    : <button type="button" className="btn text sm" onClick={() => { onInsertLink(target.title.trim()); mark(key) }}>Link {target.title.trim()}</button>
+                )
                 : null
               return <li key={key} className="small">{s.text} {action}</li>
             })}</ul>
@@ -639,11 +652,16 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
             <span className="muted small">Related in meaning</span>
             <ul className="dash-list" data-testid="deep-related">{related.map((r) => {
               const n = byId.get(r.noteId)!
+              const title = n.title.trim()
+              const relKey = `rel:${n.id}`
+              const already = done.has(relKey) || (!!title && linkedKeys.has(normalizeTitle(title)))
               return (
                 <li key={r.noteId}>
                   <button type="button" className="md-note-link" onClick={() => openNote(n.id)}>{noteTitle(n)}</button>
                   {r.why && <span className="muted small"> · {r.why}</span>}
-                  {onInsertLink && n.title.trim() && <button type="button" className="btn text sm" onClick={() => onInsertLink(n.title.trim())}>Link it</button>}
+                  {onInsertLink && title && (already
+                    ? <span className="muted small" data-testid="deep-related-linked" style={{ marginLeft: 6 }}><Icon name="check" size={14} /> Linked</span>
+                    : <button type="button" className="btn text sm" onClick={() => { onInsertLink(title); mark(relKey) }}>Link it</button>)}
                 </li>
               )
             })}</ul>

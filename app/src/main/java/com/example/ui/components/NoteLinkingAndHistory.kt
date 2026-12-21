@@ -95,6 +95,10 @@ fun LinkingBodyField(
     slashTemplates: List<Pair<String, String>> = emptyList(),
     /** Told where the selection is, e.g. so ✨ AI can work on just the selected text. */
     onSelectionChange: ((TextRange) -> Unit)? = null,
+    /** Title of the current note, so self-links are prevented in `[[` autocomplete. */
+    currentNoteTitle: String = "",
+    /** Checklist item texts in the same note, so notes linked there aren't offered again. */
+    checklistTexts: List<String> = emptyList(),
 ) {
     var field by rememberSyncedFieldValue(value)
     if (onSelectionChange != null) {
@@ -115,12 +119,20 @@ fun LinkingBodyField(
     val linkQuery = remember(field) {
         if (field.selection.collapsed) NoteLinks.activeLinkQuery(field.text, field.selection.end) else null
     }
-    val suggestions = remember(linkQuery, allNotes) {
-        linkQuery?.let { NoteLinks.suggestions(it.query, allNotes, excludeNoteId = currentNoteId) }.orEmpty()
+    val linkedTitles = remember(field.text, checklistTexts) {
+        NoteLinks.linkedTitleKeys(field.text, checklistTexts)
+    }
+    val excludedTitles = remember(linkedTitles, currentNoteTitle) {
+        val selfKey = NoteLinks.normalize(currentNoteTitle)
+        if (selfKey.isEmpty()) linkedTitles else linkedTitles + selfKey
+    }
+    val suggestions = remember(linkQuery, allNotes, excludedTitles) {
+        linkQuery?.let { NoteLinks.suggestions(it.query, allNotes, excludeNoteId = currentNoteId, excludeTitles = excludedTitles) }.orEmpty()
     }
 
     fun complete(title: String) {
         val q = linkQuery ?: return
+        if (NoteLinks.alreadyLinked(field.text, checklistTexts, title, currentNoteTitle)) return
         val completion = NoteLinks.complete(field.text, field.selection.end, q, title)
         field = TextFieldValue(completion.text, TextRange(completion.cursor))
         onValueChange(completion.text)
@@ -148,6 +160,8 @@ fun LinkingBodyField(
             LinkSuggestionPanel(
                 query = linkQuery.query,
                 suggestions = suggestions,
+                linkedTitles = linkedTitles,
+                currentNoteTitle = currentNoteTitle,
                 onPick = ::complete,
             )
         } else if (slashQuery != null) {
@@ -173,6 +187,8 @@ fun LinkingBodyField(
 private fun LinkSuggestionPanel(
     query: String,
     suggestions: List<NoteWithDetails>,
+    linkedTitles: Set<String> = emptySet(),
+    currentNoteTitle: String = "",
     onPick: (String) -> Unit,
 ) {
     Surface(
@@ -206,8 +222,25 @@ private fun LinkSuggestionPanel(
                 }
             }
             val trimmed = query.trim()
-            val exact = suggestions.any { NoteLinks.normalize(it.note.title) == NoteLinks.normalize(trimmed) }
-            if (trimmed.isNotEmpty() && !exact) {
+            val normTrimmed = NoteLinks.normalize(trimmed)
+            val exact = suggestions.any { NoteLinks.normalize(it.note.title) == normTrimmed }
+            val isSelf = trimmed.isNotEmpty() && currentNoteTitle.isNotBlank() && normTrimmed == NoteLinks.normalize(currentNoteTitle)
+            val isDuplicate = trimmed.isNotEmpty() && normTrimmed in linkedTitles
+            if (isSelf) {
+                Text(
+                    text = "This is the current note",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("link_already_linked"),
+                )
+            } else if (isDuplicate) {
+                Text(
+                    text = "Already linked to “$trimmed”",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("link_already_linked"),
+                )
+            } else if (trimmed.isNotEmpty() && !exact) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

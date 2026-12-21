@@ -158,6 +158,56 @@ class NoteFeaturesUiTest {
     }
 
     @Test
+    fun `already-linked notes cannot be linked twice from Insights or autocomplete`() {
+        val hotelId = runBlocking {
+            repository.createNote(title = "Goa hotel", body = "Beach hotel booking confirmation for Goa flights")
+        }
+        val tripId = runBlocking {
+            repository.createNote(title = "Goa trip", body = "Flights to Goa and beach hotel booking")
+        }
+        runBlocking { repository.createNote(title = "Garden plan", body = "Tomatoes and herbs") }
+
+        launchApp(openNoteId = tripId)
+        waitForTag("note_insights_toggle")
+        composeRule.onNodeWithTag("note_insights_toggle").performScrollTo().performClick()
+        waitForTag("related_$hotelId")
+
+        // First tap links the related note once, removes it from Related notes, and adds it to Links.
+        composeRule.onNodeWithText("Link it").performScrollTo().performClick()
+        waitForTag("outgoing_link_Goa hotel")
+        composeRule.waitUntil(4_000L) {
+            composeRule.onAllNodesWithTag("related_$hotelId").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onAllNodesWithText("Link it").fetchSemanticsNodes().let { assertEquals(0, it.size) }
+
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(tripId)?.note?.body }?.contains("[[Goa hotel]]") == true
+        }
+        val savedAfterFirst = runBlocking { repository.getNoteOnce(tripId)!!.note.body }
+        assertEquals(1, Regex("""\[\[Goa hotel]]""").findAll(savedAfterFirst).count())
+
+        // In EDIT mode, typing [[Goa hotel shows "Already linked" and hides it from suggestions.
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_body_input")
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("$savedAfterFirst\n[[Goa hotel")
+        waitForTag("link_already_linked")
+        composeRule.onNodeWithTag("link_already_linked").assertTextContains("Already linked to “Goa hotel”")
+        composeRule.onNodeWithTag("link_suggestion_new").assertDoesNotExist()
+        composeRule.onAllNodesWithTag("link_suggestion_0").fetchSemanticsNodes().let { assertEquals(0, it.size) }
+
+        // Typing the current note's own title prevents self-linking.
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("$savedAfterFirst\n[[Goa trip")
+        waitForTag("link_already_linked")
+        composeRule.onNodeWithTag("link_already_linked").assertTextContains("This is the current note")
+        composeRule.onNodeWithTag("link_suggestion_new").assertDoesNotExist()
+
+        // Unlinked notes are still suggested normally.
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("$savedAfterFirst\n[[Gar")
+        waitForTag("link_suggestion_0")
+        composeRule.onNodeWithTag("link_suggestion_0").assertTextContains("Garden plan")
+    }
+
+    @Test
     fun `focus mode edits the note full screen with a live word count`() {
         val id = runBlocking { repository.createNote(title = "", body = "") }
         launchApp(openNoteId = id)

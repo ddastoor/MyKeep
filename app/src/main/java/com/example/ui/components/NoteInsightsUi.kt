@@ -251,15 +251,29 @@ fun NoteInsightsPanel(
             val related = remember(me, inotes, tags) { Insights.related(me, inotes, tags) }
             val entities = remember(me) { Insights.extractEntities(Insights.fullText(me)) }
             val suggested = remember(me, inotes, tags) { Insights.suggestTags(me, inotes, tags) }
+            val linkedKeys = remember(details) {
+                com.example.domain.NoteLinks.linkedTitleKeys(details.note.body, details.checklistItems.map { it.text })
+            }
             Text("Related notes", style = MaterialTheme.typography.labelLarge)
             if (related.isEmpty()) Text("No similar notes yet.", style = MaterialTheme.typography.bodySmall)
             related.forEach { r ->
+                val isAlreadyLinked = r.note.title.isNotBlank() &&
+                    com.example.domain.NoteLinks.normalize(r.note.title) in linkedKeys
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().testTag("related_${r.note.id}")) {
                     Column(Modifier.weight(1f).clickable { onOpenNote(r.note.id) }.padding(vertical = 4.dp)) {
                         Text(Insights.noteTitle(r.note), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(r.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    if (onLinkNote != null && r.note.title.isNotBlank()) TextButton(onClick = { onLinkNote(r.note.title) }) { Text("Link it") }
+                    if (isAlreadyLinked) {
+                        Text(
+                            "Linked",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp).testTag("related_linked_${r.note.id}"),
+                        )
+                    } else if (onLinkNote != null && r.note.title.isNotBlank()) {
+                        TextButton(onClick = { onLinkNote(r.note.title) }) { Text("Link it") }
+                    }
                 }
             }
             if (!entities.isEmpty) {

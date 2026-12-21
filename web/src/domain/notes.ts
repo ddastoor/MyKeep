@@ -164,7 +164,40 @@ export function extractLinkTargets(text: string): string[] {
   return out
 }
 
-const linkableText = (n: Note) => [n.body, ...n.checklist.map((c) => c.text)].join('\n')
+const linkableText = (n: Pick<Note, 'body' | 'checklist'>) => [n.body, ...n.checklist.map((c) => c.text)].join('\n')
+
+/** Normalized set of link targets already written across [note]'s body and checklist items. */
+export function linkedTitleKeys(note: Pick<Note, 'body' | 'checklist'>): Set<string> {
+  return new Set(extractLinkTargets(linkableText(note)).map(normalizeTitle))
+}
+
+/** True when [text] already contains a `[[...]]` link matching [targetTitle]. */
+export function hasNoteLink(text: string, targetTitle: string): boolean {
+  const key = normalizeTitle(targetTitle)
+  return !!key && extractLinkTargets(text).some((t) => normalizeTitle(t) === key)
+}
+
+/**
+ * True when [targetTitle] cannot be added as a new link on [note]: blank, matches [note.title]
+ * (self-link), or is already linked in [note.body] or [note.checklist].
+ */
+export function noteAlreadyLinks(note: Pick<Note, 'title' | 'body' | 'checklist'>, targetTitle: string): boolean {
+  const key = normalizeTitle(targetTitle)
+  if (!key) return true
+  if (note.title.trim() && normalizeTitle(note.title) === key) return true
+  return linkedTitleKeys(note).has(key)
+}
+
+/**
+ * Appends `[[targetTitle]]` (with optional [prefix]) to [note.body], or returns null when already
+ * linked, blank, or matching [note.title].
+ */
+export function appendLinkIfMissing(note: Pick<Note, 'title' | 'body' | 'checklist'>, targetTitle: string, prefix = ''): string | null {
+  const trimmed = targetTitle.trim()
+  if (noteAlreadyLinks(note, trimmed)) return null
+  const link = `${prefix}[[${trimmed}]]`
+  return note.body.trim() ? `${note.body.replace(/\s+$/, '')}\n\n${link}` : link
+}
 
 export function resolveLink(target: string, notes: Note[]): Note | null {
   const key = normalizeTitle(target)
@@ -173,7 +206,11 @@ export function resolveLink(target: string, notes: Note[]): Note | null {
 }
 
 export function outgoingLinks(note: Note, notes: Note[]): { target: string; note: Note | null }[] {
-  return extractLinkTargets(linkableText(note)).map((t) => ({ target: t, note: resolveLink(t, notes) })).filter((l) => l.note?.id !== note.id)
+  const selfKey = normalizeTitle(note.title)
+  return extractLinkTargets(linkableText(note))
+    .filter((t) => !selfKey || normalizeTitle(t) !== selfKey)
+    .map((t) => ({ target: t, note: resolveLink(t, notes) }))
+    .filter((l) => l.note?.id !== note.id)
 }
 
 export function backlinks(note: Note, notes: Note[]): Note[] {
@@ -198,12 +235,12 @@ export function activeLinkQuery(text: string, cursor: number): { start: number; 
   return { start: open, query: typed }
 }
 
-export function linkSuggestions(query: string, notes: Note[], excludeId: string | null, limit = 6): Note[] {
+export function linkSuggestions(query: string, notes: Note[], excludeId: string | null, limit = 6, excludeTitles?: Set<string>): Note[] {
   const key = normalizeTitle(query)
   const seen = new Set<string>()
   const cands = notes.filter((n) => !n.isTrashed && n.title.trim() && n.id !== excludeId && !isPrivate(n)).filter((n) => {
     const k = normalizeTitle(n.title)
-    if (seen.has(k)) return false
+    if (seen.has(k) || excludeTitles?.has(k)) return false
     seen.add(k)
     return true
   })

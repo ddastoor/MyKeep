@@ -4,12 +4,14 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.61.4** (fixed Google Drive sync getting stuck on "Syncing…"
-over cellular data via explicit OkHttp/web timeouts, marking notes Synced before bounded media sync,
-resolving Android account email via `/oauth2/v3/userinfo`, and fixing the syncing button label; builds
-on v1.61.3 resilient Deeper insights JSON parsing, v1.61.2 backup-key fallback & Android unlock flow,
-v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity tools; zero DB/sync
-schema changes; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.61.5** (prevented duplicate and self `[[note links]]` across
+Android and web — in `[[` autocomplete, Related notes, Deeper insights, the web Note link chip, and
+write-layer double-tap guards, checking both body and checklist items case-/whitespace-insensitively
+and enabling one-tap **Link it** in READ mode on web to match Android; builds on v1.61.4 Drive sync
+timeout fixes, v1.61.3 resilient Deeper insights JSON parsing, v1.61.2 backup-key fallback & Android
+unlock flow, v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity tools;
+zero DB/sync schema changes; full headless Android + Wear + Web + Playwright suites verified on Ubuntu
+26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

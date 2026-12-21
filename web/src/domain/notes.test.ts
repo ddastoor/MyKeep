@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { classifyAisle, AISLES, findDuplicates, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, activeLinkQuery, diffLines } from './notes'
+import {
+  classifyAisle, AISLES, findDuplicates, mergeNotes, nextResetAfter, parseRecurrence, renameLinks,
+  activeLinkQuery, diffLines, hasNoteLink, linkedTitleKeys, noteAlreadyLinks, appendLinkIfMissing,
+  linkSuggestions, outgoingLinks, normalizeTitle,
+} from './notes'
 import { parseSmartDate } from './smartDate'
 import { newChecklistItem, newNote } from '../model'
 
@@ -36,6 +40,48 @@ describe('domain ports', () => {
     expect(renameLinks('see [[Old  title]] and [[x]]', 'old title', 'New')).toBe('see [[New]] and [[x]]')
     expect(activeLinkQuery('go to [[Gro', 11)).toEqual({ start: 6, query: 'Gro' })
     expect(activeLinkQuery('done [[a]] ', 11)).toBeNull()
+  })
+  it('prevents duplicate and self note links across body and checklist', () => {
+    const note = newNote({
+      id: 'plan',
+      title: 'Weekend plan',
+      body: 'See [[Grocery  List]] before shopping.',
+      checklist: [newChecklistItem('Bring [[Packing List]]')],
+    })
+    expect(hasNoteLink(note.body, 'grocery list')).toBe(true)
+    expect(hasNoteLink(note.body, '  GROCERY   LIST  ')).toBe(true)
+    expect(hasNoteLink(note.body, 'Hardware')).toBe(false)
+    expect(hasNoteLink(note.body, '   ')).toBe(false)
+
+    expect([...linkedTitleKeys(note)].sort()).toEqual(['grocery list', 'packing list'])
+
+    expect(noteAlreadyLinks(note, 'GROCERY LIST')).toBe(true)
+    expect(noteAlreadyLinks(note, 'packing  list')).toBe(true)
+    expect(noteAlreadyLinks(note, 'weekend   plan')).toBe(true)
+    expect(noteAlreadyLinks(note, '   ')).toBe(true)
+    expect(noteAlreadyLinks(note, 'Goa hotel')).toBe(false)
+
+    expect(appendLinkIfMissing(note, 'grocery list', 'Related: ')).toBeNull()
+    expect(appendLinkIfMissing(note, 'Packing List', 'Related: ')).toBeNull()
+    expect(appendLinkIfMissing(note, 'Weekend plan', 'Related: ')).toBeNull()
+    expect(appendLinkIfMissing(note, '', 'Related: ')).toBeNull()
+    expect(appendLinkIfMissing(note, '  Goa hotel  ', 'Related: ')).toBe(
+      'See [[Grocery  List]] before shopping.\n\nRelated: [[Goa hotel]]',
+    )
+    expect(appendLinkIfMissing(newNote({ title: 'Empty' }), 'Goa hotel', 'Related: ')).toBe('Related: [[Goa hotel]]')
+
+    const all = [
+      note,
+      newNote({ id: 'g', title: 'Grocery List' }),
+      newNote({ id: 'h', title: 'Goa hotel' }),
+      newNote({ id: 'd', title: 'Garden notes' }),
+    ]
+    const excluded = new Set([...linkedTitleKeys(note), normalizeTitle(note.title)])
+    expect(linkSuggestions('g', all, 'plan', 6, excluded).map((n) => n.id)).toEqual(['h', 'd'])
+    expect(linkSuggestions('grocery', all, 'plan', 6, excluded)).toEqual([])
+
+    const messy = newNote({ id: 'plan', title: 'Weekend plan', body: '[[Goa hotel]] and [[goa  hotel]] and [[Weekend plan]]' })
+    expect(outgoingLinks(messy, all).map((l) => l.target)).toEqual(['Goa hotel'])
   })
   it('understands natural dates', () => {
     const now = new Date(2026, 11, 18, 10, 0).getTime() // Fri 10:00

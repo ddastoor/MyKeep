@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import * as store from '../store'
 import * as db from '../db'
 import { isPrivate, newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
-import { activeLinkQuery, backlinks, linkSuggestions, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
+import { activeLinkQuery, appendLinkIfMissing, backlinks, linkedTitleKeys, linkSuggestions, normalizeTitle, noteAlreadyLinks, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
 import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
 import { Markdown } from './Markdown'
@@ -503,7 +503,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const typed = (prev: string, next: string) => (settings.autoCapitalize ? autoCapitalize(prev, next) : next)
 
   const linkQuery = mode === 'edit' ? activeLinkQuery(draft.body, cursor) : null
-  const suggestions = linkQuery ? linkSuggestions(linkQuery.query, allNotes, id) : []
+  const linkedTitles = useMemo(() => linkedTitleKeys(draft), [draft.body, draft.checklist])
+  const excludedTitles = useMemo(() => {
+    const selfKey = normalizeTitle(draft.title)
+    if (!selfKey) return linkedTitles
+    const s = new Set(linkedTitles)
+    s.add(selfKey)
+    return s
+  }, [linkedTitles, draft.title])
+  const suggestions = linkQuery ? linkSuggestions(linkQuery.query, allNotes, id, 6, excludedTitles) : []
+  const typedAlreadyLinked = !!linkQuery?.query.trim() && linkedTitles.has(normalizeTitle(linkQuery.query))
+  const typedIsSelf = !!linkQuery?.query.trim() && !!draft.title.trim() && normalizeTitle(linkQuery.query) === normalizeTitle(draft.title)
   const smart = mode === 'edit' && draft.reminderTimeMillis == null ? firstSmartDate(`${draft.title}\n${draft.body}`) : null
   const openLink = (title: string) => {
     const target = resolveLink(title, allNotes)
@@ -778,8 +788,10 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                     }
                   }} />
                 {slash.node}
-                {!slash.open && suggestions.length > 0 && linkQuery && (
+                {!slash.open && linkQuery && (suggestions.length > 0 || typedAlreadyLinked || typedIsSelf) && (
                   <div className="suggest" role="listbox" aria-label="Link to a note">
+                    {typedIsSelf && <div className="muted small" style={{ padding: '6px 12px' }} data-testid="link-already-linked">This is the current note</div>}
+                    {!typedIsSelf && typedAlreadyLinked && <div className="muted small" style={{ padding: '6px 12px' }} data-testid="link-already-linked">Already linked</div>}
                     {suggestions.map((n, i) => (
                       <button key={n.id} type="button" className={i === 0 ? 'on' : ''} onMouseDown={(e) => {
                         e.preventDefault()
@@ -860,9 +872,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
-          {!focus && !draft.isTrashed && <NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={editable ? (t) => void commit(draft.noteType === 'CHECKLIST'
-            ? { checklist: [...items, newChecklistItem(`[[${t}]]`, { sortOrder: items.length })] }
-            : { body: `${draft.body.replace(/\s+$/, '')}${draft.body.trim() ? '\n\n' : ''}Related: [[${t}]]` }, { recordVersion: true, label: 'Linked a related note' }) : undefined}
+          {!focus && !draft.isTrashed && <NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={!draft.isTrashed ? (t) => {
+            const cur = draftRef.current
+            if (noteAlreadyLinks(cur, t)) { store.toast('Already linked'); return }
+            if (cur.noteType === 'CHECKLIST') {
+              const curItems = sortedChecklist(cur)
+              void commit({ checklist: [...curItems, newChecklistItem(`[[${t.trim()}]]`, { sortOrder: curItems.length })] }, { recordVersion: true, label: 'Linked a related note' })
+            } else {
+              const nextBody = appendLinkIfMissing(cur, t, 'Related: ')
+              if (nextBody != null) void commit({ body: nextBody }, { recordVersion: true, label: 'Linked a related note' })
+            }
+          } : undefined}
             onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} />}
           <p className="note-stats" data-testid="note-stats">{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.characters} character{stats.characters === 1 ? '' : 's'} · {stats.readingMinutes < 1 ? 'under a minute' : `${stats.readingMinutes} min`} to read</p>
         </div>
@@ -886,7 +906,15 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             </button>
             <button type="button" className="chip" onClick={() => wrapSelection('- ', '', true)}>Bullet</button>
             <button type="button" className="chip" onClick={() => wrapSelection('- [ ] ', '', true)}>Task</button>
-            <button type="button" className="chip" onClick={() => wrapSelection('[[', ']]')}>Note link</button>
+            <button type="button" className="chip" onClick={() => {
+              const el = bodyRef.current
+              const selected = el ? el.value.slice(el.selectionStart, el.selectionEnd).trim() : ''
+              if (selected && noteAlreadyLinks(draftRef.current, selected)) {
+                store.toast('Already linked')
+                return
+              }
+              wrapSelection('[[', ']]')
+            }}>Note link</button>
           </div>
         )}
 

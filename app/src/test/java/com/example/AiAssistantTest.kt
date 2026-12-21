@@ -966,12 +966,13 @@ class AiAssistantTest {
             .put("tags", JSONArray().put("Travel"))
             .put("dates", JSONArray().put(JSONObject().put("what", "Flights").put("at", "2099-03-12T09:00")))
             .put("todos", JSONArray().put("Pay the hotel deposit")).toString()))
+        val linked = mutableListOf<String>()
         val tags = mutableListOf<String>()
         val reminders = mutableListOf<Long>()
         val todos = mutableListOf<List<String>>()
         val appended = mutableListOf<String>()
         val actions = com.example.ai.DeepInsightsActions(
-            onOpenNote = {}, onLinkNote = {}, onAddTag = { tags += it }, onSetReminder = { reminders += it },
+            onOpenNote = {}, onLinkNote = { linked += it }, onAddTag = { tags += it }, onSetReminder = { reminders += it },
             onAddTodos = { todos += it }, onNewChecklist = {}, onAppendText = { t, _ -> appended += t },
         )
         composeRule.setContent {
@@ -998,6 +999,9 @@ class AiAssistantTest {
         composeRule.onNodeWithText("Plans for a beach trip to Goa.").assertExists()
         composeRule.onNodeWithTag("deep_facts").assertExists()
         composeRule.onNodeWithTag("deep_related_$beach").assertExists()
+        composeRule.onNodeWithText("Link it").performScrollTo().performClick()
+        composeRule.onNodeWithTag("deep_related_linked_$beach").assertExists()
+        composeRule.onNodeWithText("Link it").assertDoesNotExist()
         composeRule.onNodeWithTag("deep_add_all").performScrollTo().performClick()
         composeRule.onNodeWithTag("deep_add_all_done").assertExists()
         composeRule.onNodeWithTag("deep_tag_Travel").performScrollTo().performClick()
@@ -1007,6 +1011,7 @@ class AiAssistantTest {
         composeRule.onNodeWithText("Reminder set").assertExists()
         composeRule.onNodeWithTag("deep_sent_toggle").performScrollTo().performClick()
         composeRule.onNodeWithTag("deep_sent").assertExists()
+        assertEquals(listOf("Beach packing"), linked)
         assertEquals(listOf("Travel"), tags)
         assertEquals(1, reminders.size)
         assertEquals(listOf(listOf("Pay the hotel deposit")), todos)
