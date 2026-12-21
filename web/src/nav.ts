@@ -13,6 +13,7 @@ export const NAV = [
   { id: 'vault', label: 'Vault', icon: 'lock' },
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
+  { id: 'meeting_notes', label: 'Meeting notes', icon: 'event' },
   { id: 'shared', label: 'Shared lists', icon: 'group' },
   { id: 'organise', label: 'Organise', icon: 'kanban' },
   { id: 'expiry', label: 'Expiry tracker', icon: 'event' },

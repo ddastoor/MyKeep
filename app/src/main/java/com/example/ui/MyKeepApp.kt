@@ -283,10 +283,54 @@ fun MyKeepApp(
                 "map" -> Routes.MAP
                 "stats" -> Routes.STATS
                 "shared_lists" -> Routes.SHARED_LISTS
+                "meeting_notes" -> Routes.MEETING_NOTES
+                "import" -> Routes.TAKEOUT
                 else -> null
             } ?: return@collect
             if (route == Routes.HOME) navController.popBackStack(Routes.HOME, inclusive = false)
             else navController.navigate(route) { popUpTo(Routes.HOME) }
+        }
+    }
+
+    val aiJsonBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val json = viewModel.driveSyncManager.exportLocalBundleJson()
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                }.onSuccess {
+                    viewModel.emitMessage("JSON backup saved")
+                }.onFailure {
+                    viewModel.emitMessage("Couldn't save the backup: ${it.message ?: "storage error"}")
+                }
+            }
+        }
+    }
+    val aiMarkdownZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val all = viewModel.repository.getAllNotesOnce()
+                    val tags = viewModel.repository.getAllTagsOnce()
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        com.example.connect.export.MarkdownZipExport.write(all, tags, it)
+                    }
+                }.onSuccess {
+                    viewModel.emitMessage("Markdown .zip saved")
+                }.onFailure {
+                    viewModel.emitMessage("Couldn't save Markdown .zip: ${it.message ?: "storage error"}")
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.exportToRun.collect { format ->
+            runCatching {
+                when (format) {
+                    "json_backup" -> aiJsonBackupLauncher.launch("mykeep-backup.json")
+                    "markdown_zip" -> aiMarkdownZipLauncher.launch("MyKeep notes.zip")
+                }
+            }.onFailure { viewModel.emitMessage("No file picker found on this device.") }
         }
     }
 
@@ -466,6 +510,33 @@ fun MyKeepApp(
     }
     fun runCommand(id: String) {
         AppCommands.run(id, commandHost)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.captureToOpen.collect { action ->
+            when (action) {
+                "photo" -> commandHost.camera()
+                "video" -> commandHost.video()
+                "scan" -> commandHost.scan()
+                "ocr" -> commandHost.photoText()
+                "voice" -> commandHost.voice()
+                "sketch" -> commandHost.sketch()
+                "clipboard" -> {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                    if (text.isEmpty()) {
+                        viewModel.emitMessage("The clipboard is empty.")
+                    } else {
+                        scope.launch {
+                            val id = viewModel.createNewNote(body = text, noteType = NoteType.TEXT)
+                            withContext(Dispatchers.Main.immediate) {
+                                navController.navigate(Routes.noteDetail(id, startInEditMode = false)) { popUpTo(Routes.HOME) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {

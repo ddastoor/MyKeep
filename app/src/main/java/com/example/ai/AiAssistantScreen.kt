@@ -197,10 +197,14 @@ fun AiAssistantScreen(
             if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
         }
         if (state.configured) AiUsageLine(Modifier.padding(start = 16.dp, bottom = 4.dp))
-        when {
-            !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
-            !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
-            else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(modifier = Modifier.fillMaxSize().widthIn(max = com.example.ui.components.FormMaxWidth)) {
+                when {
+                    !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
+                    !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
+                    else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
+                }
+            }
         }
     }
     if (tools) AiToolsSheet(keys, controller, notes, onOpenNote, onMessage, onDismiss = { tools = false })

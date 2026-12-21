@@ -15,8 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.NoteWithDetails
 import com.example.domain.DuplicateFinder
 import com.example.domain.MergeSuggestions
+import com.example.ui.components.FormMaxWidth
 import com.example.ui.components.MergeNotesDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Tab
@@ -131,6 +136,8 @@ fun DuplicateFinderScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxSize()
+                        .wrapContentWidth(Alignment.CenterHorizontally)
+                        .widthIn(max = FormMaxWidth)
                         .navigationBarsPadding()
                         .testTag("duplicates_list"),
                 ) {
@@ -199,7 +206,12 @@ private fun MergeSuggestionsList(viewModel: MyKeepViewModel, refreshKey: Int, on
         else -> LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("merge_suggestions_list"),
+            modifier = Modifier
+                .fillMaxSize()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = FormMaxWidth)
+                .navigationBarsPadding()
+                .testTag("merge_suggestions_list"),
         ) {
             item {
                 Text(
@@ -381,7 +393,13 @@ fun MeetingNotesScreen(
         SimpleTopBar("Meeting Notes", onBack, "meeting_notes_back_button")
         when {
             !hasPermission -> Column(
-                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -395,7 +413,13 @@ fun MeetingNotesScreen(
             }
             events == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             events.orEmpty().isEmpty() -> Column(
-                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("No meetings now or in the next 12 hours.", modifier = Modifier.testTag("meeting_notes_empty_label"))
@@ -404,7 +428,12 @@ fun MeetingNotesScreen(
             else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("meeting_notes_list"),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
+                    .navigationBarsPadding()
+                    .testTag("meeting_notes_list"),
             ) {
                 items(events.orEmpty(), key = { "${it.eventId}_${it.startMillis}" }) { event ->
                     MeetingEventCard(event) {

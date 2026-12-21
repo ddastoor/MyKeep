@@ -1,5 +1,6 @@
 import { ClipperPanel, InstallPanel } from './timeSavers'
-import { backupNow, verifyBackupNow } from '../sync/googleExtras'
+import { backupNow, hasCalendarAccess, meetingEvents, verifyBackupNow } from '../sync/googleExtras'
+import { buildMeetingDraft, meetingStatus, type MeetingEvent } from '../domain/integrations'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
@@ -102,11 +103,16 @@ export function TemplatesScreen({ dark }: { dark: boolean }) {
   const cats = [...new Set(templates.map((t) => t.category))]
   return (
     <div>
-      <div className="row" style={{ justifyContent: 'space-between' }}>
+      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <h1 className="page-title">Templates</h1>
-        <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
-          <Icon name="add" size={18} /><span>New template</span>
-        </button>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn tonal" data-testid="templates-meeting-notes" onClick={() => go('meeting_notes')}>
+            <Icon name="event" size={18} /><span>Meeting notes</span>
+          </button>
+          <button type="button" className="btn primary" onClick={() => setEditing({ id: uuid(), name: '', description: '', category: 'Personal', defaultTitle: '', defaultBody: '', defaultNoteType: 'TEXT', defaultChecklistJson: '[]', defaultColorKey: 'DEFAULT', isBuiltIn: false })}>
+            <Icon name="add" size={18} /><span>New template</span>
+          </button>
+        </div>
       </div>
       {cats.map((cat) => (
         <div key={cat}>
@@ -602,6 +608,123 @@ function BackupPanel() {
       <p className="muted small">Once a month MyKeep downloads the newest backup and test-restores it, without changing your notes, to make sure it could really bring them back.</p>
       <p className="small" data-testid="backup-verify-status">Last verified: <strong>{settings.lastBackupVerifiedAt ? formatWhen(settings.lastBackupVerifiedAt) : 'never'}</strong>
         {settings.lastBackupVerifyMessage ? <span className={settings.lastBackupVerifyOk ? '' : 'error-text'}> · {settings.lastBackupVerifyMessage}</span> : null}</p>
+    </div>
+  )
+}
+
+// ---------------- Meeting notes from Calendar (mirrors Android MeetingNotesScreen) ----------------
+export function MeetingNotesScreen() {
+  const [authorized, setAuthorized] = useState(() => hasCalendarAccess())
+  const [events, setEvents] = useState<MeetingEvent[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [creatingId, setCreatingId] = useState<string | null>(null)
+
+  const load = async (interactive: boolean) => {
+    setError('')
+    setLoading(true)
+    try {
+      const list = await meetingEvents(Date.now(), interactive)
+      setAuthorized(true)
+      setEvents(list)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't read Google Calendar.")
+      if (interactive) setAuthorized(hasCalendarAccess())
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (hasCalendarAccess()) void load(false)
+  }, [])
+
+  const createNoteFor = async (event: MeetingEvent) => {
+    if (creatingId) return
+    setCreatingId(`${event.eventId}_${event.startMillis}`)
+    try {
+      const draft = buildMeetingDraft(event)
+      const n = await store.createNote(
+        { title: draft.title, body: draft.body, sourceLabel: 'Google Calendar', sourceUrl: 'https://calendar.google.com/calendar/r/day' },
+        'Meeting note',
+      )
+      freshNotes.add(n.id)
+      go('notes')
+      openNote(n.id)
+    } finally {
+      setCreatingId(null)
+    }
+  }
+
+  const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+  return (
+    <div className="meeting-screen" data-testid="meeting-notes-screen">
+      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <h1 className="page-title">Meeting notes</h1>
+        {authorized && (
+          <button type="button" className="btn" disabled={loading} data-testid="meeting-notes-refresh" onClick={() => void load(false)}>
+            <Icon name="sync" size={18} /><span>Refresh</span>
+          </button>
+        )}
+      </div>
+
+      {!authorized && !loading ? (
+        <div className="panel meeting-panel" data-testid="meeting-notes-connect">
+          <p style={{ marginTop: 0 }}>
+            MyKeep needs to read your Google Calendar to fill meeting notes with the event&apos;s time, place, attendees and agenda. Nothing is sent anywhere else.
+          </p>
+          {error && <p className="error-text" role="alert" data-testid="meeting-notes-error">{error}</p>}
+          <button type="button" className="btn primary" data-testid="meeting-notes-grant" onClick={() => void load(true)}>
+            <Icon name="event" size={18} /><span>Allow calendar access</span>
+          </button>
+        </div>
+      ) : loading && events === null ? (
+        <div className="panel meeting-panel" role="status" data-testid="meeting-notes-loading">
+          <p className="muted" style={{ margin: 0 }}>Loading your meetings…</p>
+        </div>
+      ) : error ? (
+        <div className="panel meeting-panel" data-testid="meeting-notes-error-panel">
+          <p className="error-text" role="alert" data-testid="meeting-notes-error" style={{ marginTop: 0 }}>{error}</p>
+          <button type="button" className="btn" data-testid="meeting-notes-retry" onClick={() => void load(true)}>Try again</button>
+        </div>
+      ) : events && events.length === 0 ? (
+        <div className="panel meeting-panel" data-testid="meeting-notes-empty">
+          <p style={{ marginTop: 0 }}>No meetings now or in the next 12 hours.</p>
+          <button type="button" className="btn" data-testid="meeting-notes-check-again" onClick={() => void load(false)}>Check again</button>
+        </div>
+      ) : (
+        <div className="meeting-list" data-testid="meeting-notes-list">
+          <p className="muted small" style={{ margin: '0 0 4px' }}>
+            Pick a meeting to start a note filled with its time, place, attendees and agenda.
+          </p>
+          {(events ?? []).map((event) => {
+            const key = `${event.eventId}_${event.startMillis}`
+            const status = meetingStatus(event)
+            const details = [
+              event.location.trim(),
+              event.attendees.length ? `${event.attendees.length} attendee${event.attendees.length === 1 ? '' : 's'}` : '',
+            ].filter(Boolean).join(' · ')
+            return (
+              <button
+                key={key}
+                type="button"
+                className="meeting-card"
+                disabled={creatingId === key}
+                data-testid="meeting-event"
+                data-event-id={event.eventId}
+                onClick={() => void createNoteFor(event)}
+              >
+                <span className={`meeting-status${status === 'NOW' ? ' now' : ''}`}>
+                  {status} · {fmtTime(event.startMillis)} – {fmtTime(event.endMillis)}
+                </span>
+                <strong className="meeting-title">{event.title || 'Untitled meeting'}</strong>
+                {details && <span className="muted small meeting-meta">{details}</span>}
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

@@ -4,11 +4,12 @@ import { Icon } from './Icon'
 import * as store from '../store'
 
 // ---------------- Routing (hash based, so GitHub Pages needs no rewrites) ----------------
-export interface Route { path: string[]; note: string | null }
+export interface Route { path: string[]; note: string | null; params: URLSearchParams }
 function parseHash(hash: string): Route {
   const [p, q] = hash.replace(/^#\/?/, '').split('?')
-  const note = new URLSearchParams(q ?? '').get('note')
-  return { path: p.split('/').filter(Boolean).map(decodeURIComponent), note }
+  const params = new URLSearchParams(q ?? '')
+  const note = params.get('note')
+  return { path: p.split('/').filter(Boolean).map(decodeURIComponent), note, params }
 }
 export function useRoute(): Route {
   const [hash, setHash] = useState(location.hash)

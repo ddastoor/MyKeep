@@ -3,6 +3,7 @@ import * as store from '../store'
 import { openOrCreateJournal } from '../insightsStore'
 import { hasValidToken, syncNow } from '../sync/drive'
 import * as shared from '../sync/sharedLists'
+import { exportJsonBundle, exportMarkdownZip } from '../domain/takeout'
 import type { NotesPort } from './tools'
 
 const onOff = (b: boolean) => (b ? 'on' : 'off')
@@ -64,6 +65,15 @@ export const storePort: NotesPort = {
     } catch (e) { return `Sync failed: ${(e as Error).message}` }
   },
   dailyNote: async () => { const r = await store.openOrCreateDailyNote(); return { id: r.note.id, created: r.created } },
+  exportNotes: async (format) => {
+    if (format === 'json_backup') {
+      exportJsonBundle()
+      return 'Downloaded a JSON backup'
+    }
+    const skipped = await exportMarkdownZip()
+    return skipped ? `Downloaded Markdown .zip (${skipped} locked note${skipped === 1 ? '' : 's'} left out)` : 'Downloaded Markdown .zip'
+  },
+  supportsLockScreen: () => false,
 }
 
 /**

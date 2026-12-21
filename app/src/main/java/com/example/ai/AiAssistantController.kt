@@ -35,7 +35,13 @@ class RepositoryAiPort(
     private val placeChanged: suspend (String) -> Unit = {},
     private val stopShare: suspend (String) -> Unit = { id -> repository.rawDao.deleteSharedChecklist(id) },
     private val syncShare: suspend (String?) -> String = { "Shared lists need you to sign in with Google first (Shared lists screen)" },
+    private val onExportNotes: suspend (String) -> String = { "Export isn't available here." },
+    private val lockScreenSupported: Boolean = false,
+    private val onSetLockScreen: suspend (String, Boolean) -> Unit = { id, pinned -> repository.setPinnedToLockScreen(id, pinned) },
 ) : AiNotesPort {
+    override suspend fun exportNotes(format: String): String = onExportNotes(format)
+    override fun supportsLockScreen(): Boolean = lockScreenSupported
+    override suspend fun setLockScreen(noteId: String, pinned: Boolean) = onSetLockScreen(noteId, pinned)
     override suspend fun setPlace(noteId: String, name: String?, address: String?, lat: Double?, lng: Double?, radiusMeters: Float) {
         repository.updateNote(noteId) {
             it.copy(locationName = name, locationAddress = address, locationLat = lat, locationLng = lng, locationRadiusMeters = radiusMeters, isGeofenceActive = false)
@@ -224,6 +230,10 @@ class AiAssistantController(
     private val onMessage: (String, String?) -> Unit = { _, _ -> },
     /** Shows a screen the assistant asked for (see [AiTools.SCREENS]). */
     private val openScreen: (String) -> Unit = {},
+    /** Applies (or clears, with null) the home screen's colour filter. */
+    private val applyColorFilter: (String?) -> Unit = {},
+    /** Opens a capture flow the assistant asked for (see [AiTools.CAPTURE_ACTIONS]). */
+    private val openCapture: (String) -> Unit = {},
     private val openNote: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow(ChatState())
@@ -336,7 +346,12 @@ class AiAssistantController(
                     }
                 }
                 _state.update { it.copy(entries = it.entries + ChatEntry.Ai(nextId++, reply, r.effects, answeredBy = r.answeredBy, busyModel = cfg.model.takeIf { r.answeredBy != null }, usedBackupKey = r.usedBackupKey, retry = q.takeIf { r.incomplete != null }), busy = null) }
-                r.effects.open?.let(openNote) ?: r.effects.screen?.let(openScreen)
+                r.effects.colorFilter?.let { applyColorFilter(it.ifEmpty { null }) }
+                when {
+                    r.effects.open != null -> openNote(r.effects.open!!)
+                    r.effects.capture != null -> openCapture(r.effects.capture!!)
+                    r.effects.screen != null -> openScreen(r.effects.screen!!)
+                }
             } catch (e: CancellationException) {
                 _state.update { it.copy(entries = it.entries + ChatEntry.Error(nextId++, "Stopped."), busy = null) }
             } catch (e: Exception) {

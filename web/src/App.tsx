@@ -6,7 +6,7 @@ import { Icon } from './ui/Icon'
 import { NotesView } from './ui/NotesView'
 import { NoteEditor, freshNotes } from './ui/NoteEditor'
 import { VaultScreen } from './ui/VaultScreens'
-import { DuplicatesScreen, ImportScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
+import { DuplicatesScreen, ImportScreen, MeetingNotesScreen, SettingsScreen, SyncScreen, TagsScreen, TemplatesScreen, TimelineScreen } from './ui/screens'
 import { Toasts, VersionChip, closeNote, currentView, go, openNote, useMediaQuery, useMenu, useRoute } from './ui/common'
 import { SignInScreen } from './ui/SignIn'
 import { QuickSwitcher, ShortcutsDialog, useInstall } from './ui/timeSavers'
@@ -17,7 +17,8 @@ import { SharedListsScreen } from './ui/SharedLists'
 import { OrganiseScreen } from './ui/power'
 import { CameraDialog, DrawingDialog, ScanDialog, VoiceDialog, prepareImage } from './ui/media'
 import { flattenTags } from './ui/pickers'
-import { newChecklistItem, uuid, type Attachment, type NoteType } from './model'
+import { newChecklistItem, noteColor, uuid, type Attachment, type NoteType } from './model'
+import { recognizeText } from './docText'
 import * as db from './db'
 import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
 import { parseMapsShare } from './domain/capture'
@@ -54,9 +55,10 @@ export function App() {
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
   const [searchFocus, setSearchFocus] = useState(false)
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video'>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'commands' | 'shortcuts'>(null)
   const imageInput = useRef<HTMLInputElement>(null)
+  const ocrInput = useRef<HTMLInputElement>(null)
   const install = useInstall()
   const layout = store.useStore((s) => s.settings.layout)
   const sync = store.useStore((s) => s.sync)
@@ -75,6 +77,7 @@ export function App() {
     newNote: (type) => void newNote(type),
     capture: (kind) => setCapture(kind),
     pickImage: () => imageInput.current?.click(),
+    photoText: () => ocrInput.current?.click(),
     daily: () => void openDaily(),
     journal: () => void openJournal(),
     floating: () => void openFloatingNote(),
@@ -106,6 +109,21 @@ export function App() {
   })
 
   useEffect(() => { setDrawer(false) }, [view, route.path[1]])
+  // AI assistant capture requests (open_capture tool).
+  useEffect(() => {
+    const onCapture = (e: Event) => {
+      const action = (e as CustomEvent<{ action?: string }>).detail?.action
+      if (action === 'photo') setCapture('camera')
+      else if (action === 'video') setCapture('video')
+      else if (action === 'scan') setCapture('scan')
+      else if (action === 'ocr') ocrInput.current?.click()
+      else if (action === 'voice') setCapture('voice')
+      else if (action === 'sketch') setCapture('drawing')
+      else if (action === 'clipboard') void captureClipboardNote()
+    }
+    window.addEventListener('mykeep:capture', onCapture)
+    return () => window.removeEventListener('mykeep:capture', onCapture)
+  })
   useEffect(() => {
     const t = NAV.find((n) => n.id === view)?.label
     document.title = t && view !== 'notes' ? `${t} · MyKeep` : 'MyKeep'
@@ -325,12 +343,14 @@ export function App() {
           {view === 'archive' && <h1 className="page-title">Archive</h1>}
           {view === 'trash' && <h1 className="page-title">Trash</h1>}
           {view === 'reminders' && <h1 className="page-title">Reminders &amp; locations</h1>}
-          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={commandsOnly(query) ? '' : query} dark={dark} onQuery={setQuery} />}
+          {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={commandsOnly(query) ? '' : query} dark={dark} onQuery={setQuery}
+            initialColor={route.params.has('color') ? (route.params.get('color') ? noteColor(route.params.get('color')).key : null) : undefined} />}
           {view === 'vault' && <VaultScreen query={query} dark={dark} />}
           {view === 'tags' && <TagsScreen />}
           {view === 'templates' && <TemplatesScreen dark={dark} />}
           {view === 'timeline' && <TimelineScreen dark={dark} />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
+          {view === 'meeting_notes' && <MeetingNotesScreen />}
           {view === 'ai' && <AiScreen />}
           {view === 'shared' && <SharedListsScreen />}
           {view === 'organise' && <OrganiseScreen dark={dark} />}
@@ -393,7 +413,7 @@ export function App() {
         setCapture(null)
         await newNote('TEXT', { body: transcript, attachments: [a] }, false)
       }} />}
-      {capture === 'camera' && <CameraDialog onClose={() => setCapture(null)} onSave={async (shot) => {
+      {(capture === 'camera' || capture === 'video') && <CameraDialog initialMode={capture === 'video' ? 'video' : 'photo'} onClose={() => setCapture(null)} onSave={async (shot) => {
         const isVideo = shot.kind === 'video'
         const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
         await db.putBlob(a.id, shot.blob)
@@ -421,6 +441,7 @@ export function App() {
       {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
       {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
       <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid="command-image-input" onChange={imagesPicked} />
+      <input ref={ocrInput} type="file" accept="image/*" hidden data-testid="command-ocr-input" onChange={ocrImagePicked} />
       <Toasts />
       {menu.node}
     </div>
@@ -439,6 +460,33 @@ export function App() {
       atts.push(a)
     }
     void newNote('TEXT', { attachments: atts })
+  }
+
+  /** Text from photo (OCR): attaches the image and reads its text into a new note. */
+  async function ocrImagePicked(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    store.toast('Reading text from photo…')
+    const b = await prepareImage(f)
+    const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now(), transcript: '' }
+    await db.putBlob(a.id, b)
+    let text = ''
+    try { text = await recognizeText(b) } catch { /* attach photo even if OCR fails */ }
+    await newNote('TEXT', { title: text ? 'Text from photo' : f.name, body: text, attachments: [a] }, false)
+    store.toast(text ? 'Text copied from photo' : 'Photo saved (no readable text found)')
+  }
+
+  /** Saves clipboard text into a new note. */
+  async function captureClipboardNote() {
+    try {
+      const t = (await navigator.clipboard.readText()).trim()
+      if (!t) { store.toast('The clipboard is empty'); return }
+      await newNote('TEXT', { body: t, sourceLabel: 'Clipboard' }, false)
+      store.toast('Saved clipboard text to a new note')
+    } catch {
+      store.toast("The browser didn't allow reading the clipboard")
+    }
   }
 
   /** "Good morning": reads today's reminders and daily checklist aloud. */

@@ -137,6 +137,10 @@ export function stepLabel(tool: string): string {
     case 'place_reminder': return 'Setting the place…'
     case 'shared_lists': return 'Checking shared lists…'
     case 'summarize_notes': return 'Writing the summary…'
+    case 'filter_by_color': return 'Filtering by colour…'
+    case 'open_capture': return 'Opening capture…'
+    case 'export_notes': return 'Preparing export…'
+    case 'lock_screen': return 'Updating lock-screen notes…'
     default: return 'Working…'
   }
 }

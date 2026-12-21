@@ -1111,3 +1111,165 @@ describe('reorganising notes and tags', () => {
     expect(r.user_unticked).toEqual(['Put Work under Life'])
   })
 })
+
+describe('AI app actions, v1.60.0 (colour filters, capture screens, meeting notes, export, lock screen)', () => {
+  it('filters search_notes by colour including aliases and display names, and rejects unknown colours', () => {
+    const port = fakePort([
+      newNote({ id: 'y', title: 'Sun', colorKey: 'YELLOW' }),
+      newNote({ id: 'c', title: 'Sunset', colorKey: 'CORAL' }),
+      newNote({ id: 'g', title: 'Forest', colorKey: 'GREEN' }),
+      newNote({ id: 's', title: 'Slate', colorKey: 'GRAY' }),
+      newNote({ id: 'l', title: 'Locked yellow', colorKey: 'YELLOW', isLocked: true }),
+    ])
+    expect(searchNotes(port, { color: 'YELLOW' }).notes.map((n) => n.id)).toEqual(['y'])
+    expect(searchNotes(port, { color: 'red' }).notes.map((n) => n.id)).toEqual(['c'])
+    expect(searchNotes(port, { color: 'Sage Mist' }).notes.map((n) => n.id)).toEqual(['g'])
+    expect(searchNotes(port, { color: 'grey' }).notes.map((n) => n.id)).toEqual(['s'])
+    const bad = searchNotes(port, { color: 'neon' }) as { error?: string }
+    expect(bad.error).toContain('Unknown colour')
+  })
+
+  it('filter_by_color opens the Notes view filtered to a colour and clears it with "all"', async () => {
+    const port = fakePort([
+      newNote({ id: 'y1', title: 'One', colorKey: 'YELLOW' }),
+      newNote({ id: 'y2', title: 'Archived yellow', colorKey: 'YELLOW', isArchived: true }),
+      newNote({ id: 'y3', title: 'Locked yellow', colorKey: 'YELLOW', isLocked: true }),
+      newNote({ id: 'b1', title: 'Blue', colorKey: 'BLUE' }),
+    ])
+    const fx = emptyEffects()
+    const r = await runTool(call('filter_by_color', { color: 'yellow' }), port, fx) as { color: string; name: string; count: number; opened: string }
+    expect(r).toEqual({ color: 'YELLOW', name: 'Buttercream', count: 1, opened: 'notes' })
+    expect(fx.colorFilter).toBe('YELLOW')
+    expect(fx.screen).toBe('notes')
+
+    const fxClear = emptyEffects()
+    const cleared = await runTool(call('filter_by_color', { color: 'all' }), port, fxClear) as { color: string; opened: string }
+    expect(cleared).toEqual({ color: 'all', opened: 'notes' })
+    expect(fxClear.colorFilter).toBe('')
+    expect(fxClear.screen).toBe('notes')
+
+    const badFx = emptyEffects()
+    const bad = await runTool(call('filter_by_color', { color: 'ultraviolet' }), port, badFx) as { error?: string }
+    expect(bad.error).toContain('Unknown colour')
+    expect(badFx.colorFilter).toBeUndefined()
+  })
+
+  it('open_capture opens every supported capture flow and rejects unknown actions', async () => {
+    const port = fakePort([])
+    for (const action of ['photo', 'video', 'scan', 'ocr', 'voice', 'sketch', 'clipboard']) {
+      const fx = emptyEffects()
+      const r = await runTool(call('open_capture', { action }), port, fx) as { opened: string }
+      expect(r.opened).toBe(action)
+      expect(fx.capture).toBe(action)
+      expect(fx.actions).toHaveLength(1)
+    }
+    const bad = await runTool(call('open_capture', { action: 'hologram' }), port, emptyEffects()) as { error?: string }
+    expect(bad.error).toContain('Unknown capture action')
+  })
+
+  it('open_screen supports meeting_notes and import', async () => {
+    const port = fakePort([])
+    const fx1 = emptyEffects()
+    expect(await runTool(call('open_screen', { screen: 'meeting_notes' }), port, fx1)).toEqual({ opened: 'meeting_notes' })
+    expect(fx1.screen).toBe('meeting_notes')
+    const fx2 = emptyEffects()
+    expect(await runTool(call('open_screen', { screen: 'import' }), port, fx2)).toEqual({ opened: 'import' })
+    expect(fx2.screen).toBe('import')
+  })
+
+  it('export_notes requires user confirmation for exports even after planApproved and counts excluded locked notes', async () => {
+    const exported: string[] = []
+    const port = {
+      ...fakePort([
+        newNote({ id: 'a', title: 'Public' }),
+        newNote({ id: 'l1', title: 'Vault note', isLocked: true }),
+        newNote({ id: 'l2', title: 'Password note', sensitiveKey: 'salt|wrap' }),
+        newNote({ id: 'lt', title: 'Trashed locked', isLocked: true, isTrashed: true }),
+      ]),
+      exportNotes: async (format: 'json_backup' | 'markdown_zip') => { exported.push(format); return `Exported ${format}` },
+    }
+
+    // import_keep opens the import screen without confirmation.
+    const fxImp = emptyEffects()
+    expect(await runTool(call('export_notes', { action: 'import_keep' }), port, fxImp, async () => { throw new Error('should not ask') })).toEqual({ opened: 'import' })
+    expect(fxImp.screen).toBe('import')
+
+    // json_backup asks even if planApproved is true; declining prevents export.
+    const fxDecline = { ...emptyEffects(), planApproved: true }
+    const declined = await runTool(call('export_notes', { action: 'json_backup' }), port, fxDecline, async () => false) as { declined?: boolean }
+    expect(declined.declined).toBe(true)
+    expect(exported).toEqual([])
+
+    // Approving runs the export.
+    const fxJson = emptyEffects()
+    const okJson = await runTool(call('export_notes', { action: 'json_backup' }), port, fxJson, async () => true) as { exported: string; result: string }
+    expect(okJson).toEqual({ exported: 'json_backup', result: 'Exported json_backup' })
+
+    // markdown_zip reports non-trashed private notes excluded.
+    const asked: string[] = []
+    const fxMd = emptyEffects()
+    const okMd = await runTool(call('export_notes', { action: 'markdown_zip' }), port, fxMd, async (a) => { asked.push(a.lines.join(' ')); return true }) as { exported: string; locked_notes_excluded: number }
+    expect(okMd.exported).toBe('markdown_zip')
+    expect(okMd.locked_notes_excluded).toBe(2)
+    expect(asked[0]).toContain('2 locked notes are left out')
+    expect(exported).toEqual(['json_backup', 'markdown_zip'])
+  })
+
+  it('lock_screen explains phone-only limit on web, blocks private notes even when unlocked, asks before pinning, and supports undo', async () => {
+    // Web default: supportsLockScreen is absent/false.
+    const webPort = fakePort([newNote({ id: 'a', title: 'Groceries' })])
+    for (const action of ['list', 'pin', 'unpin']) {
+      const r = await runTool(call('lock_screen', { action, id: 'a' }), webPort, emptyEffects()) as { error?: string }
+      expect(r.error).toContain('Android phones')
+    }
+
+    // Simulated Android lock-screen capable port, even with canUsePrivate = true!
+    const pinnedSet = new Set<string>(['already'])
+    const base = fakePort([
+      newNote({ id: 'ok', title: 'Groceries' }),
+      Object.assign(newNote({ id: 'already', title: 'Gate code' }), { pinnedToLockScreen: true }),
+      newNote({ id: 'vault', title: 'Bank PIN', isLocked: true }),
+      newNote({ id: 'sens', title: 'Diary', sensitiveKey: 's|k' }),
+      newNote({ id: 'trash', title: 'Old', isTrashed: true }),
+    ])
+    const phonePort = {
+      ...base,
+      notes: () => base.notesList.map((n) => Object.assign({}, n, { pinnedToLockScreen: pinnedSet.has(n.id) })),
+      canUsePrivate: () => true,
+      supportsLockScreen: () => true,
+      setLockScreen: async (id: string, pinned: boolean) => { if (pinned) pinnedSet.add(id); else pinnedSet.delete(id) },
+    }
+
+    const listed = await runTool(call('lock_screen', { action: 'list' }), phonePort, emptyEffects()) as { count: number; notes: { id: string }[] }
+    expect(listed.count).toBe(1)
+    expect(listed.notes.map((n) => n.id)).toEqual(['already'])
+
+    // Hard security check: private notes can NEVER be pinned to the lock screen.
+    expect((await runTool(call('lock_screen', { action: 'pin', id: 'vault' }), phonePort, emptyEffects()) as { error?: string }).error).toContain("can't be shown on the lock screen")
+    expect((await runTool(call('lock_screen', { action: 'pin', id: 'sens' }), phonePort, emptyEffects()) as { error?: string }).error).toContain("can't be shown on the lock screen")
+    expect((await runTool(call('lock_screen', { action: 'pin', id: 'trash' }), phonePort, emptyEffects()) as { error?: string }).error).toContain('trash')
+    expect(pinnedSet.has('vault')).toBe(false)
+    expect(pinnedSet.has('sens')).toBe(false)
+
+    // Pin requires confirmation; declining leaves it unpinned.
+    const declined = await runTool(call('lock_screen', { action: 'pin', id: 'ok' }), phonePort, emptyEffects(), async () => false) as { declined?: boolean }
+    expect(declined.declined).toBe(true)
+    expect(pinnedSet.has('ok')).toBe(false)
+
+    // Approving pins it, and Undo takes it back off the lock screen.
+    const fxPin = emptyEffects()
+    const pinned = await runTool(call('lock_screen', { action: 'pin', id: 'ok' }), phonePort, fxPin, async () => true) as { pinned: boolean }
+    expect(pinned.pinned).toBe(true)
+    expect(pinnedSet.has('ok')).toBe(true)
+    await undoEffects(fxPin, phonePort)
+    expect(pinnedSet.has('ok')).toBe(false)
+
+    // Unpinning removes it, and Undo puts it back.
+    const fxUnpin = emptyEffects()
+    const unpinned = await runTool(call('lock_screen', { action: 'unpin', id: 'already' }), phonePort, fxUnpin) as { pinned: boolean }
+    expect(unpinned.pinned).toBe(false)
+    expect(pinnedSet.has('already')).toBe(false)
+    await undoEffects(fxUnpin, phonePort)
+    expect(pinnedSet.has('already')).toBe(true)
+  })
+})

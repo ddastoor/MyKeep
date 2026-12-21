@@ -10,7 +10,7 @@
     { "id": "new_video", "title": "Record a video note", "group": "Create", "keywords": ["video", "record a video (up to 1 min)", "film", "webcam"] },
     { "id": "new_image", "title": "New note with image", "group": "Create", "keywords": ["choose images", "upload image", "picture", "gallery", "attach photo"] },
     { "id": "scan_document", "title": "Scan a document", "group": "Create", "keywords": ["scanner", "receipt", "paper", "pdf"] },
-    { "id": "text_from_photo", "title": "Text from photo", "group": "Create", "keywords": ["ocr", "read text", "recognise text", "copy text from image"], "platforms": ["android"] },
+    { "id": "text_from_photo", "title": "Text from photo", "group": "Create", "keywords": ["ocr", "read text", "recognise text", "copy text from image"] },
     { "id": "daily_note", "title": "Today's daily note", "group": "Create", "keywords": ["today", "daily", "today's note"], "shortcut": { "web": "t", "android": "Ctrl+T" } },
     { "id": "journal", "title": "Today's journal", "group": "Create", "keywords": ["diary", "journal entry"] },
     { "id": "google_photos", "title": "Note from Google Photos", "group": "Create", "keywords": ["from google photos", "photos"], "platforms": ["web"] },
@@ -47,7 +47,7 @@
     { "id": "go_ask", "title": "Ask MyKeep", "group": "Go to", "keywords": ["ask", "question", "answer from my notes"] },
     { "id": "go_settings", "title": "Settings", "group": "Go to", "keywords": ["preferences", "options", "writing & privacy"] },
     { "id": "go_connect", "title": "Connected apps", "group": "Go to", "keywords": ["integrations", "other apps"], "platforms": ["android"] },
-    { "id": "go_meeting_notes", "title": "Meeting notes from Calendar", "group": "Go to", "keywords": ["meeting", "calendar events"], "platforms": ["android"] },
+    { "id": "go_meeting_notes", "title": "Meeting notes from Calendar", "group": "Go to", "keywords": ["meeting", "meeting notes", "calendar events"] },
 
     { "id": "jump_to_note", "title": "Jump to a note", "group": "Tools", "keywords": ["jump", "quick switcher", "go to note", "find note", "open note"], "shortcut": { "web": "Ctrl+K", "android": "Ctrl+K" } },
     { "id": "find_command", "title": "Find a command", "group": "Tools", "keywords": ["command palette", "actions", "search everywhere"], "shortcut": { "web": "Ctrl+Shift+A", "android": "Ctrl+Shift+A" } },

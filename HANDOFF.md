@@ -4,10 +4,12 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.59.0** (Deeper insights web research + optional personal-detail
-masking merged and shipped on Android and web, plus `MyKeepDomainAndSyncTest` auto-sync retry race fixed;
-full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS). Next pending work:
-Web Meeting notes from Calendar parity and remaining AI action batches (see Pending §9.2).
+State at latest update: **main is at v1.60.0** (Web Meeting notes from Calendar parity, all remaining AI
+assistant action batches — note colour filter views, capture screens, Calendar meeting notes,
+Takeout/export with confirmation, and Android lock-screen notes — plus wide-screen typography & measure
+polish shipped on Android and web; full headless Android + Wear + Web + Playwright suites verified on
+Ubuntu 26.04.1 LTS). All engineering backlog items are complete; remaining items are owner-only real-device
+and Google Cloud Console checks (see §9.5).
 
 ---
 
@@ -112,7 +114,7 @@ docs/            BACKLOG.md, connected-apps.md, release-notes/<version>.md, ui-p
 
 ### Versioning
 The **only** place to bump the version is `mykeep.versionName` in `gradle.properties` (currently
-`1.59.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
+`1.60.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
 `v<versionName>` are all derived from it. Bump MINOR for features, PATCH for fixes. Versions are taken in
 order by parallel threads, so check the latest release tag before picking one (some numbers, e.g. 1.56.0,
 were skipped because of collisions).
@@ -159,7 +161,7 @@ npm run dev                                # local dev server
 Rerun only failing tests while fixing; run the full suite before pushing to main.
 
 ### Release history (short)
-All on 2026-12-19/21. ~56 releases, v1.0.0 → v1.59.0.
+All on 2026-12-19/21. ~57 releases, v1.0.0 → v1.60.0.
 - 1.0–1.4: initial app, sign-in/Drive backup fixes, versioned releases, quick capture, smart checklists, linking/history.
 - 1.5: Google app integrations (Tasks, Hey Google, Calendar-linked notes, Contacts, Docs, Gmail capture).
 - 1.6 duplicate guard · 1.7 Gemini bridge (removed in 1.57) · 1.8 when-done/self-destruct · 1.9 smart merge · 1.10 media sync for web.
@@ -168,7 +170,7 @@ All on 2026-12-19/21. ~56 releases, v1.0.0 → v1.59.0.
 - 1.21–1.22 camera note (photo or ≤1 min 720p video) · 1.23 Argon2id everywhere · 1.24 automatic Drive sync · 1.25 Ctrl/Cmd+J AI, dictation.
 - 1.26–1.40: BYOK AI assistant grows: presets (1.26), AI helpers 1–50, voice conversation (1.32), merge/split/move/plan-first + Include locked notes (1.32–1.34), action batches (1.35–1.40), editable prompt library (1.37), data-safety (1.38).
 - 1.41–1.51: UI polish batches 1–8 (warm palette, empty states, headers, dark mode, motion), AI settings/place reminders/shared lists actions (1.46, 1.49), search everywhere (1.50), web sign-in bar fix (1.51).
-- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · 1.58 AI finishes simple requests (one smart search, Retry) · **1.59 Deeper insights web research with optional personal-detail masking**.
+- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · 1.58 AI finishes simple requests (one smart search, Retry) · 1.59 Deeper insights web research with optional personal-detail masking · **1.60 Web Meeting notes from Calendar parity, remaining AI assistant action batches (colour filter views, capture screens, Calendar meeting notes, Takeout/export, Android lock-screen notes), web Text from photo OCR, and wide-screen typography & measure polish**.
 
 ---
 
@@ -294,11 +296,36 @@ file-for-file (`AiProviders.kt` ↔ `providers.ts`, `AiAgent.kt` ↔ `agent.ts`,
 
 ## 9. PENDING WORK (pick up here)
 
-Priority order agreed with DD (2026-12-21): ~~(1) Deeper insights (`v1.59.0` — shipped!)~~ →
-**(1) Web Meeting notes from Calendar parity + remaining AI action batches** → **(2) Optional
-wide-screen typography polish**.
+All engineering backlog items agreed with DD on 2026-12-21 are now **complete and shipped through `v1.60.0`**.
+Only owner-only real-device / live API key / Google Cloud Console steps remain (see §9.5).
 
-### 9.1 Recently shipped: Deeper insights upgrade (`v1.59.0`)
+### 9.1 Recently shipped: `v1.60.0` (backlog completion)
+- **Web parity — Meeting notes from Calendar** (`web/src/domain/integrations.ts`, `web/src/sync/googleExtras.ts`,
+  `web/src/ui/screens.tsx`, `web/src/nav.ts`, `testdata/commands.json`): uses `calendar.readonly` over
+  `[now - 2h, now + 12h]`, ranks ongoing → upcoming → recently ended, ignores cancelled & all-day events,
+  and creates pre-filled Markdown meeting notes matching Android's `MeetingNotesFromCalendar.kt` 1:1.
+  Also enabled **Text from photo (OCR)** on the web via Tesseract.js (`docText.ts`).
+- **Remaining AI assistant action batches** (`testdata/ai-actions.json`, `AiActions.kt`, `AiTools.kt`,
+  `web/src/ai/tools.ts`, `AiAssistantController.kt`, `MyKeepViewModel.kt`, `MyKeepApp.kt`, `AiScreen.tsx`,
+  `App.tsx`):
+  - Note colour search (`search_notes.color`) and colour filter views (`filter_by_color`, including aliases &
+    display names, opening Notes filtered to a colour or clearing with `all`).
+  - Capture screens (`open_capture`: `photo`, `video`, `scan`, `ocr`, `voice`, `sketch`, `clipboard`) on both
+    Android and web (webcam for photo/video/scan).
+  - Meeting notes & Takeout screens (`open_screen`: `meeting_notes`, `import`).
+  - Export/import (`export_notes`: `import_keep`, `json_backup`, `markdown_zip` — always confirms before
+    anything leaves MyKeep; reports excluded locked notes on Markdown export).
+  - Lock-screen notes (`lock_screen`: `list`, `pin`, `unpin` on Android; phone-only explanation on web;
+    asks confirmation before pinning; supports Undo; hard-blocks vault-locked and password-protected notes
+    even when `IncludeLockedPort` is active).
+  - User-tap-only boundary preserved: starting/joining shared lists, app lock, unlocking vault, removing note
+    passwords, and deleting AI keys remain strictly manual.
+- **Wide-screen typography & reading measure polish:** editorial reading line lengths and spacing on desktop
+  (`web/src/polish.css` `@media (min-width: 1100px)`), centered `FormMaxWidth` on Android tablets
+  (`DuplicatesAndMeetingScreens.kt`, `TimelineScreen.kt`, `AiAssistantScreen.kt`), and horizontal filter-chip
+  scrolling on narrow screens.
+
+### 9.2 Recently shipped: Deeper insights upgrade (`v1.59.0`)
 Merged `origin/claude/project-thread-ekyhq9` (`5923c12`) into `main` and shipped as `v1.59.0` (2026-12-21):
 - Provider web search (Gemini Google Search grounding, OpenAI `web_search`, Claude `web_search`) returning
   summary, key facts, official links, suggested next steps, related notes, tags, dates and to-dos, with
@@ -307,27 +334,6 @@ Merged `origin/claude/project-thread-ekyhq9` (`5923c12`) into `main` and shipped
   per-run **"Send without masking this time"** (`AiRedact.kt` ↔ `web/src/ai/redact.ts`), plus **"What was
   sent"** preview. Locked/sensitive notes never sent.
 - Still needs a real API key from DD to verify live Google Search grounding end-to-end (see §9.5).
-
-### 9.2 Remaining AI action batches
-From `/mnt/project-files/backlog/ai-full-app-actions.md` (Claude project files; mirrored here):
-every app feature should have an AI action in `testdata/ai-actions.json` (+ preset). Done through 1.49
-(see release history). **Still to cover:**
-- Note colour filter views.
-- **Capture** (camera/scan, OCR, voice, clipboard): needs the user at the camera/mic; the assistant should
-  be able to *open* those screens and then work with the resulting notes.
-- **Meeting notes from Calendar:** Android-only today; the web has no calendar-read path for meeting notes
-  yet (web has the agenda note via Calendar API). Build a web version, then add the AI action on both.
-- Settings: export/import (Takeout) actions. Lock-screen notes (Android only).
-- Stay user-tap only (don't automate): starting/joining a shared list, app lock, unlocking the vault,
-  removing a note password, deleting the AI key.
-Also: `docs/BACKLOG.md` web parity table still has **"Meeting notes from Calendar | to do"** for the web.
-
-### 9.3 Optional wide-screen typography polish
-UI polish batches 1–8 are done (see `docs/ui-polish/README.md`). Remaining optional idea: line lengths and
-label sizes on very wide screens (web desktop and Android tablet). Audited
-`origin/claude/typography-and-wide-layouts` (2026-12-21): `0` unmerged commits (`ahead=0`), everything
-from that branch is already on `main`. Keep using `web/src/polish.css` and the Android theme tokens rather
-than rewriting screens.
 
 ### 9.4 Known-flaky tests
 - **Robolectric nested-dialog tests:** Compose dialogs that contain a text field (especially nested dialogs,
@@ -353,7 +359,7 @@ than rewriting screens.
    "unverified app" warning remains until Google verification; fine for personal use.
 4. **Enable APIs** in mykeep-518207 and add scopes on the consent screen
    (https://console.cloud.google.com/auth/scopes?project=mykeep-518207):
-   - Google Calendar API (`calendar.readonly`) — web agenda note.
+   - Google Calendar API (`calendar.readonly`) — web agenda note and web meeting notes from Calendar.
    - Google Photos Picker API (`photospicker.mediaitems.readonly`) — web Google Photos picker.
    - Gmail API (`gmail.readonly`) — Gmail label import on web/Android.
    - Drive API is already enabled.

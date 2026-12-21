@@ -147,6 +147,10 @@ object AiAgent {
         "place_reminder" -> "Setting the place…"
         "shared_lists" -> "Checking shared lists…"
         "summarize_notes" -> "Writing the summary…"
+        "filter_by_color" -> "Filtering by colour…"
+        "open_capture" -> "Opening capture…"
+        "export_notes" -> "Preparing export…"
+        "lock_screen" -> "Updating lock-screen notes…"
         else -> "Working…"
     }
 

@@ -39,11 +39,14 @@ function matches(n: Note, f: Filter): boolean {
   }
 }
 
-export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMode; tagId?: string; query: string; dark: boolean; onQuery?: (q: string) => void }) {
+export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: { mode: ViewMode; tagId?: string; query: string; dark: boolean; onQuery?: (q: string) => void; initialColor?: string | null }) {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
   const [filter, setFilter] = useState<Filter>('all')
-  const [color, setColor] = useState<string | null>(null)
+  const [color, setColor] = useState<string | null>(initialColor ?? null)
+  useEffect(() => {
+    if (initialColor !== undefined) setColor(initialColor)
+  }, [initialColor])
   const [date, setDate] = useState<DateRange>('any')
   const [tagFilter, setTagFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -238,7 +241,7 @@ export function NotesView({ mode, tagId, query, dark, onQuery }: { mode: ViewMod
             <Icon name="sort" size={16} />{custom ? 'Custom order' : 'Last edited'}
           </button>
         )}
-        <button type="button" className={`chip${color ? ' selected' : ''}`} onClick={(e) => menu.open(e.currentTarget, [
+        <button type="button" className={`chip${color ? ' selected' : ''}`} data-testid="color-filter" onClick={(e) => menu.open(e.currentTarget, [
           { label: 'Any color', onClick: () => setColor(null) },
           ...NOTE_COLORS.map((c) => ({ label: c.name, onClick: () => setColor(c.key) })),
         ])}>

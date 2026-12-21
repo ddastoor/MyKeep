@@ -67,6 +67,12 @@ export interface NotesPort {
   stopSharing(noteId: string): Promise<void>
   /** Syncs one shared list (or all with no id); returns a short result. */
   syncShared(noteId: string | null): Promise<string>
+  /** Exports notes as a JSON backup or Markdown .zip; returns a short status. */
+  exportNotes?(format: 'json_backup' | 'markdown_zip'): Promise<string>
+  /** True on Android phones that support lock-screen pinned notes (false on web). */
+  supportsLockScreen?(): boolean
+  /** Pins or unpins a note on the lock screen (phone only). */
+  setLockScreen?(noteId: string, pinned: boolean): Promise<void>
 }
 
 /** A change the user approves before it happens (merge, split, move). */
@@ -99,6 +105,12 @@ export interface TurnEffects {
   open?: string
   /** A screen the assistant asked the app to show (see SCREENS). */
   screen?: string
+  /** A note colour filter the assistant asked the Notes screen to apply ('' clears it). */
+  colorFilter?: string
+  /** A capture flow the assistant asked the app to open (see CAPTURE_ACTIONS). */
+  capture?: string
+  /** Lock-screen pin states before this turn changed them (noteId -> wasPinned). */
+  lockScreenBefore?: Record<string, boolean>
   /** Tags as they were before this turn renamed or moved them. */
   tagsBefore?: Tag[]
   /** Things this turn did that Undo can't take back (deletions). */
@@ -124,7 +136,10 @@ export const emptyEffects = (): TurnEffects => ({ sources: [], actions: [], befo
 
 const colorKeys = NOTE_COLORS.map((c) => c.key)
 /** Screens the assistant can open; the same names on Android. */
-export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists'] as const
+export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists', 'meeting_notes', 'import'] as const
+export const CAPTURE_ACTIONS = ['photo', 'video', 'scan', 'ocr', 'voice', 'sketch', 'clipboard'] as const
+export const EXPORT_ACTIONS = ['json_backup', 'markdown_zip', 'import_keep'] as const
+export const LOCK_SCREEN_ACTIONS = ['list', 'pin', 'unpin'] as const
 export const CHECKLIST_ACTIONS = ['uncheck_all', 'check_all', 'delete_checked', 'checked_to_bottom', 'sort_az'] as const
 export const NOTE_ACTIONS = ['duplicate', 'lock'] as const
 export const TAG_ACTIONS = ['create', 'rename', 'move', 'merge', 'delete'] as const
@@ -168,6 +183,7 @@ export const TOOLS: ToolSpec[] = [
         where: { type: 'string', enum: ['notes', 'archive', 'trash', 'all'], description: 'notes = main list (default), archive, trash, or all but trash' },
         has_reminder: { type: 'boolean', description: 'Only notes with (true) or without (false) a time reminder' },
         type: { type: 'string', enum: ['text', 'checklist'] },
+        color: { type: 'string', enum: colorKeys, description: 'Only notes with this colour' },
         has_phone: { type: 'boolean', description: 'Only notes that contain a phone number (true). Each result then lists its phone numbers.' },
         journal: { type: 'boolean', description: 'Only daily journal entries (true) or only other notes (false)' },
         days: { type: 'integer', description: 'Only notes created or edited in the last this many days' },
@@ -453,8 +469,28 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'open_screen',
-    description: 'Show one of the app\'s screens, when the user asks to go to it.',
+    description: 'Show one of the app\'s screens, when the user asks to go to it. Includes meeting_notes (Calendar meeting notes) and import (Google Keep Takeout & backups).',
     parameters: { type: 'object', properties: { screen: { type: 'string', enum: [...SCREENS] } }, required: ['screen'] },
+  },
+  {
+    name: 'filter_by_color',
+    description: 'Open the Notes screen filtered to one note colour (or "all" to clear the colour filter).',
+    parameters: { type: 'object', properties: { color: { type: 'string', enum: ['all', ...colorKeys], description: 'Note colour key, or "all" to show every colour' } }, required: ['color'] },
+  },
+  {
+    name: 'open_capture',
+    description: 'Open a capture screen so the user can take a photo, record a video, scan a document, read text from a photo (ocr), record a voice note, draw a sketch, or save what is on their clipboard.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...CAPTURE_ACTIONS] } }, required: ['action'] },
+  },
+  {
+    name: 'export_notes',
+    description: 'Export or import notes. import_keep: open Google Keep Takeout import. json_backup: save a JSON backup of all notes (locked notes stay encrypted; asks the user first). markdown_zip: save plain Markdown files and attachments as a .zip (locked notes are left out; asks the user first).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...EXPORT_ACTIONS] } }, required: ['action'] },
+  },
+  {
+    name: 'lock_screen',
+    description: 'Notes pinned to the Android lock screen (phone only). list: notes currently pinned to the lock screen. pin: show a note on the lock screen (asks the user first; private and locked notes are never allowed). unpin: take a note off the lock screen.',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: [...LOCK_SCREEN_ACTIONS] }, id: { ...STR, description: 'The note id (for pin and unpin)' } }, required: ['action'] },
   },
   {
     name: 'show_notes',
@@ -518,6 +554,22 @@ function summary(n: Note, port: NotesPort, words: string[] = []) {
   }
 }
 
+/** Resolves a colour key, Keep alias (RED, PINK, BROWN, CERULEAN, GREY), or display name ("Buttercream"). */
+export function resolveColorKey(raw: string | undefined | null): string | null {
+  const k = raw?.trim().toUpperCase() ?? ''
+  if (!k) return null
+  if (k === 'DEFAULT' || k === 'PAPER' || k === 'NONE') return 'DEFAULT'
+  if (k === 'RED' || k === 'CORAL' || k === 'PINK' || k === 'BLUSH CLAY') return 'CORAL'
+  if (k === 'ORANGE' || k === 'BROWN' || k === 'SOFT APRICOT') return 'ORANGE'
+  if (k === 'YELLOW' || k === 'BUTTERCREAM') return 'YELLOW'
+  if (k === 'GREEN' || k === 'SAGE MIST') return 'GREEN'
+  if (k === 'TEAL' || k === 'CERULEAN' || k === 'DEWDROP') return 'TEAL'
+  if (k === 'BLUE' || k === 'PERIWINKLE') return 'BLUE'
+  if (k === 'PURPLE' || k === 'LAVENDER') return 'PURPLE'
+  if (k === 'GRAY' || k === 'GREY' || k === 'WARM SAND') return 'GRAY'
+  return NOTE_COLORS.find((c) => c.key === k || c.name.toUpperCase() === k)?.key ?? null
+}
+
 /** Searches the readable notes; private notes are only counted. */
 export function searchNotes(port: NotesPort, args: Record<string, unknown>, now = Date.now()) {
   const where = str(args.where) ?? 'notes'
@@ -540,6 +592,12 @@ export function searchNotes(port: NotesPort, args: Record<string, unknown>, now 
   if (typeof args.has_reminder === 'boolean') list = list.filter((n) => (n.reminderTimeMillis != null) === args.has_reminder)
   if (args.type === 'checklist') list = list.filter((n) => n.noteType === 'CHECKLIST')
   if (args.type === 'text') list = list.filter((n) => n.noteType !== 'CHECKLIST')
+  const rawColor = str(args.color)?.trim()
+  if (rawColor) {
+    const key = resolveColorKey(rawColor)
+    if (!key) return { count: 0, notes: [] as ReturnType<typeof summary>[], locked_notes_not_searched: undefined as number | undefined, hint: undefined as string | undefined, error: `Unknown colour “${rawColor}”. Choose from ${colorKeys.join(', ')}.` }
+    list = list.filter((n) => noteColor(n.colorKey).key === key)
+  }
   if (typeof args.has_phone === 'boolean') list = list.filter((n) => (phoneNumbers(fullText(n)).length > 0) === args.has_phone)
   if (typeof args.journal === 'boolean') list = list.filter((n) => isJournal(n) === args.journal)
   const days = Number(args.days)
@@ -1214,6 +1272,116 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
         fx.screen = screen
         return { opened: screen }
       }
+      case 'filter_by_color': {
+        const raw = str(a.color)?.trim() ?? ''
+        if (!raw || /^(all|any|clear)$/i.test(raw)) {
+          fx.colorFilter = ''
+          fx.screen = 'notes'
+          fx.actions.push('Cleared the colour filter')
+          return { color: 'all', opened: 'notes' }
+        }
+        const key = resolveColorKey(raw)
+        if (!key) return { error: `Unknown colour “${raw}”. Choose from all, ${colorKeys.join(', ')}.` }
+        const count = port.notes().filter((n) => !n.isTrashed && !n.isArchived && !hidden(port, n) && noteColor(n.colorKey).key === key).length
+        const name = noteColor(key).name
+        fx.colorFilter = key
+        fx.screen = 'notes'
+        fx.actions.push(`Filtered notes to ${name} (${key})`)
+        return { color: key, name, count, opened: 'notes' }
+      }
+      case 'open_capture': {
+        const action = str(a.action)?.trim().toLowerCase() ?? ''
+        if (!(CAPTURE_ACTIONS as readonly string[]).includes(action)) {
+          return { error: `Unknown capture action. Choose from ${CAPTURE_ACTIONS.join(', ')}.` }
+        }
+        fx.capture = action
+        const labels: Record<string, string> = {
+          photo: 'Opened the camera to take a photo',
+          video: 'Opened the camera to record a video',
+          scan: 'Opened the document scanner',
+          ocr: 'Opened text from photo',
+          voice: 'Opened the voice recorder',
+          sketch: 'Opened a new sketch',
+          clipboard: 'Checked the clipboard to save a note',
+        }
+        fx.actions.push(labels[action] ?? 'Opened capture')
+        return { opened: action }
+      }
+      case 'export_notes': {
+        const action = str(a.action)?.trim().toLowerCase() ?? ''
+        if (action === 'import_keep') {
+          fx.screen = 'import'
+          fx.actions.push('Opened Google Keep import')
+          return { opened: 'import' }
+        }
+        if (action === 'json_backup') {
+          const ok = confirm ? await confirm({
+            title: 'Export a JSON backup of your notes?',
+            lines: ['Every note and tag will be written to a backup file.', 'Locked and password-protected notes stay encrypted.'],
+          }) : true
+          if (!ok) return DECLINED
+          const result = port.exportNotes ? await port.exportNotes('json_backup') : 'Export isn\'t available here.'
+          fx.actions.push(result)
+          return { exported: 'json_backup', result }
+        }
+        if (action === 'markdown_zip') {
+          const locked = port.notes().filter((n) => !n.isTrashed && isPrivate(n)).length
+          const lines = [
+            'Every non-private note and its attachments will be written as plain Markdown files in a .zip.',
+            locked > 0 ? `${locked} locked note${locked === 1 ? ' is' : 's are'} left out.` : 'Locked and password-protected notes are always left out.',
+          ]
+          const ok = confirm ? await confirm({ title: 'Export your notes as Markdown .zip?', lines }) : true
+          if (!ok) return DECLINED
+          const result = port.exportNotes ? await port.exportNotes('markdown_zip') : 'Export isn\'t available here.'
+          fx.actions.push(result)
+          return { exported: 'markdown_zip', locked_notes_excluded: locked, result }
+        }
+        return { error: 'Unknown action' }
+      }
+      case 'lock_screen': {
+        if (!port.supportsLockScreen?.()) return { error: 'Lock-screen notes are only available on Android phones.' }
+        const action = str(a.action)?.trim().toLowerCase() ?? ''
+        const isOnLock = (n: Note) => (n as Note & { pinnedToLockScreen?: boolean }).pinnedToLockScreen === true
+        if (action === 'list') {
+          const pinned = port.notes().filter((n) => !n.isTrashed && !isPrivate(n) && isOnLock(n))
+          return { count: pinned.length, notes: pinned.map((n) => summary(n, port)) }
+        }
+        if (action === 'pin') {
+          const id = str(a.id)?.trim() ?? ''
+          if (!id) return { error: 'Give the note id to pin to the lock screen.' }
+          const n = port.notes().find((x) => x.id === id)
+          if (!n) return { error: 'No note has that id.' }
+          if (isPrivate(n)) return { error: 'Vault and password-protected notes can\'t be shown on the lock screen.' }
+          if (n.isTrashed) return { error: 'That note is in the trash. Restore it first.' }
+          if (isOnLock(n)) return { unchanged: true, pinned: true }
+          const ok = confirm ? await confirm({
+            title: `Show ${quote(n)} on your lock screen?`,
+            lines: ['Anyone who picks up your phone can read this note without unlocking it.'],
+          }) : true
+          if (!ok) return DECLINED
+          fx.lockScreenBefore ??= {}
+          if (!(n.id in fx.lockScreenBefore)) fx.lockScreenBefore[n.id] = false
+          await port.setLockScreen?.(n.id, true)
+          addSource(fx, n.id)
+          fx.actions.push(`Pinned ${quote(n)} to the lock screen`)
+          return { pinned: true, id: n.id }
+        }
+        if (action === 'unpin') {
+          const id = str(a.id)?.trim() ?? ''
+          if (!id) return { error: 'Give the note id to remove from the lock screen.' }
+          const n = port.notes().find((x) => x.id === id)
+          if (!n) return { error: 'No note has that id.' }
+          if (isPrivate(n)) return { error: 'Vault and password-protected notes aren\'t shown on the lock screen.' }
+          if (!isOnLock(n)) return { unchanged: true, pinned: false }
+          fx.lockScreenBefore ??= {}
+          if (!(n.id in fx.lockScreenBefore)) fx.lockScreenBefore[n.id] = true
+          await port.setLockScreen?.(n.id, false)
+          addSource(fx, n.id)
+          fx.actions.push(`Removed ${quote(n)} from the lock screen`)
+          return { pinned: false, id: n.id }
+        }
+        return { error: 'Unknown action' }
+      }
       case 'plan_steps': {
         const raw = (Array.isArray(a.steps) ? a.steps : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
         const steps = raw.map((p) => ({ step: str(p.step)?.trim() ?? '', doable: p.doable === true, why: str(p.why_not)?.trim() ?? '', workaround: str(p.workaround)?.trim() ?? '' })).filter((p) => p.step)
@@ -1558,6 +1726,7 @@ export async function undoEffects(fx: TurnEffects, port: NotesPort) {
   for (const t of fx.tagsBefore ?? []) if (port.tags().some((x) => x.id === t.id)) await port.updateTag(t.id, { name: t.name, parentId: t.parentId ? mapId(t.parentId) : null })
   if (fx.searchesBefore) await port.setSavedSearches(fx.searchesBefore)
   for (const [name, value] of Object.entries(fx.settingsBefore ?? {})) await port.setSetting(name, value)
+  for (const [id, wasPinned] of Object.entries(fx.lockScreenBefore ?? {})) await port.setLockScreen?.(id, wasPinned)
   for (const before of fx.before) {
     const b = idMap.size ? { ...before, tagIds: before.tagIds.map(mapId), pinnedInTags: (before.pinnedInTags ?? []).map(mapId) } : before
     await port.save(b, 'Undid AI change')

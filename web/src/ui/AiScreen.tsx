@@ -110,6 +110,8 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
     const reply = r.reply || (r.effects.actions.length ? 'Done.' : r.effects.sources.length ? 'Here they are.' : '…')
     setChat({ history, entries: [...chat.entries, { id: nextId++, kind: 'ai', text: reply, effects: r.effects, ...(r.answeredBy ? { answeredBy: r.answeredBy, busyModel: cfg.model } : {}), ...(r.usedBackupKey ? { usedBackupKey: true } : {}), ...(r.incomplete ? { retry: { text, context } } : {}) }], busy: null })
     if (r.effects.open) openNote(r.effects.open)
+    else if (r.effects.capture) window.dispatchEvent(new CustomEvent('mykeep:capture', { detail: { action: r.effects.capture } }))
+    else if (r.effects.colorFilter !== undefined) location.hash = r.effects.colorFilter ? `#/notes?color=${encodeURIComponent(r.effects.colorFilter)}` : '#/notes?color='
     else if (r.effects.screen) location.hash = `#/${r.effects.screen === 'shared_lists' ? 'shared' : r.effects.screen}`
   } catch (e) {
     const err = e as Error
@@ -755,7 +757,7 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
   if (entry.kind === 'user') return <div className="ai-bubble user">{entry.text}{entry.images > 0 && <span className="muted"> · {entry.images} image{entry.images > 1 ? 's' : ''}</span>}</div>
   if (entry.kind === 'error') return <div className="ai-bubble error" role="alert" data-testid="ai-error">{entry.text}{entry.retry && <RetryButton retry={entry.retry} />}</div>
   const fx = entry.effects
-  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) + (fx.templatesCreated?.length ?? 0) + (fx.pinToggles?.length ?? 0) > 0 || !!fx.searchesBefore || !!fx.settingsBefore
+  const changed = fx.before.length + fx.created.length + (fx.tagsBefore?.length ?? 0) + (fx.templatesCreated?.length ?? 0) + (fx.pinToggles?.length ?? 0) > 0 || !!fx.searchesBefore || !!fx.settingsBefore || !!fx.lockScreenBefore
   return (
     <div className="ai-bubble ai" data-testid="ai-reply">
       <Markdown text={entry.text} />

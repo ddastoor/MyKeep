@@ -618,6 +618,14 @@ class MyKeepViewModel(
         )
     }
 
+    /** Sets the home colour filter directly without toggling (used by the AI assistant). */
+    fun applyColorFilter(colorKey: String?) {
+        _filterState.value = _filterState.value.copy(
+            section = NavSection.NOTES,
+            colorFilter = colorKey,
+        )
+    }
+
     fun selectTagFilter(tagId: String?) {
         _filterState.value = _filterState.value.copy(
             section = NavSection.NOTES,
@@ -1682,6 +1690,25 @@ class MyKeepViewModel(
                 else -> "Sync needs you to sign in with Google first (Sync screen)"
             }
         },
+        onExportNotes = { format ->
+            _exportToRun.tryEmit(format)
+            when (format) {
+                "json_backup" -> "Choose where to save your JSON backup"
+                "markdown_zip" -> "Choose where to save your Markdown .zip"
+                else -> "Export started"
+            }
+        },
+        lockScreenSupported = true,
+        onSetLockScreen = { noteId, pinned ->
+            val d = repository.getNoteOnce(noteId)
+            if (d != null && (!pinned || !d.note.isPrivate)) {
+                repository.setPinnedToLockScreen(noteId, pinned)
+                if (!pinned) {
+                    LockScreenNotes.cancel(appContext, noteId)
+                    lockScreenRendered.remove(noteId)
+                }
+            }
+        },
     )
 
     /** Registers the arrival alert for a note's place when it has coordinates, or removes it. */
@@ -1749,11 +1776,21 @@ class MyKeepViewModel(
             }
             _screenToOpen.tryEmit(screen)
         },
+        applyColorFilter = { colorKey -> applyColorFilter(colorKey) },
+        openCapture = { action -> _captureToOpen.tryEmit(action) },
     ) { requestOpenNote(it) }
 
     private val _screenToOpen = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** App screens the assistant asked to show (names from AiTools.SCREENS). */
     val screenToOpen: SharedFlow<String> = _screenToOpen.asSharedFlow()
+
+    private val _captureToOpen = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Capture flows the assistant asked to open (names from AiTools.CAPTURE_ACTIONS). */
+    val captureToOpen: SharedFlow<String> = _captureToOpen.asSharedFlow()
+
+    private val _exportToRun = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Export save pickers the assistant asked to open ("json_backup" or "markdown_zip"). */
+    val exportToRun: SharedFlow<String> = _exportToRun.asSharedFlow()
 
     private suspend fun scheduleAiReminder(noteId: String, at: Long?) {
         if (at == null) {

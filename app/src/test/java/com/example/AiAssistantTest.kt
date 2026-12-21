@@ -1509,4 +1509,182 @@ class AiAssistantTest {
         // The group-name and preset dialogs hold a text field, which never goes idle under
         // Robolectric; their actions are covered by the store and sync tests.
     }
+
+    @Test
+    fun `search_notes and filter_by_color handle colour keys, aliases, display names, clearing and errors`() = runBlocking {
+        val y = repo.createNote(title = "Sun", colorKey = "YELLOW")
+        val yArch = repo.createNote(title = "Old Sun", colorKey = "YELLOW")
+        repo.updateNoteFlags(listOf(yArch), isArchived = true)
+        val yLock = repo.createNote(title = "Secret Sun", colorKey = "YELLOW", isLocked = true)
+        val c = repo.createNote(title = "Sunset", colorKey = "CORAL")
+        val g = repo.createNote(title = "Forest", colorKey = "GREEN")
+        val s = repo.createNote(title = "Slate", colorKey = "GRAY")
+
+        fun idsOf(o: JSONObject) = o.getJSONArray("notes").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } }
+        assertEquals(listOf(y), idsOf(AiTools.run(call("search_notes", JSONObject().put("color", "YELLOW")), port, TurnEffects())))
+        assertEquals(listOf(c), idsOf(AiTools.run(call("search_notes", JSONObject().put("color", "red")), port, TurnEffects())))
+        assertEquals(listOf(g), idsOf(AiTools.run(call("search_notes", JSONObject().put("color", "Sage Mist")), port, TurnEffects())))
+        assertEquals(listOf(s), idsOf(AiTools.run(call("search_notes", JSONObject().put("color", "grey")), port, TurnEffects())))
+        assertTrue(AiTools.run(call("search_notes", JSONObject().put("color", "neon")), port, TurnEffects()).getString("error").contains("Unknown colour"))
+
+        val fx = TurnEffects()
+        val r = AiTools.run(call("filter_by_color", JSONObject().put("color", "yellow")), port, fx)
+        assertEquals("YELLOW", r.getString("color"))
+        assertEquals("Buttercream", r.getString("name"))
+        assertEquals(1, r.getInt("count"))
+        assertEquals("YELLOW", fx.colorFilter)
+        assertEquals("notes", fx.screen)
+        assertFalse(yLock.isEmpty())
+
+        val fxClear = TurnEffects()
+        val cleared = AiTools.run(call("filter_by_color", JSONObject().put("color", "all")), port, fxClear)
+        assertEquals("all", cleared.getString("color"))
+        assertEquals("", fxClear.colorFilter)
+        assertEquals("notes", fxClear.screen)
+
+        val fxBad = TurnEffects()
+        assertTrue(AiTools.run(call("filter_by_color", JSONObject().put("color", "ultraviolet")), port, fxBad).getString("error").contains("Unknown colour"))
+        assertNull(fxBad.colorFilter)
+    }
+
+    @Test
+    fun `open_capture and open_screen support all capture flows, meeting_notes and import`() = runBlocking {
+        for (action in listOf("photo", "video", "scan", "ocr", "voice", "sketch", "clipboard")) {
+            val fx = TurnEffects()
+            val r = AiTools.run(call("open_capture", JSONObject().put("action", action)), port, fx)
+            assertEquals(action, r.getString("opened"))
+            assertEquals(action, fx.capture)
+            assertEquals(1, fx.actions.size)
+        }
+        assertTrue(AiTools.run(call("open_capture", JSONObject().put("action", "hologram")), port, TurnEffects()).getString("error").contains("Unknown capture action"))
+
+        val fxMeet = TurnEffects()
+        assertEquals("meeting_notes", AiTools.run(call("open_screen", JSONObject().put("screen", "meeting_notes")), port, fxMeet).getString("opened"))
+        assertEquals("meeting_notes", fxMeet.screen)
+        val fxImp = TurnEffects()
+        assertEquals("import", AiTools.run(call("open_screen", JSONObject().put("screen", "import")), port, fxImp).getString("opened"))
+        assertEquals("import", fxImp.screen)
+    }
+
+    @Test
+    fun `export_notes always confirms before exporting and counts excluded locked and password notes`() = runBlocking {
+        repo.createNote(title = "Public")
+        repo.createNote(title = "Vault note", isLocked = true)
+        val sensId = repo.createNote(title = "Password note")
+        repo.updateNote(sensId) { it.copy(sensitiveKey = "salt|wrap") }
+        val trashedLock = repo.createNote(title = "Trashed secret", isLocked = true)
+        repo.updateNoteFlags(listOf(trashedLock), isTrashed = true)
+
+        val exported = mutableListOf<String>()
+        val exportPort = RepositoryAiPort(
+            repo,
+            scheduleReminder = { _, _ -> },
+            onExportNotes = { format -> exported += format; "Exported $format" },
+        )
+
+        // import_keep opens import without asking.
+        val fxImp = TurnEffects()
+        val imp = AiTools.run(call("export_notes", JSONObject().put("action", "import_keep")), exportPort, fxImp) { error("should not confirm") }
+        assertEquals("import", imp.getString("opened"))
+        assertEquals("import", fxImp.screen)
+
+        // json_backup asks even when planApproved is true; declining prevents export.
+        val fxDecline = TurnEffects().apply { planApproved = true }
+        val dec = AiTools.run(call("export_notes", JSONObject().put("action", "json_backup")), exportPort, fxDecline) { false }
+        assertTrue(dec.getBoolean("declined"))
+        assertTrue(exported.isEmpty())
+
+        // Approving exports json_backup.
+        val okJson = AiTools.run(call("export_notes", JSONObject().put("action", "json_backup")), exportPort, TurnEffects()) { true }
+        assertEquals("json_backup", okJson.getString("exported"))
+
+        // markdown_zip reports 2 non-trashed private notes excluded.
+        val lines = mutableListOf<String>()
+        val okMd = AiTools.run(call("export_notes", JSONObject().put("action", "markdown_zip")), exportPort, TurnEffects()) { a ->
+            lines += a.lines.joinToString(" ")
+            true
+        }
+        assertEquals("markdown_zip", okMd.getString("exported"))
+        assertEquals(2, okMd.getInt("locked_notes_excluded"))
+        assertTrue(lines.single().contains("2 locked notes are left out"))
+        assertEquals(listOf("json_backup", "markdown_zip"), exported)
+    }
+
+    @Test
+    fun `lock_screen blocks private notes even when IncludeLockedPort is active, confirms before pin, and undoes`() = runBlocking {
+        val okId = repo.createNote(title = "Groceries")
+        val alreadyId = repo.createNote(title = "Gate code")
+        repo.setPinnedToLockScreen(alreadyId, true)
+        val vaultId = repo.createNote(title = "Bank PIN", isLocked = true)
+        val sensId = repo.createNote(title = "Diary")
+        repo.updateNote(sensId) { it.copy(sensitiveKey = "s|k") }
+        val trashId = repo.createNote(title = "Old")
+        repo.updateNoteFlags(listOf(trashId), isTrashed = true)
+
+        // Default port has lockScreenSupported = false -> clear phone-only error.
+        assertTrue(AiTools.run(call("lock_screen", JSONObject().put("action", "list")), port, TurnEffects()).getString("error").contains("Android phones"))
+
+        val phonePort = RepositoryAiPort(
+            repo,
+            scheduleReminder = { _, _ -> },
+            canOpen = { true },
+            lockScreenSupported = true,
+        )
+        // Wrap in IncludeLockedPort to prove private notes are STILL hard-refused for the lock screen!
+        val unlockedPort = IncludeLockedPort(phonePort)
+
+        val listed = AiTools.run(call("lock_screen", JSONObject().put("action", "list")), unlockedPort, TurnEffects())
+        assertEquals(1, listed.getInt("count"))
+        assertEquals(alreadyId, listed.getJSONArray("notes").getJSONObject(0).getString("id"))
+
+        // Private and trashed notes can never be pinned to the lock screen.
+        assertTrue(AiTools.run(call("lock_screen", JSONObject().put("action", "pin").put("id", vaultId)), unlockedPort, TurnEffects()).getString("error").contains("can't be shown on the lock screen"))
+        assertTrue(AiTools.run(call("lock_screen", JSONObject().put("action", "pin").put("id", sensId)), unlockedPort, TurnEffects()).getString("error").contains("can't be shown on the lock screen"))
+        assertTrue(AiTools.run(call("lock_screen", JSONObject().put("action", "pin").put("id", trashId)), unlockedPort, TurnEffects()).getString("error").contains("trash"))
+        assertFalse(repo.getNoteOnce(vaultId)!!.note.pinnedToLockScreen)
+        assertFalse(repo.getNoteOnce(sensId)!!.note.pinnedToLockScreen)
+
+        // Pin asks for confirmation; declining leaves note unpinned.
+        val declined = AiTools.run(call("lock_screen", JSONObject().put("action", "pin").put("id", okId)), unlockedPort, TurnEffects()) { false }
+        assertTrue(declined.getBoolean("declined"))
+        assertFalse(repo.getNoteOnce(okId)!!.note.pinnedToLockScreen)
+
+        // Approving pins it, marks fx.changed, and Undo removes it.
+        val fxPin = TurnEffects()
+        val pinned = AiTools.run(call("lock_screen", JSONObject().put("action", "pin").put("id", okId)), unlockedPort, fxPin) { true }
+        assertTrue(pinned.getBoolean("pinned"))
+        assertTrue(fxPin.changed)
+        assertTrue(repo.getNoteOnce(okId)!!.note.pinnedToLockScreen)
+        AiTools.undo(fxPin, unlockedPort)
+        assertFalse(repo.getNoteOnce(okId)!!.note.pinnedToLockScreen)
+
+        // Unpin removes it and Undo puts it back.
+        val fxUnpin = TurnEffects()
+        val unpinned = AiTools.run(call("lock_screen", JSONObject().put("action", "unpin").put("id", alreadyId)), unlockedPort, fxUnpin)
+        assertFalse(unpinned.getBoolean("pinned"))
+        assertFalse(repo.getNoteOnce(alreadyId)!!.note.pinnedToLockScreen)
+        AiTools.undo(fxUnpin, unlockedPort)
+        assertTrue(repo.getNoteOnce(alreadyId)!!.note.pinnedToLockScreen)
+    }
+
+    @Test
+    fun `TimelineScreen filter chips scroll cleanly on narrow 200 percent font and respect FormMaxWidth on tablet`() {
+        val notes = runBlocking {
+            repeat(15) { i ->
+                repo.createNote(title = "Timeline Entry $i with a deliberately long heading to verify wrapping", body = "Body text $i")
+            }
+            repo.getAllNotesOnce()
+        }
+        org.robolectric.RuntimeEnvironment.setQualifiers("w320dp-h640dp-xhdpi")
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        composeRule.setContent {
+            com.example.ui.theme.MyKeepTheme(darkTheme = false) {
+                com.example.ui.screens.TimelineScreen(notes = notes, vaultUnlocked = false, onBack = {}, onOpenNote = {})
+            }
+        }
+        composeRule.waitForIdle()
+        val violations = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
+        assertEquals("TimelineScreen narrow 200% font layout violations", emptyList<com.example.visual.LayoutLint.Violation>(), violations)
+        composeRule.onNodeWithTag("timeline_include_archived").performScrollTo().assertExists()
+    }
 }

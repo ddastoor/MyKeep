@@ -92,7 +92,7 @@ object AppCommands {
         AppCommand("go_ask", "Ask MyKeep", "Go to", listOf("ask", "question", "answer from my notes")),
         AppCommand("go_settings", "Settings", "Go to", listOf("preferences", "options", "writing & privacy")),
         AppCommand("go_connect", "Connected apps", "Go to", listOf("integrations", "other apps")),
-        AppCommand("go_meeting_notes", "Meeting notes from Calendar", "Go to", listOf("meeting", "calendar events")),
+        AppCommand("go_meeting_notes", "Meeting notes from Calendar", "Go to", listOf("meeting", "meeting notes", "calendar events")),
         AppCommand("jump_to_note", "Jump to a note", "Tools", listOf("jump", "quick switcher", "go to note", "find note", "open note"), "Ctrl+K"),
         AppCommand("find_command", "Find a command", "Tools", listOf("command palette", "actions", "search everywhere"), "Ctrl+Shift+A"),
         AppCommand("find_replace", "Find & replace", "Tools", listOf("replace across notes", "find and replace", "find & replace, activity, privacy")),

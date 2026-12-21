@@ -115,3 +115,101 @@ export function morningBriefing(notes: Note[], now = Date.now()): string {
   } else if (daily) parts.push("Today's checklist is all done.")
   return parts.join(' ')
 }
+
+// ---------------- Meeting notes from Calendar (mirrors MeetingNotesFromCalendar.kt) ----------------
+export const MEETING_LOOK_BACK_MS = 2 * 60 * 60 * 1000
+export const MEETING_LOOK_AHEAD_MS = 12 * 60 * 60 * 1000
+
+export interface MeetingEvent {
+  eventId: string
+  title: string
+  startMillis: number
+  endMillis: number
+  location: string
+  description: string
+  attendees: string[]
+}
+
+export interface MeetingDraft {
+  title: string
+  body: string
+}
+
+export type MeetingStatus = 'NOW' | 'UP NEXT' | 'JUST ENDED'
+
+export function meetingStatus(event: MeetingEvent, now = Date.now()): MeetingStatus {
+  if (event.startMillis <= now && event.endMillis > now) return 'NOW'
+  if (event.startMillis > now) return 'UP NEXT'
+  return 'JUST ENDED'
+}
+
+/**
+ * Ongoing meetings first (most recently started), then upcoming (soonest first), then recently
+ * ended (most recently ended). Deduplicates recurring instances sharing (eventId, startMillis).
+ */
+export function rankMeetingEvents(events: MeetingEvent[], now = Date.now()): MeetingEvent[] {
+  const seen = new Set<string>()
+  const unique: MeetingEvent[] = []
+  for (const e of events) {
+    const key = `${e.eventId}\u0000${e.startMillis}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      unique.push(e)
+    }
+  }
+  const ongoing = unique.filter((e) => e.startMillis <= now && e.endMillis > now).sort((a, b) => b.startMillis - a.startMillis)
+  const upcoming = unique.filter((e) => e.startMillis > now).sort((a, b) => a.startMillis - b.startMillis)
+  const ended = unique.filter((e) => e.endMillis <= now).sort((a, b) => b.endMillis - a.endMillis)
+  return [...ongoing, ...upcoming, ...ended]
+}
+
+/** Strips basic HTML markup Google Calendar sometimes includes in event descriptions. */
+export function cleanCalendarDescription(raw: string): string {
+  if (!raw) return ''
+  if (!/[<&]/.test(raw)) return raw
+  return raw
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|tr)\s*>/gi, '\n')
+    .replace(/<\s*li[^>]*>/gi, '- ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+}
+
+/** Builds a ready-to-use Markdown meeting note from a calendar event (1:1 with Android). */
+export function buildMeetingDraft(event: MeetingEvent): MeetingDraft {
+  const cleanTitle = event.title.trim() || 'Meeting'
+  const dateLabel = new Date(event.startMillis).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+  const startLabel = time(event.startMillis)
+  const endLabel = time(event.endMillis)
+  const lines: string[] = [`**When:** ${dateLabel} · ${startLabel} – ${endLabel}`]
+  if (event.location.trim()) lines.push(`**Where:** ${event.location.trim()}`)
+  lines.push('')
+  lines.push('## Attendees')
+  const attendees = [...new Set(event.attendees.map((a) => a.trim()).filter(Boolean))]
+  if (!attendees.length) lines.push('- ')
+  else attendees.forEach((a) => lines.push(`- ${a}`))
+  lines.push('')
+  lines.push('## Agenda')
+  const agenda = cleanCalendarDescription(event.description).trim()
+  if (!agenda) {
+    lines.push('- ')
+  } else {
+    for (const line of agenda.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      lines.push(line.startsWith('-') || line.startsWith('*') ? line : `- ${line}`)
+    }
+  }
+  lines.push('')
+  lines.push('## Notes')
+  lines.push('')
+  lines.push('## Decisions')
+  lines.push('- ')
+  lines.push('')
+  lines.push('## Action items')
+  lines.push('- [ ] ')
+  return { title: `Meeting — ${cleanTitle}`, body: lines.join('\n') }
+}

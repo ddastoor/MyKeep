@@ -87,6 +87,12 @@ interface AiNotesPort {
     suspend fun stopSharing(noteId: String)
     /** Syncs one shared list (or all with null); returns a short result. */
     suspend fun syncShared(noteId: String?): String
+    /** Exports notes as a JSON backup ("json_backup") or Markdown archive ("markdown_zip"); returns a short status. */
+    suspend fun exportNotes(format: String): String = "Export isn't available here."
+    /** True on Android phones that support lock-screen pinned notes. */
+    fun supportsLockScreen(): Boolean = false
+    /** Pins or unpins a note on the lock screen. */
+    suspend fun setLockScreen(noteId: String, pinned: Boolean) {}
     /** True when [d] is a locked note that is unlocked right now (vault PIN, or its own password this session). */
     fun isUnlockedNow(d: NoteWithDetails): Boolean = false
     /** True for a locked note the AI may use: only with "Include locked notes" on (see [IncludeLockedPort]). */
@@ -132,6 +138,12 @@ class TurnEffects {
     var planApproved = false
     /** A screen the assistant asked the app to show (see [AiTools.SCREENS]). */
     var screen: String? = null
+    /** A note colour filter the assistant asked the Notes screen to apply ("" clears the filter). */
+    var colorFilter: String? = null
+    /** A capture flow the assistant asked the app to open (see [AiTools.CAPTURE_ACTIONS]). */
+    var capture: String? = null
+    /** Lock-screen pin states before this turn changed them (noteId -> wasPinned). */
+    val lockScreenBefore = linkedMapOf<String, Boolean>()
     /** Tags as they were before this turn renamed or moved them. */
     val tagsBefore = mutableListOf<TagEntity>()
     /** Things this turn did that Undo can't take back (deletions). */
@@ -148,13 +160,16 @@ class TurnEffects {
     var searchesBefore: List<com.example.domain.SavedSearch>? = null
     /** Settings as they were before this turn changed them. */
     val settingsBefore = linkedMapOf<String, String>()
-    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null || settingsBefore.isNotEmpty() || tagsDeleted.isNotEmpty() || tagsCreated.isNotEmpty()
+    val changed: Boolean get() = before.isNotEmpty() || created.isNotEmpty() || tagsBefore.isNotEmpty() || templatesCreated.isNotEmpty() || pinToggles.isNotEmpty() || searchesBefore != null || settingsBefore.isNotEmpty() || tagsDeleted.isNotEmpty() || tagsCreated.isNotEmpty() || lockScreenBefore.isNotEmpty()
 }
 
 object AiTools {
     private val colorKeys = NoteColorTint.entries.map { it.key }
     /** Screens the assistant can open; the same names on the web. */
-    val SCREENS = listOf("notes", "reminders", "archive", "trash", "tags", "templates", "vault", "sync", "duplicates", "timeline", "dashboard", "habits", "graph", "map", "stats", "shared_lists")
+    val SCREENS = listOf("notes", "reminders", "archive", "trash", "tags", "templates", "vault", "sync", "duplicates", "timeline", "dashboard", "habits", "graph", "map", "stats", "shared_lists", "meeting_notes", "import")
+    val CAPTURE_ACTIONS = listOf("photo", "video", "scan", "ocr", "voice", "sketch", "clipboard")
+    val EXPORT_ACTIONS = listOf("json_backup", "markdown_zip", "import_keep")
+    val LOCK_SCREEN_ACTIONS = listOf("list", "pin", "unpin")
     val CHECKLIST_ACTIONS = listOf("uncheck_all", "check_all", "delete_checked", "checked_to_bottom", "sort_az")
     val NOTE_ACTIONS = listOf("duplicate", "lock")
     val TAG_ACTIONS = listOf("create", "rename", "move", "merge", "delete")
@@ -203,6 +218,7 @@ object AiTools {
                 "where" to enumOf(listOf("notes", "archive", "trash", "all"), "notes = main list (default), archive, trash, or all but trash"),
                 "has_reminder" to JSONObject().put("type", "boolean").put("description", "Only notes with (true) or without (false) a time reminder"),
                 "type" to enumOf(listOf("text", "checklist")),
+                "color" to enumOf(colorKeys, "Only notes with this colour"),
                 "has_phone" to JSONObject().put("type", "boolean").put("description", "Only notes that contain a phone number (true). Each result then lists its phone numbers."),
                 "journal" to JSONObject().put("type", "boolean").put("description", "Only daily journal entries (true) or only other notes (false)"),
                 "days" to JSONObject().put("type", "integer").put("description", "Only notes created or edited in the last this many days"),
@@ -334,7 +350,11 @@ object AiTools {
         ToolSpec("pin_in_tag", "Pin a note at the top of one tag's list (pinned true), or unpin it there (false). The note must have the tag.", obj("id" to str(), "tag" to str("The tag, as Parent/Child or just its name"), "pinned" to JSONObject().put("type", "boolean"), required = listOf("id", "tag", "pinned"))),
         ToolSpec("journal_entry", "Open today's journal entry, making it with today's question when there is none yet.", obj()),
         ToolSpec("random_note", "Open a random note from the main list, to rediscover something.", obj()),
-        ToolSpec("open_screen", "Show one of the app's screens, when the user asks to go to it.", obj("screen" to enumOf(SCREENS), required = listOf("screen"))),
+        ToolSpec("open_screen", "Show one of the app's screens, when the user asks to go to it. Includes meeting_notes (Calendar meeting notes) and import (Google Keep Takeout & backups).", obj("screen" to enumOf(SCREENS), required = listOf("screen"))),
+        ToolSpec("filter_by_color", "Open the Notes screen filtered to one note colour (or \"all\" to clear the colour filter).", obj("color" to enumOf(listOf("all") + colorKeys, "Note colour key, or \"all\" to show every colour"), required = listOf("color"))),
+        ToolSpec("open_capture", "Open a capture screen so the user can take a photo, record a video, scan a document, read text from a photo (ocr), record a voice note, draw a sketch, or save what is on their clipboard.", obj("action" to enumOf(CAPTURE_ACTIONS), required = listOf("action"))),
+        ToolSpec("export_notes", "Export or import notes. import_keep: open Google Keep Takeout import. json_backup: save a JSON backup of all notes (locked notes stay encrypted; asks the user first). markdown_zip: save plain Markdown files and attachments as a .zip (locked notes are left out; asks the user first).", obj("action" to enumOf(EXPORT_ACTIONS), required = listOf("action"))),
+        ToolSpec("lock_screen", "Notes pinned to the Android lock screen (phone only). list: notes currently pinned to the lock screen. pin: show a note on the lock screen (asks the user first; private and locked notes are never allowed). unpin: take a note off the lock screen.", obj("action" to enumOf(LOCK_SCREEN_ACTIONS), "id" to str("The note id (for pin and unpin)"), required = listOf("action"))),
         ToolSpec("show_notes", "Show notes to the user as tappable cards under your reply. Use it whenever the user asks to find, list or see notes.", obj("ids" to ids, required = listOf("ids"))),
         ToolSpec("open_note", "Open a note on screen for the user, when they ask to open or go to it.", obj("id" to str(), required = listOf("id"))),
     )
@@ -468,6 +488,10 @@ object AiTools {
         when (a.text("type")) {
             "checklist" -> list = list.filter { it.note.noteType == NoteType.CHECKLIST }
             "text" -> list = list.filter { it.note.noteType != NoteType.CHECKLIST }
+        }
+        a.text("color")?.trim()?.takeIf { it.isNotEmpty() }?.let { rawColor ->
+            val key = resolveColorKey(rawColor) ?: return err("Unknown colour “$rawColor”. Choose from ${colorKeys.joinToString(", ")}.")
+            list = list.filter { NoteColorTint.fromKey(it.note.colorKey).key == key }
         }
         if (a.has("has_phone") && !a.isNull("has_phone")) {
             val want = a.optBoolean("has_phone")
@@ -1267,6 +1291,132 @@ object AiTools {
         return JSONObject().put("id", id).put("created", created)
     }
 
+    /** Resolves a colour key, Keep alias (RED, PINK, BROWN, CERULEAN, GREY), or display name ("Buttercream"). */
+    fun resolveColorKey(raw: String?): String? {
+        val k = raw?.trim()?.uppercase()?.ifEmpty { return null } ?: return null
+        return when (k) {
+            "DEFAULT", "PAPER", "NONE" -> "DEFAULT"
+            "RED", "CORAL", "PINK", "BLUSH CLAY" -> "CORAL"
+            "ORANGE", "BROWN", "SOFT APRICOT" -> "ORANGE"
+            "YELLOW", "BUTTERCREAM" -> "YELLOW"
+            "GREEN", "SAGE MIST" -> "GREEN"
+            "TEAL", "CERULEAN", "DEWDROP" -> "TEAL"
+            "BLUE", "PERIWINKLE" -> "BLUE"
+            "PURPLE", "LAVENDER" -> "PURPLE"
+            "GRAY", "GREY", "WARM SAND" -> "GRAY"
+            else -> NoteColorTint.entries.firstOrNull { it.key == k || it.displayName.equals(k, true) }?.key
+        }
+    }
+
+    private suspend fun filterByColor(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val raw = a.text("color")?.trim().orEmpty()
+        if (raw.isEmpty() || raw.equals("all", true) || raw.equals("any", true) || raw.equals("clear", true)) {
+            fx.colorFilter = ""
+            fx.screen = "notes"
+            fx.actions += "Cleared the colour filter"
+            return JSONObject().put("color", "all").put("opened", "notes")
+        }
+        val key = resolveColorKey(raw) ?: return err("Unknown colour “$raw”. Choose from all, ${colorKeys.joinToString(", ")}.")
+        val count = port.notes().count { !it.note.isTrashed && !it.note.isArchived && !hidden(port, it) && NoteColorTint.fromKey(it.note.colorKey).key == key }
+        val label = NoteColorTint.fromKey(key).displayName
+        fx.colorFilter = key
+        fx.screen = "notes"
+        fx.actions += "Filtered notes to $label ($key)"
+        return JSONObject().put("color", key).put("name", label).put("count", count).put("opened", "notes")
+    }
+
+    private fun openCapture(a: JSONObject, fx: TurnEffects): JSONObject {
+        val action = a.text("action")?.trim()?.lowercase().orEmpty()
+        if (action !in CAPTURE_ACTIONS) return err("Unknown capture action. Choose from ${CAPTURE_ACTIONS.joinToString(", ")}.")
+        fx.capture = action
+        val label = when (action) {
+            "photo" -> "Opened the camera to take a photo"
+            "video" -> "Opened the camera to record a video"
+            "scan" -> "Opened the document scanner"
+            "ocr" -> "Opened text from photo"
+            "voice" -> "Opened the voice recorder"
+            "sketch" -> "Opened a new sketch"
+            "clipboard" -> "Checked the clipboard to save a note"
+            else -> "Opened capture"
+        }
+        fx.actions += label
+        return JSONObject().put("opened", action)
+    }
+
+    private suspend fun exportNotesTool(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        return when (val action = a.text("action")?.trim()?.lowercase().orEmpty()) {
+            "import_keep" -> {
+                fx.screen = "import"
+                fx.actions += "Opened Google Keep import"
+                JSONObject().put("opened", "import")
+            }
+            "json_backup" -> {
+                val ok = confirm?.invoke(AiApproval(
+                    "Export a JSON backup of your notes?",
+                    listOf("Every note and tag will be written to a backup file.", "Locked and password-protected notes stay encrypted."),
+                )) ?: true
+                if (!ok) return DECLINED
+                val result = port.exportNotes("json_backup")
+                fx.actions += result
+                JSONObject().put("exported", "json_backup").put("result", result)
+            }
+            "markdown_zip" -> {
+                val locked = port.notes().count { !it.note.isTrashed && it.note.isPrivate }
+                val lines = buildList {
+                    add("Every non-private note and its attachments will be written as plain Markdown files in a .zip.")
+                    if (locked > 0) add("$locked locked note${if (locked == 1) " is" else "s are"} left out.")
+                    else add("Locked and password-protected notes are always left out.")
+                }
+                val ok = confirm?.invoke(AiApproval("Export your notes as Markdown .zip?", lines)) ?: true
+                if (!ok) return DECLINED
+                val result = port.exportNotes("markdown_zip")
+                fx.actions += result
+                JSONObject().put("exported", "markdown_zip").put("locked_notes_excluded", locked).put("result", result)
+            }
+            else -> err("Unknown action")
+        }
+    }
+
+    private suspend fun lockScreenTool(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {
+        if (!port.supportsLockScreen()) return err("Lock-screen notes are only available on Android phones.")
+        val tags = port.tags()
+        return when (val action = a.text("action")?.trim()?.lowercase().orEmpty()) {
+            "list" -> {
+                val pinned = port.notes().filter { !it.note.isTrashed && !it.note.isPrivate && it.note.pinnedToLockScreen }
+                JSONObject().put("count", pinned.size).put("notes", JSONArray(pinned.map { summary(it, tags) }))
+            }
+            "pin" -> {
+                val id = a.text("id")?.trim().orEmpty().ifEmpty { return err("Give the note id to pin to the lock screen.") }
+                val d = port.notes().firstOrNull { it.note.id == id } ?: return err("No note has that id.")
+                if (d.note.isPrivate) return err("Vault and password-protected notes can't be shown on the lock screen.")
+                if (d.note.isTrashed) return err("That note is in the trash. Restore it first.")
+                if (d.note.pinnedToLockScreen) return JSONObject().put("unchanged", true).put("pinned", true)
+                val ok = confirm?.invoke(AiApproval(
+                    "Show ${quote(d)} on your lock screen?",
+                    listOf("Anyone who picks up your phone can read this note without unlocking it."),
+                )) ?: true
+                if (!ok) return DECLINED
+                if (d.note.id !in fx.lockScreenBefore) fx.lockScreenBefore[d.note.id] = false
+                port.setLockScreen(d.note.id, true)
+                fx.source(d.note.id)
+                fx.actions += "Pinned ${quote(d)} to the lock screen"
+                JSONObject().put("pinned", true).put("id", d.note.id)
+            }
+            "unpin" -> {
+                val id = a.text("id")?.trim().orEmpty().ifEmpty { return err("Give the note id to remove from the lock screen.") }
+                val d = port.notes().firstOrNull { it.note.id == id } ?: return err("No note has that id.")
+                if (d.note.isPrivate) return err("Vault and password-protected notes aren't shown on the lock screen.")
+                if (!d.note.pinnedToLockScreen) return JSONObject().put("unchanged", true).put("pinned", false)
+                if (d.note.id !in fx.lockScreenBefore) fx.lockScreenBefore[d.note.id] = true
+                port.setLockScreen(d.note.id, false)
+                fx.source(d.note.id)
+                fx.actions += "Removed ${quote(d)} from the lock screen"
+                JSONObject().put("pinned", false).put("id", d.note.id)
+            }
+            else -> err("Unknown action")
+        }
+    }
+
     /** Runs one tool call; the result goes back to the model. Errors come back as { error }. */
     suspend fun run(call: ToolCall, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm? = null): JSONObject {
         val a = call.args
@@ -1377,6 +1527,10 @@ object AiTools {
                     JSONObject().put("opened", summary(d, port.tags()))
                 }
                 "open_screen" -> a.text("screen").takeIf { it in SCREENS }?.let { fx.screen = it; JSONObject().put("opened", it) } ?: err("Unknown screen")
+                "filter_by_color" -> filterByColor(a, port, fx)
+                "open_capture" -> openCapture(a, fx)
+                "export_notes" -> exportNotesTool(a, port, fx, confirm)
+                "lock_screen" -> lockScreenTool(a, port, fx, confirm)
                 "merge_notes" -> mergeNotes(a, port, fx, confirm)
                 "split_note" -> splitNote(a, port, fx, confirm)
                 "move_items" -> moveItems(a, port, fx, confirm)
@@ -1558,6 +1712,7 @@ object AiTools {
         fx.pinToggles.reversed().forEach { (n, t) -> if (port.tags().any { it.id == mapId(t) }) port.togglePinInTag(n, mapId(t)) }
         fx.searchesBefore?.let { port.setSavedSearches(it) }
         fx.settingsBefore.forEach { (name, value) -> port.setSetting(name, value) }
+        fx.lockScreenBefore.forEach { (id, wasPinned) -> port.setLockScreen(id, wasPinned) }
         val now = port.tags()
         fx.before.forEach { b ->
             port.restore(if (idMap.isEmpty()) b else b.copy(tags = b.tags.map { t -> now.firstOrNull { it.id == mapId(t.id) } ?: t }))

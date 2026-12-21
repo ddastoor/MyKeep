@@ -6,7 +6,7 @@ import * as store from '../store'
 import { authorize, googleApi, hasScopes, hasValidToken } from './drive'
 import { DRIVE_FILE_SCOPE } from './googleDocs'
 import { buildBundle, testRestore } from './bundle'
-import { sheetTable, toCsv, type AgendaEvent } from '../domain/integrations'
+import { MEETING_LOOK_AHEAD_MS, MEETING_LOOK_BACK_MS, rankMeetingEvents, sheetTable, toCsv, type AgendaEvent, type MeetingEvent } from '../domain/integrations'
 import { backupFileName, backupsToPrune, backupVerdict, isBackupDue, isVerifyDue, BACKUP_KEEP } from '../domain/reliability'
 import type { Note } from '../model'
 
@@ -45,7 +45,22 @@ export function downloadCsv(n: Note) {
 }
 
 // ---------------- Calendar ----------------
-interface CalEvent { id: string; summary?: string; location?: string; status?: string; start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string } }
+interface CalAttendee { displayName?: string; email?: string; self?: boolean }
+interface CalEvent {
+  id: string
+  summary?: string
+  location?: string
+  description?: string
+  status?: string
+  start?: { date?: string; dateTime?: string }
+  end?: { date?: string; dateTime?: string }
+  attendees?: CalAttendee[]
+}
+
+/** True when Google Calendar read access has already been granted this session. */
+export function hasCalendarAccess(): boolean {
+  return hasValidToken() && hasScopes([CALENDAR_SCOPE])
+}
 
 /** Today's events from the primary Google Calendar. Call from a click: it may ask for access. */
 export async function todaysEvents(now = Date.now()): Promise<AgendaEvent[]> {
@@ -60,6 +75,43 @@ export async function todaysEvents(now = Date.now()): Promise<AgendaEvent[]> {
     const en = allDay ? new Date(`${e.end?.date ?? e.start!.date}T00:00:00`).getTime() : Date.parse(e.end?.dateTime ?? e.start?.dateTime ?? '')
     return { id: e.id, title: e.summary ?? '', start: s, end: en, allDay, location: e.location }
   })
+}
+
+/**
+ * Timed meetings from the primary Google Calendar within [now - 2h, now + 12h], ranked ongoing,
+ * upcoming, then just ended (1:1 with Android's MeetingNotesFromCalendar). Pass interactive=true
+ * from a button click to request Google Calendar read access.
+ */
+export async function meetingEvents(now = Date.now(), interactive = false): Promise<MeetingEvent[]> {
+  if (interactive) await authorize([CALENDAR_SCOPE])
+  else if (!hasCalendarAccess()) throw new Error('Allow calendar access to load your meetings.')
+  const p = new URLSearchParams({
+    timeMin: new Date(now - MEETING_LOOK_BACK_MS).toISOString(),
+    timeMax: new Date(now + MEETING_LOOK_AHEAD_MS).toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: '50',
+  })
+  const r = await googleApi<{ items?: CalEvent[] }>(`https://www.googleapis.com/calendar/v3/calendars/primary/events?${p}`, {}, 'Google Calendar')
+  const events: MeetingEvent[] = []
+  for (const e of r.items ?? []) {
+    if (e.status === 'cancelled' || !e.start?.dateTime) continue
+    const startMillis = Date.parse(e.start.dateTime)
+    if (Number.isNaN(startMillis)) continue
+    const rawEnd = e.end?.dateTime ? Date.parse(e.end.dateTime) : startMillis + 30 * 60_000
+    const endMillis = Number.isNaN(rawEnd) || rawEnd <= startMillis ? startMillis + 30 * 60_000 : rawEnd
+    const attendees = [...new Set((e.attendees ?? []).map((a) => a.displayName?.trim() || a.email?.trim() || '').filter(Boolean))]
+    events.push({
+      eventId: e.id || `${startMillis}`,
+      title: (e.summary ?? '').trim(),
+      startMillis,
+      endMillis,
+      location: (e.location ?? '').trim(),
+      description: e.description ?? '',
+      attendees,
+    })
+  }
+  return rankMeetingEvents(events, now)
 }
 
 // ---------------- Scheduled backups ----------------

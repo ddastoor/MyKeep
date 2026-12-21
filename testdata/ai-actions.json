@@ -311,6 +311,101 @@
       "preset": "Open my shared lists"
     },
     {
+      "tool": "open_screen",
+      "action": "meeting_notes",
+      "group": "Go to",
+      "preset": "Open meeting notes from my calendar"
+    },
+    {
+      "tool": "open_screen",
+      "action": "import",
+      "group": "Go to",
+      "preset": "Open Google Keep import and export"
+    },
+    {
+      "tool": "filter_by_color",
+      "group": "Find & read",
+      "preset": "Show my yellow notes"
+    },
+    {
+      "tool": "open_capture",
+      "action": "photo",
+      "group": "Write & edit",
+      "preset": "Take a photo for a new note"
+    },
+    {
+      "tool": "open_capture",
+      "action": "video",
+      "group": "Write & edit",
+      "preset": "Record a video for a new note"
+    },
+    {
+      "tool": "open_capture",
+      "action": "scan",
+      "group": "Write & edit",
+      "preset": "Scan a document into a new note"
+    },
+    {
+      "tool": "open_capture",
+      "action": "ocr",
+      "group": "Write & edit",
+      "preset": "Read text from a photo into a new note"
+    },
+    {
+      "tool": "open_capture",
+      "action": "voice",
+      "group": "Write & edit",
+      "preset": "Record a voice note"
+    },
+    {
+      "tool": "open_capture",
+      "action": "sketch",
+      "group": "Write & edit",
+      "preset": "Start a new sketch"
+    },
+    {
+      "tool": "open_capture",
+      "action": "clipboard",
+      "group": "Write & edit",
+      "preset": "Save what I copied to my clipboard as a note"
+    },
+    {
+      "tool": "export_notes",
+      "action": "json_backup",
+      "group": "Settings & sync",
+      "preset": "Export a JSON backup of my notes"
+    },
+    {
+      "tool": "export_notes",
+      "action": "markdown_zip",
+      "group": "Settings & sync",
+      "preset": "Export my notes as Markdown files"
+    },
+    {
+      "tool": "export_notes",
+      "action": "import_keep",
+      "group": "Settings & sync",
+      "preset": "Import my notes from Google Keep Takeout"
+    },
+    {
+      "tool": "lock_screen",
+      "action": "list",
+      "group": "Organise",
+      "preset": "Which notes are pinned to my lock screen?"
+    },
+    {
+      "tool": "lock_screen",
+      "action": "pin",
+      "group": "Organise",
+      "preset": "Pin my shopping list to my lock screen"
+    },
+    {
+      "tool": "lock_screen",
+      "action": "unpin",
+      "group": "Organise",
+      "preset": "Remove my shopping list from my lock screen"
+    },
+    {
       "tool": "template_tools",
       "action": "list",
       "group": "Templates & repeats",

@@ -145,8 +145,9 @@ export function searchCommands(query: string, opts: { ai?: boolean; limit?: numb
 export interface CommandHost {
   go: (path: string) => void
   newNote: (type: 'TEXT' | 'CHECKLIST') => void
-  capture: (kind: 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera') => void
+  capture: (kind: 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video') => void
   pickImage: () => void
+  photoText: () => void
   daily: () => void
   journal: () => void
   floating: () => void
@@ -168,7 +169,7 @@ const GO: Record<string, string> = {
   go_notes: 'notes', go_reminders: 'reminders', go_archive: 'archive', go_trash: 'trash', go_tags: 'tags',
   go_templates: 'templates', go_vault: 'vault', go_sync: 'sync', go_duplicates: 'duplicates', go_timeline: 'timeline',
   go_dashboard: 'dashboard', go_habits: 'habits', go_graph: 'graph', go_map: 'map', go_stats: 'stats',
-  go_shared_lists: 'shared', go_recent: 'recent', go_import: 'import', go_organise: 'organise',
+  go_shared_lists: 'shared', go_recent: 'recent', go_import: 'import', go_meeting_notes: 'meeting_notes', go_organise: 'organise',
   go_board: 'organise/board', go_week: 'organise/week', go_packing: 'organise/packing', go_cleanup: 'organise/cleanup',
   go_color_rules: 'organise/colors', go_expiry: 'expiry', go_ai: 'ai', go_ask: 'ask',
   go_settings: 'settings', find_replace: 'replace', activity: 'activity',
@@ -197,9 +198,10 @@ export function runCommand(id: string, host: CommandHost): boolean {
     case 'new_sketch': host.capture('drawing'); return true
     case 'new_voice': host.capture('voice'); return true
     case 'new_camera': host.capture('camera'); return true
-    case 'new_video': host.capture('camera'); return true // the webcam dialog records photo or video
+    case 'new_video': host.capture('video'); return true
     case 'new_image': host.pickImage(); return true
     case 'scan_document': host.capture('scan'); return true
+    case 'text_from_photo': host.photoText(); return true
     case 'google_photos': host.capture('gphotos'); return true
     case 'maps_place': host.capture('place'); return true
     case 'whatsapp_import': host.capture('whatsapp'); return true

@@ -115,3 +115,33 @@ a.btn { text-decoration: none; }
 .app-loading { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; align-content: center; gap: 10px; color: var(--ink-2); }
 .app-loading .brand-name { font-size: 28px; color: var(--ink); }
 .app-loading .ai-dots { margin: 0; }
+
+/* ---------- Meeting notes from Calendar ---------- */
+.meeting-screen { max-width: 760px; margin: 0 auto; }
+.meeting-panel { margin-top: 12px; }
+.meeting-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.meeting-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%;
+  padding: 16px 18px; border-radius: 16px; border: 1px solid var(--outline); background: var(--surface);
+  color: var(--ink); text-align: left; cursor: pointer; min-width: 0;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.meeting-card:hover:not(:disabled), .meeting-card:focus-visible { border-color: var(--primary); box-shadow: var(--shadow); }
+.meeting-card:disabled { opacity: 0.65; cursor: progress; }
+.meeting-status {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.05em; color: var(--ink-muted);
+  overflow-wrap: anywhere; max-width: 100%;
+}
+.meeting-status.now { color: var(--primary); }
+.meeting-title { font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; max-width: 100%; }
+.meeting-meta { overflow-wrap: anywhere; max-width: 100%; line-height: 1.4; }
+
+/* ---------- Wide-screen typography & reading measure (desktop / tablet) ---------- */
+@media (min-width: 1100px) {
+  .page-title { font-size: 30px; letter-spacing: -0.015em; line-height: 1.25; }
+  .panel p, .panel .steps li { max-width: 68ch; line-height: 1.6; }
+  .editor-scroll .md, .editor-scroll .editor-body { max-width: 68ch; line-height: 1.68; }
+  .ai-screen { max-width: 840px; }
+  .ai-bubble { max-width: min(100%, 66ch); line-height: 1.6; }
+  .grid.list { max-width: 720px; }
+}
