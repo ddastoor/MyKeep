@@ -32,6 +32,7 @@ data class DeepInsights(
     val sent: String = "",
     val masked: List<AiRedact.Masked> = emptyList(),
     val model: String? = null,
+    val usedBackupKey: Boolean = false,
 )
 
 /**
@@ -197,7 +198,15 @@ object AiDeepInsights {
         // No JSON at all: keep what it wrote as the summary rather than failing.
         if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
         val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(reply.text.trim())
-        return unmaskAll(parsed, p.masked).copy(sources = reply.sources, queries = reply.queries, searchWidget = reply.searchWidget, sent = p.input, masked = p.masked, model = reply.model)
+        return unmaskAll(parsed, p.masked).copy(
+            sources = reply.sources,
+            queries = reply.queries,
+            searchWidget = reply.searchWidget,
+            sent = p.input,
+            masked = p.masked,
+            model = reply.model,
+            usedBackupKey = reply.usedBackupKey,
+        )
     }
 
     /** The facts and links as Markdown, for "Add to note". */

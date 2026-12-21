@@ -1315,6 +1315,81 @@ class AiAssistantTest {
     }
 
     @Test
+    @org.robolectric.annotation.Config(sdk = [36], qualifiers = "w320dp-h640dp-mdpi")
+    fun `Deeper insights switches to backup key on quota error and prompts unlock cleanly when locked`() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        try {
+            AiProviders.resetBackupKeyForTests()
+            AiProviders.resetBusyForTests()
+            val prefs = context.getSharedPreferences("ai_backup_deep_${UUID.randomUUID()}", Context.MODE_PRIVATE)
+            val keys = AiKeyStore(prefs, TestCipher())
+            keys.save(AiProvider.GEMINI, "gemini-flash-latest", "AIzaMAIN_EXHAUSTED")
+            keys.saveBackup("AIzaBACKUP_WORKS")
+            keys.lock()
+            val noteId = runBlocking { repo.createNote(title = "Air Purifier Filter", body = "HEPA H13 replacement size") }
+            val all = runBlocking { repo.getAllNotesOnce() }
+            val note = all.first { it.note.id == noteId }
+
+            val keysSeen = mutableListOf<String>()
+            val bodyJson = JSONObject()
+                .put("summary", "True HEPA H13 filter lasts 6 to 12 months.")
+                .put("kind", "product")
+                .put("facts", JSONArray().put(JSONObject().put("label", "Filter life").put("value", "6–12 months")))
+                .put("links", JSONArray())
+                .put("suggestions", JSONArray())
+                .put("related", JSONArray())
+                .put("tags", JSONArray())
+                .put("dates", JSONArray())
+                .put("todos", JSONArray())
+            AiProviders.http = AiHttp { _, _, headers, _ ->
+                val usedKey = headers["x-goog-api-key"].orEmpty()
+                keysSeen += usedKey
+                if (usedKey == "AIzaMAIN_EXHAUSTED") {
+                    HttpReply(429, """{"error":{"message":"Quota exceeded (RESOURCE_EXHAUSTED)"}}""")
+                } else {
+                    HttpReply(
+                        200,
+                        JSONObject().put("candidates", JSONArray().put(JSONObject()
+                            .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", bodyJson.toString())))))).toString(),
+                    )
+                }
+            }
+            val actions = com.example.ai.DeepInsightsActions(
+                onOpenNote = {}, onLinkNote = {}, onAddTag = {}, onSetReminder = {},
+                onAddTodos = {}, onNewChecklist = {}, onAppendText = { _, _ -> },
+            )
+            composeRule.setContent {
+                com.example.ui.theme.MyKeepTheme {
+                    androidx.compose.foundation.layout.Column(
+                        androidx.compose.ui.Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        com.example.ai.DeepInsightsSection(keys, note, all, emptyList(), emptyList(), actions)
+                    }
+                }
+            }
+            // Shows which AI key/model will be used, and clearly indicates when locked.
+            composeRule.onNodeWithTag("deep_insights_model_info").assertExists()
+            composeRule.onNodeWithText("Using Google Gemini · gemini-flash-latest (locked — tap to unlock)").assertExists()
+
+            // Tapping Deeper insights while locked shows AiUnlockCard right below the button (0 LayoutLint violations).
+            composeRule.onNodeWithTag("deep_insights_run").performClick()
+            composeRule.waitUntil(3_000) { composeRule.onAllNodesWithTag("ai_unlock").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(emptyList<com.example.visual.LayoutLint.Violation>(), com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode()))
+
+            // Unlocking carries straight into Deeper insights and seamlessly falls back to the backup key.
+            assertTrue(keys.unlock())
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_used_backup").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(listOf("AIzaMAIN_EXHAUSTED", "AIzaBACKUP_WORKS"), keysSeen)
+            composeRule.onNodeWithTag("deep_facts").assertExists()
+            assertEquals(emptyList<com.example.visual.LayoutLint.Violation>(), com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode()))
+        } finally {
+            AiProviders.resetBackupKeyForTests()
+            AiProviders.resetBusyForTests()
+            org.robolectric.RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    @Test
     fun `the note presets match the web's, word for word`() {
         val file = listOf(java.io.File("../web/src/ai/presets.ts"), java.io.File("web/src/ai/presets.ts")).first { it.exists() }
         val ts = file.readText()

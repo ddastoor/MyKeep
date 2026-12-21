@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
-import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, openaiResearchReply, setFetchForTests } from './providers'
+import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, openaiResearchReply, resetBackupKeyForTests, resetBusyForTests, setFetchForTests } from './providers'
 import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, cached, candidates, clearCache, fromSources, parseDeep, remember, runDeepInsights, snippet } from './deepInsights'
 
 const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
 const off = { mask: false, maskNames: false }
 
 describe('Deeper insights', () => {
-  afterEach(() => setFetchForTests((...a) => fetch(...a)))
+  afterEach(() => {
+    setFetchForTests((...a) => fetch(...a))
+    resetBackupKeyForTests()
+    resetBusyForTests()
+  })
   const me = newNote({ title: 'Goa trip', body: 'Flights booked for 12 March. Pay hotel deposit. Call +91 98765 43210.', updatedAt: 10 })
   const beach = newNote({ title: 'Beach packing list', noteType: 'CHECKLIST', checklist: [newChecklistItem('Sunscreen'), newChecklistItem('Towel', { sortOrder: 1 })], updatedAt: 9 })
   const locked = newNote({ title: 'Passport number', body: 'X123', isLocked: true, updatedAt: 8 })
@@ -171,5 +175,31 @@ describe('Deeper insights', () => {
     expect(cached({ ...me, updatedAt: me.updatedAt + 1 })).toBeNull()
     clearCache()
     expect(cached(me)).toBeNull()
+  })
+
+  it('switches to the backup AI key when the main key is out of credits or quota', async () => {
+    const keysSeen: string[] = []
+    setFetchForTests((async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      const k = headers['x-goog-api-key'] ?? ''
+      keysSeen.push(k)
+      if (k === 'main-exhausted') {
+        return new Response(JSON.stringify({ error: { message: 'RESOURCE_EXHAUSTED: quota exceeded' } }), { status: 429 })
+      }
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: 'Answered via backup key.', kind: 'topic', facts: [{ label: 'Status', value: 'OK' }], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [] }) }] } }],
+      }), { status: 200 })
+    }) as typeof fetch)
+
+    const backupCfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'main-exhausted', backupKey: 'backup-ok' }
+    const first = await runDeepInsights(backupCfg, me, [me, beach], [], [], [], off)
+    expect(first.usedBackupKey).toBe(true)
+    expect(first.summary).toBe('Answered via backup key.')
+    expect(keysSeen).toEqual(['main-exhausted', 'backup-ok'])
+
+    // Subsequent call within the 10-minute cooldown goes straight to the backup key.
+    const second = await runDeepInsights(backupCfg, me, [me, beach], [], [], [], off)
+    expect(second.usedBackupKey).toBe(true)
+    expect(keysSeen).toEqual(['main-exhausted', 'backup-ok', 'backup-ok'])
   })
 })

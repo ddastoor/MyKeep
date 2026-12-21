@@ -15,6 +15,7 @@ import { Dialog, formatWhen, go, openNote } from './common'
 import { freshNotes } from './NoteEditor'
 import * as vault from '../ai/keyVault'
 import * as deep from '../ai/deepInsights'
+import { providerInfo } from '../ai/providers'
 import { hostOf } from '../ai/providers'
 import { MASK_LABELS } from '../ai/redact'
 import { parseLocalTime } from '../ai/tools'
@@ -482,6 +483,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [wantUnlock, setWantUnlock] = useState(false)
+  const [pendingUnmasked, setPendingUnmasked] = useState(false)
   const [done, setDone] = useState<Set<string>>(new Set())
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
@@ -491,8 +493,9 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
 
   const run = async (unmasked = false) => {
     const cfg = vault.config()
-    if (!cfg) { setWantUnlock(true); return }
+    if (!cfg) { setPendingUnmasked(unmasked); setWantUnlock(true); return }
     setWantUnlock(false)
+    setPendingUnmasked(false)
     setBusy(true)
     setError('')
     controller.current = new AbortController()
@@ -511,7 +514,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
     }
   }
   // Unlocking from here carries straight on with the request.
-  useEffect(() => { if (wantUnlock && ai.unlocked) void run() }, [wantUnlock, ai.unlocked]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (wantUnlock && ai.unlocked) void run(pendingUnmasked) }, [wantUnlock, ai.unlocked]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (autoRun) {
       onAutoRunConsumed?.()
@@ -569,16 +572,21 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
     </div>
   )
 
+  const provider = providerInfo(ai.sealed.provider)
+  const activeModel = ai.sealed.model || provider.defaultModel
+
   return (
     <div className="insights-sec deep-insights" data-testid="deep-insights">
       {!result && !busy && <>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn tonal" data-testid="deep-insights-run" onClick={() => void run()}><Icon name="sparkle" size={18} />Deeper insights</button>
-          <span className="muted small">Your AI researches this note on the web: facts, official links, next steps and related notes. Locked notes are never sent.</span>
+          <span className="muted small" data-testid="deep-insights-model-info">Using {provider.name} · {activeModel}{ai.unlocked ? '' : ' (locked — tap to unlock)'}</span>
         </div>
+        {wantUnlock && !ai.unlocked && <AiUnlock compact />}
+        <p className="muted small" style={{ margin: '4px 0' }}>Your AI researches this note on the web: facts, official links, next steps and related notes. Locked notes are never sent.</p>
         {maskControls}
       </>}
-      {wantUnlock && !ai.unlocked && <AiUnlock compact />}
+      {(!!result || busy) && wantUnlock && !ai.unlocked && <AiUnlock compact />}
       {busy && <p role="status" className="small" data-testid="deep-insights-busy"><span className="ai-dots" aria-hidden="true" /> Searching the web and reading your notes… <button type="button" className="btn text sm" onClick={() => controller.current?.abort()}>Stop</button></p>}
       {error && <p className="error-text small" role="alert" data-testid="deep-insights-error">{error}</p>}
       {result && !busy && (
@@ -587,6 +595,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
             <strong className="row" style={{ flex: '1 1 auto', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}><Icon name="sparkle" size={16} />Deeper insights{result.kind && <span className="chip" style={{ cursor: 'default', padding: '0 8px', fontWeight: 400 }}>{result.kind}</span>}</strong>
             <button type="button" className="btn text sm" data-testid="deep-insights-refresh" onClick={() => void run()}>Refresh</button>
           </div>
+          {result.usedBackupKey && <p className="muted small" style={{ margin: '4px 0' }} data-testid="deep-used-backup">Your main key is out of credits or quota, so your backup key answered.</p>}
           {result.summary && <p className="deep-summary" data-testid="deep-summary">{result.summary}</p>}
 
           {result.facts.length > 0 && <div className="deep-block" data-testid="deep-facts">

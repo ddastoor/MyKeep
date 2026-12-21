@@ -805,6 +805,11 @@ test('Deeper insights is surfaced in Insights summary and top-bar AI dialog, aut
   const summary = page.locator('[data-testid="note-insights"] > summary')
   await expect(summary).toContainText('Deeper insights')
 
+  // Expanding Insights shows the active AI provider & model before running.
+  await summary.click()
+  await expect(page.getByTestId('deep-insights-model-info')).toContainText('Using Google Gemini · gemini-flash-latest')
+  await summary.click()
+
   // Open top-bar ✨ AI dialog -> Deeper insights card is right at the top.
   await page.getByTestId('editor-ai').click()
   const deepBtn = page.getByTestId('ai-dialog-deep-insights')

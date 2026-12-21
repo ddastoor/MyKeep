@@ -550,6 +550,8 @@ object AiProviders {
         /** Gemini only: the Google Search suggestions widget, which has to be shown with grounded answers. */
         val searchWidget: String?,
         val model: String = "",
+        /** True when the backup key answered because the main key ran out of credits or quota. */
+        val usedBackupKey: Boolean = false,
     )
 
     /** Research can take a few searches, so it gets longer than a normal turn. */
@@ -656,22 +658,39 @@ object AiProviders {
         }
     }
 
-    /** Asks the model to research [text] on the web; falls back to the next model when one is busy. */
-    suspend fun research(cfg: AiConfig, system: String, text: String): ResearchReply {
+    private suspend fun researchChain(cfg: AiConfig, system: String, text: String): ResearchReply {
         val chosen = cfg.model.ifBlank { cfg.provider.defaultModel }
-        val order = (listOf(chosen) + fallbackModels(cfg.provider, chosen)).filterIndexed { i, m -> i == 0 || !isBusy(cfg.provider, m) }
+        val all = listOf(chosen) + fallbackModels(cfg.provider, chosen)
+        val order = all.filterIndexed { i, m -> i == 0 || !isBusy(cfg.provider, m) }.ifEmpty { all }
         var first: AiException? = null
         for (model in order) {
             val c = if (model == chosen) cfg else cfg.copy(model = model, effort = null)
             try {
                 return researchOne(c, model, system, text, if (model == chosen) 2 else 1).copy(model = model)
             } catch (e: AiException) {
-                if (e.status !in BUSY_STATUSES) throw e
+                if (e.status !in BUSY_STATUSES || (e.outOfCredits && cfg.backupKey != null)) throw e
                 busyUntil["${cfg.provider.id}:$model"] = System.currentTimeMillis() + BUSY_FOR_MS
                 if (first == null) first = e
             }
         }
         throw first!!
+    }
+
+    /**
+     * Asks the model to research [text] on the web; falls back to the next model when one is busy,
+     * and switches to [AiConfig.backupKey] when the main key runs out of credits or quota (matching
+     * [callModel]).
+     */
+    suspend fun research(cfg: AiConfig, system: String, text: String): ResearchReply {
+        val backup = cfg.backupKey?.takeIf { it.isNotEmpty() && it != cfg.apiKey }?.let { cfg.copy(apiKey = it, backupKey = null) }
+        if (backup != null && mainKeyOutUntil > System.currentTimeMillis()) return researchChain(backup, system, text).copy(usedBackupKey = true)
+        return try {
+            researchChain(cfg, system, text)
+        } catch (e: AiException) {
+            if (backup == null || !e.outOfCredits) throw e
+            mainKeyOutUntil = System.currentTimeMillis() + MAIN_KEY_OUT_FOR_MS
+            researchChain(backup, system, text).copy(usedBackupKey = true)
+        }
     }
 
     sealed interface KeyTest {

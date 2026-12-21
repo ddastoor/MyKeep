@@ -47,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -102,6 +103,7 @@ fun DeepInsightsSection(
 ) {
     val keyState by keys.state.collectAsState()
     if (!keyState.configured || details.note.isPrivate) return
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     var result by remember(details.note.id) { mutableStateOf(AiDeepInsights.cached(details)) }
@@ -110,17 +112,37 @@ fun DeepInsightsSection(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var wantUnlock by remember { mutableStateOf(false) }
+    var pendingUnmasked by remember { mutableStateOf(false) }
     var showSources by remember { mutableStateOf(false) }
     var showSent by remember { mutableStateOf(false) }
     val done = remember(details.note.id) { mutableStateListOf<String>() }
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
     LaunchedEffect(keyState.unlocked) { if (!keyState.unlocked) AiDeepInsights.clearCache() }
     val mask = keyState.maskPersonal
+    val activeProvider = keyState.provider
+    val activeModel = keyState.model.ifBlank { activeProvider?.defaultModel.orEmpty() }
 
     fun run(unmasked: Boolean = false) {
         val cfg = keys.config()
-        if (cfg == null) { wantUnlock = true; return }
+        if (cfg == null) {
+            wantUnlock = true
+            pendingUnmasked = unmasked
+            // Prompt fingerprint / face / screen lock immediately on phones so tapping Deeper
+            // insights never looks stuck waiting below the fold; AiUnlockCard stays visible if dismissed.
+            aiAuthenticate(
+                context,
+                "Unlock your AI key",
+                onSuccess = {
+                    if (!keys.unlock()) {
+                        error = "Couldn't open the key. If you changed your screen lock, delete the key in AI settings and add it again."
+                    }
+                },
+                onError = { /* Keep AiUnlockCard visible so the user can retry or unlock manually. */ },
+            )
+            return
+        }
         wantUnlock = false
+        pendingUnmasked = false
         error = null
         busy = true
         job = scope.launch {
@@ -140,7 +162,7 @@ fun DeepInsightsSection(
         }
     }
     // Unlocking from here carries straight on with the request.
-    LaunchedEffect(wantUnlock, keyState.unlocked) { if (wantUnlock && keyState.unlocked) run() }
+    LaunchedEffect(wantUnlock, keyState.unlocked) { if (wantUnlock && keyState.unlocked) run(unmasked = pendingUnmasked) }
     LaunchedEffect(autoRun) {
         if (autoRun) {
             onAutoRunConsumed()
@@ -181,13 +203,24 @@ fun DeepInsightsSection(
                 FilledTonalButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_run")) {
                     Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Deeper insights")
                 }
+                if (wantUnlock && !keyState.unlocked) AiUnlockCard(keys)
+                if (activeProvider != null) {
+                    Text(
+                        "Using ${activeProvider.label} · $activeModel" +
+                            if (!keyState.unlocked) " (locked — tap to unlock)" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("deep_insights_model_info"),
+                    )
+                }
                 Text(
                     "Your AI researches this note on the web: facts, official links, next steps and related notes. Locked notes are never sent.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MaskControls()
+            } else if (wantUnlock && !keyState.unlocked) {
+                AiUnlockCard(keys)
             }
-            if (wantUnlock && !keyState.unlocked) AiUnlockCard(keys)
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("deep_insights_busy")) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -207,6 +240,14 @@ fun DeepInsightsSection(
                         Text("Deeper insights" + (r.kind?.let { " · $it" } ?: ""), style = MaterialTheme.typography.titleSmall)
                     }
                     TextButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
+                }
+                if (r.usedBackupKey) {
+                    Text(
+                        "Your main key is out of credits or quota, so your backup key answered.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("deep_used_backup"),
+                    )
                 }
                 r.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("deep_summary")) }
 

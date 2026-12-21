@@ -43,6 +43,7 @@ export interface DeepInsights {
   sent: string
   masked: Masked[]
   model: string | null
+  usedBackupKey?: boolean
 }
 
 export interface Candidate { key: string; note: Note }
@@ -210,10 +211,10 @@ export async function runDeepInsights(cfg: AiConfig, note: Note, all: Note[], ta
     if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
     return {
       summary: unmask(reply.text.trim(), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [],
-      sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model,
+      sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
     }
   }
-  return { ...unmaskAll(parsed, masked), sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model }
+  return { ...unmaskAll(parsed, masked), sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey }
 }
 
 /** The facts and links as Markdown, for "Add to note". */

@@ -522,6 +522,8 @@ export interface ResearchReply {
   /** Gemini only: the Google Search suggestions widget, which has to be shown with grounded answers. */
   searchWidget: string | null
   model: string
+  /** True when the backup key answered because the main key ran out of credits or quota. */
+  usedBackupKey?: boolean
 }
 
 /** Research can take a few searches, so it gets longer than a normal turn. */
@@ -619,19 +621,37 @@ async function researchOne(cfg: AiConfig, model: string, system: string, text: s
   }
 }
 
-/** Asks the model to research [text] on the web; falls back to the next model when one is busy. */
-export async function research(cfg: AiConfig, system: string, text: string, signal?: AbortSignal): Promise<ResearchReply> {
+async function researchChain(cfg: AiConfig, system: string, text: string, signal?: AbortSignal): Promise<ResearchReply> {
   const chosen = cfg.model || providerInfo(cfg.provider).defaultModel
-  const order = [chosen, ...fallbackModels(cfg.provider, chosen)].filter((m, i) => i === 0 || !isBusy(cfg.provider, m))
+  const all = [chosen, ...fallbackModels(cfg.provider, chosen)]
+  const filtered = all.filter((m, i) => i === 0 || !isBusy(cfg.provider, m))
+  const order = filtered.length ? filtered : all
   let first: AiError | null = null
   for (const model of order) {
     try {
       return { ...(await researchOne(cfg, model, system, text, signal, model === chosen ? 2 : 1)), model }
     } catch (e) {
-      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status))) throw e
+      if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status)) || (e.outOfCredits && cfg.backupKey)) throw e
       busyUntil.set(`${cfg.provider}:${model}`, Date.now() + BUSY_FOR_MS)
       first ??= e
     }
   }
   throw first!
+}
+
+/**
+ * Asks the model to research [text] on the web; falls back to the next model when one is busy,
+ * and switches to [AiConfig.backupKey] when the main key runs out of credits or quota (matching
+ * [callModel]).
+ */
+export async function research(cfg: AiConfig, system: string, text: string, signal?: AbortSignal): Promise<ResearchReply> {
+  const backup = cfg.backupKey && cfg.backupKey !== cfg.apiKey ? { ...cfg, apiKey: cfg.backupKey, backupKey: undefined } : null
+  if (backup && mainKeyOutUntil > Date.now()) return { ...(await researchChain(backup, system, text, signal)), usedBackupKey: true }
+  try {
+    return await researchChain(cfg, system, text, signal)
+  } catch (e) {
+    if (!(backup && e instanceof AiError && e.outOfCredits)) throw e
+    mainKeyOutUntil = Date.now() + MAIN_KEY_OUT_FOR_MS
+    return { ...(await researchChain(backup, system, text, signal)), usedBackupKey: true }
+  }
 }
