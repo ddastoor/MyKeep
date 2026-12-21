@@ -1235,7 +1235,7 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
   return (
     <>
       {list.map((it) => (
-        <div key={it.id} className={`cl-item${it.isChecked ? ' done' : ''}${dragId === it.id ? ' dragging' : ''}${overId === it.id && dragId !== it.id ? ' drop-before' : ''}`}
+        <div key={it.id} className={`cl-item${editing ? ' editing' : ''}${it.isChecked ? ' done' : ''}${dragId === it.id ? ' dragging' : ''}${overId === it.id && dragId !== it.id ? ' drop-before' : ''}`}
           style={{ paddingInlineStart: it.indentLevel * 28 }} data-testid="checklist-item"
           onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverId(it.id) } }}
           onDrop={(e) => {
@@ -1306,11 +1306,11 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
             <span className="cl-text" onClick={() => !readOnly && onToggle(it.id)}>{it.text}</span>
           )}
           {editing && (
-            <>
+            <span className="cl-item-actions">
               <button type="button" className="icon-btn sm" aria-label="Toggle sub-item indent" title="Indent (Tab)"
                 onClick={() => replace(it.id, { indentLevel: it.indentLevel >= MAX_INDENT ? 0 : it.indentLevel + 1 }, false)}><Icon name={it.indentLevel >= MAX_INDENT ? 'outdent' : 'indent'} size={18} /></button>
               <button type="button" className="icon-btn sm" aria-label="Remove checklist item" onClick={() => onChange(all.filter((c) => c.id !== it.id), false)}><Icon name="close" size={18} /></button>
-            </>
+            </span>
           )}
         </div>
       ))}

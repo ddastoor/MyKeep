@@ -71,7 +71,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -2884,6 +2887,7 @@ private fun ChecklistSection(
             items
         }
         val firstCheckedId = if (moveCheckedToBottom && done in 1 until total) displayItems.firstOrNull { it.isChecked }?.id else null
+        var focusedItemId by remember { mutableStateOf<String?>(null) }
         displayItems.forEach { item ->
             if (item.id == firstCheckedId) {
                 Text(
@@ -2895,20 +2899,24 @@ private fun ChecklistSection(
                         .testTag("checklist_ticked_divider"),
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = (item.indentLevel * 24).dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = item.isChecked,
-                    onCheckedChange = { onToggleItem(item.id) },
-                    enabled = mode == NoteInteractionMode.EDIT,
-                    modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
-                )
-                if (mode == NoteInteractionMode.READ) {
-                    SelectionContainer(modifier = Modifier.weight(1f)) {
+            if (mode == NoteInteractionMode.READ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = (item.indentLevel * 20).dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Checkbox(
+                        checked = item.isChecked,
+                        onCheckedChange = { onToggleItem(item.id) },
+                        enabled = false,
+                        modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
+                    )
+                    SelectionContainer(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 12.dp, bottom = 8.dp, end = 4.dp),
+                    ) {
                         Text(
                             text = item.text,
                             style = MaterialTheme.typography.bodyLarge.copy(
@@ -2917,22 +2925,95 @@ private fun ChecklistSection(
                             color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                } else {
-                    OutlinedTextField(
-                        value = item.text,
-                        onValueChange = { onUpdateItemText(item.id, it) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { onToggleIndent(item.id) }) {
-                        Icon(
-                            if (item.indentLevel == 0) Icons.AutoMirrored.Filled.FormatIndentIncrease else Icons.AutoMirrored.Filled.FormatIndentDecrease,
-                            contentDescription = "Toggle sub-item indent",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(onClick = { onDeleteItem(item.id) }) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove checklist item", modifier = Modifier.size(18.dp))
+                }
+            } else {
+                val isFocused = focusedItemId == item.id
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isFocused) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        width = if (isFocused) 1.5.dp else 1.dp,
+                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = (item.indentLevel * 20).dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Checkbox(
+                                checked = item.isChecked,
+                                onCheckedChange = { onToggleItem(item.id) },
+                                enabled = true,
+                                modifier = Modifier.testTag("checklist_checkbox_${item.id}"),
+                            )
+                            BasicTextField(
+                                value = item.text,
+                                onValueChange = { onUpdateItemText(item.id, it) },
+                                singleLine = false,
+                                maxLines = Int.MAX_VALUE,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                decorationBox = { inner ->
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (item.text.isEmpty()) {
+                                            Text(
+                                                text = "List item",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 12.dp, bottom = 6.dp, end = 12.dp)
+                                    .onFocusChanged { if (it.isFocused) focusedItemId = item.id }
+                                    .testTag("checklist_item_input_${item.id}"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 40.dp, end = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = { onToggleIndent(item.id) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("checklist_indent_${item.id}"),
+                            ) {
+                                Icon(
+                                    if (item.indentLevel == 0) Icons.AutoMirrored.Filled.FormatIndentIncrease else Icons.AutoMirrored.Filled.FormatIndentDecrease,
+                                    contentDescription = "Toggle sub-item indent",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteItem(item.id) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("checklist_delete_${item.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Remove checklist item",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2941,14 +3022,18 @@ private fun ChecklistSection(
         if (mode == NoteInteractionMode.EDIT) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(
                     value = newItemInput,
                     onValueChange = onNewItemInputChange,
                     placeholder = { Text("Add checklist item…") },
-                    singleLine = true,
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 8,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("add_checklist_item_input"),

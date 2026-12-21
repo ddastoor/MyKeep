@@ -4,17 +4,15 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.64.0** (added a full 1:1 Android & web **Rich Text ↔
-Markdown WYSIWYG Editor** in EDIT mode backed 100% by canonical Markdown in `NoteEntity.body` /
-`Note.body` with zero Room DB or Drive sync schema changes: mirrored `RichMarkdown.kt` /
-`richMarkdown.ts` parser & serializer supporting H1–H6, bold, italic, `<u>` underline, `~~` strike,
-`==` highlight, inline code, `[label](url)` links, `[[note links]]`, indented bullet/numbered/task
-lists with interactive checkboxes, blockquotes, fenced code blocks with language tags, dividers,
-visual tables with 1-tap editing, live Markdown typing shortcuts, rich HTML paste on web, optional
-`Markdown` source toggle, and upgraded READ-mode renderers; also resolved a WCAG nested-interactive
-issue on `.spending-banner`; builds on v1.63.0 Quick-Peek linked notes, Spending & receipt totals,
-and Reusable text snippets, with zero main Kotlin/Vite warnings; full headless Android + Wear +
-Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.64.1** (upgraded checklist **EDIT** mode on Android and
+mobile web so checklist items render in spacious, full-width, auto-expanding multiline text areas
+matching READ mode instead of cramped single-line inputs — with indent/remove icons placed cleanly
+beneath the text on mobile, a multiline "Add checklist item…" box on Android, and ResizeObserver
+auto-grow on web; builds on v1.64.0 1:1 Android & web **Rich Text ↔ Markdown WYSIWYG Editor** in
+EDIT mode backed 100% by canonical Markdown with zero Room DB or Drive sync schema changes, and
+v1.63.0 Quick-Peek linked notes, Spending & receipt totals, and Reusable text snippets; zero main
+Kotlin/Vite warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu
+26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

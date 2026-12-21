@@ -116,3 +116,40 @@ test('Rich text editor live typing shortcuts, Enter list continuation, and forma
   expect(md).toBe('# Welcome\n- First bullet\n- Second bullet **important**')
   await page.getByTestId('editor-back').click()
 })
+
+test('Checklist edit mode shows full multiline items cleanly with generous width on mobile and desktop @visual', async ({ page }, info) => {
+  await fresh(page)
+
+  const long1 = 'When I press back from an open note it should save the note automatically if there are any changes.'
+  const long2 = 'Editing a list note in edit mode should show the whole multi-line text comfortably just like read-only mode, never clipped to a single line.'
+
+  await page.getByTestId('new-checklist').click()
+  await expect(page.getByTestId('note-editor')).toBeVisible()
+  await page.getByTestId('editor-title').fill('Checklist Multiline Polish')
+  const firstArea = page.locator('.cl-item textarea').first()
+  await firstArea.fill(long1)
+  await page.getByTestId('checklist-add').click()
+  const secondArea = page.locator('.cl-item textarea').nth(1)
+  await secondArea.fill(long2)
+  await page.getByTestId('mode-read').click()
+  await expect(page.getByTestId('checklist')).toContainText(long1)
+
+  // Switch back to EDIT mode and verify full multiline rendering without clipping.
+  await page.getByTestId('mode-edit').click()
+  const ta = page.locator('.cl-item textarea').nth(1)
+  await expect(ta).toHaveValue(long2)
+  const metrics = await ta.evaluate((el) => {
+    const parent = el.closest('.checklist')!.getBoundingClientRect()
+    const r = el.getBoundingClientRect()
+    return {
+      widthRatio: r.width / parent.width,
+      height: r.height,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }
+  })
+  expect(metrics.widthRatio).toBeGreaterThan(0.68)
+  expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight + 3)
+  await shot(page, info, 'checklist_multiline_edit')
+  await page.getByTestId('editor-back').click()
+})

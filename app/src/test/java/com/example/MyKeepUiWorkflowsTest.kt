@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
@@ -799,5 +800,57 @@ class MyKeepUiWorkflowsTest {
             runBlocking { repository.getAllNotesOnce().size } == 1
         }
         assertEquals(originalId, runBlocking { repository.getAllNotesOnce().single().note.id })
+    }
+
+    @Test
+    fun `checklist edit mode displays full multiline items cleanly without clipping and passes LayoutLint`() {
+        val longText1 = "When I press back from an open note it should save the note automatically if there are any changes."
+        val longText2 = "Editing a list note in edit mode\nshould show the whole multi-line text comfortably\njust like read-only mode, never clipped to a single line."
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "App polish feedback",
+                noteType = NoteType.CHECKLIST,
+                checklistItems = listOf(
+                    ChecklistSnapshotItem(longText1, false, 0),
+                    ChecklistSnapshotItem(longText2, false, 0),
+                ),
+            )
+        }
+        val items = runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist }
+        val firstId = items[0].id
+        val secondId = items[1].id
+
+        launchApp()
+        waitForTag("note_card_$noteId")
+        composeRule.onNodeWithTag("note_card_$noteId").performClick()
+        waitForTag("checklist_section")
+
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("checklist_item_input_$firstId")
+        composeRule.waitForIdle()
+
+        val rootBounds = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val firstBounds = composeRule.onNodeWithTag("checklist_item_input_$firstId").fetchSemanticsNode().boundsInRoot
+        val secondBounds = composeRule.onNodeWithTag("checklist_item_input_$secondId").fetchSemanticsNode().boundsInRoot
+        // Full-width, multi-line text area (never squeezed into a narrow single-line field).
+        assertTrue("Expected spacious width (${firstBounds.width} vs root ${rootBounds.width})", firstBounds.width > rootBounds.width * 0.6f)
+        assertTrue("Expected multi-line height (${secondBounds.height}px vs single-line ${firstBounds.height}px)", secondBounds.height > firstBounds.height * 1.6f)
+
+        // LayoutLint passes with zero clipping, stacking, or squeezed-button violations.
+        val issues = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
+        assertTrue("Checklist edit LayoutLint violations: $issues", issues.isEmpty())
+
+        // Editing, indenting, adding a multiline item, and deleting work cleanly.
+        composeRule.onNodeWithTag("checklist_indent_$secondId").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_checklist_item_input").performScrollTo().performTextInput("Third long checklist item added in edit mode")
+        composeRule.onNodeWithTag("add_checklist_item_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist.size } == 3
+        }
+        val savedItems = runBlocking { repository.getNoteOnce(noteId)!!.sortedChecklist }
+        assertEquals(1, savedItems.first { it.id == secondId }.indentLevel)
+        assertTrue(savedItems.any { it.text.contains("Third long checklist item") })
     }
 }

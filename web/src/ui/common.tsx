@@ -227,8 +227,21 @@ export function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement | null>, va
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    el.style.height = '0px'
-    el.style.height = el.scrollHeight + 'px'
+    const fit = () => {
+      el.style.height = '0px'
+      el.style.height = el.scrollHeight + 'px'
+    }
+    fit()
+    if (typeof ResizeObserver === 'undefined') return
+    let lastWidth = el.clientWidth
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth) {
+        lastWidth = el.clientWidth
+        fit()
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [ref, value])
 }
 
