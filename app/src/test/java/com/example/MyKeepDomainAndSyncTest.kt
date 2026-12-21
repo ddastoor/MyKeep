@@ -61,6 +61,10 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
     var failWithCode: Int? = null
     /** Fails only downloads of the notes file, like a flaky connection mid-sync. */
     var failNotesDownloadWithCode: Int? = null
+    /** Simulates a stalled cellular connection on listFiles or media sync. */
+    var listDelayMs: Long = 0L
+    var mediaDelayMs: Long = 0L
+    var userInfoEmail: String? = null
     var storedFileId: String? = null
     var storedContent: String? = null
     var createCalls = 0
@@ -68,12 +72,18 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
     /** Media files in the appDataFolder, by file name. */
     val media = linkedMapOf<String, ByteArray>()
 
+    override suspend fun getUserInfo(bearerToken: String): Response<com.example.data.remote.GoogleUserInfoResponse> {
+        return userInfoEmail?.let { Response.success(com.example.data.remote.GoogleUserInfoResponse(email = it)) }
+            ?: Response.error(404, "none".toResponseBody())
+    }
+
     override suspend fun listFiles(
         bearerToken: String,
         spaces: String,
         query: String,
         fields: String,
     ): Response<DriveFileListResponse> {
+        if (listDelayMs > 0) kotlinx.coroutines.delay(listDelayMs)
         failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
         val files = storedFileId?.let { listOf(DriveFileItem(id = it, name = "mykeep_vault.json")) } ?: emptyList()
         return Response.success(DriveFileListResponse(files))
@@ -87,6 +97,7 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
         fields: String,
         pageSize: Int,
     ): Response<DriveFileListResponse> {
+        if (mediaDelayMs > 0) kotlinx.coroutines.delay(mediaDelayMs)
         failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
         // Two files per page, to exercise paging.
         val all = media.keys.filter { query.contains("mykeep_media_") && it.startsWith("mykeep_media_") }
@@ -705,6 +716,46 @@ class MyKeepDomainAndSyncTest {
 
         prefsRepo.clearVaultPin()
         assertFalse(prefsRepo.preferencesFlow.first().hasVaultPin)
+    }
+
+    @Test
+    fun `Drive sync times out cleanly on stalled cellular, marks notes Synced before slow media, and resolves email via userinfo`() = kotlinx.coroutines.runBlocking {
+        val mediaDir = File(tempDir, "media_timeout_test").apply { mkdirs() }
+        val fakeApi = FakeGoogleDriveApi()
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi, attachmentsDir = mediaDir)
+        syncManager.noteSyncTimeoutMs = 150L
+        syncManager.mediaSyncTimeoutMs = 120L
+
+        val noteId = repository.createNote(title = "Cellular note", body = "Written on 4G")
+        val photo = File(mediaDir, "big.jpg").apply { writeBytes(ByteArray(32) { 1 }) }
+        repository.addAttachment(
+            com.example.data.local.AttachmentEntity(
+                noteId = noteId,
+                type = com.example.data.local.AttachmentType.IMAGE,
+                localPath = photo.path,
+                mimeType = "image/jpeg",
+            )
+        )
+
+        // 1. A stalled Drive request exits Syncing into Error cleanly (never stuck on Syncing) and frees the mutex.
+        fakeApi.listDelayMs = 5_000L
+        val timedOut = syncManager.syncWithGoogleDrive("token_1")
+        assertTrue("Expected timeout Error, got $timedOut", timedOut is DriveSyncStatus.Error)
+        assertTrue((timedOut as DriveSyncStatus.Error).message.contains("timed out", ignoreCase = true))
+        assertTrue(syncManager.syncStatus.value is DriveSyncStatus.Error)
+
+        // 2. When notes succeed but media sync stalls, notes still report Synced, email resolves via userinfo, and media obeys its budget.
+        fakeApi.listDelayMs = 0L
+        fakeApi.mediaDelayMs = 5_000L
+        fakeApi.userInfoEmail = "dd@example.com"
+        val start = System.currentTimeMillis()
+        val ok = syncManager.syncWithGoogleDrive("token_1")
+        val elapsed = System.currentTimeMillis() - start
+        assertTrue("Expected Synced even if media timed out, got $ok", ok is DriveSyncStatus.Synced)
+        assertTrue("Expected syncStatus to be Synced, not stuck Syncing", syncManager.syncStatus.value is DriveSyncStatus.Synced)
+        assertTrue("Expected media budget to cap hang, elapsed=${elapsed}ms", elapsed < 2_500L)
+        assertEquals("dd@example.com", syncManager.signedInEmail)
+        assertEquals("dd@example.com", prefsRepo.preferencesFlow.first().signedInEmail)
     }
 
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {

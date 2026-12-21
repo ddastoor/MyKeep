@@ -22,6 +22,12 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import java.util.concurrent.TimeUnit
+
+@JsonClass(generateAdapter = true)
+data class GoogleUserInfoResponse(
+    val email: String? = null,
+)
 
 @JsonClass(generateAdapter = true)
 data class DriveFileListResponse(
@@ -38,6 +44,11 @@ data class DriveFileItem(
 )
 
 interface GoogleDriveApi {
+    @GET("oauth2/v3/userinfo")
+    suspend fun getUserInfo(
+        @Header("Authorization") bearerToken: String,
+    ): Response<GoogleUserInfoResponse>
+
     @GET("drive/v3/files")
     suspend fun listFiles(
         @Header("Authorization") bearerToken: String,
@@ -89,7 +100,13 @@ interface GoogleDriveApi {
             val moshi = Moshi.Builder()
                 .addLast(KotlinJsonAdapterFactory())
                 .build()
-            val client = OkHttpClient.Builder().build()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(60, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
             return Retrofit.Builder()
                 .baseUrl(baseUrl)
                 .client(client)

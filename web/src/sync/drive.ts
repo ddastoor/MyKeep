@@ -145,12 +145,25 @@ class HttpError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
-async function api<T>(path: string, init: RequestInit = {}, raw = false): Promise<T> {
+const DRIVE_TIMEOUT_MS = 60_000
+
+async function api<T>(path: string, init: RequestInit = {}, raw = false, timeoutMs = DRIVE_TIMEOUT_MS): Promise<T> {
   if (!hasValidToken()) throw new HttpError(401, 'Google sign-in expired. Sign in again to sync.')
-  const res = await fetch(path.startsWith('http') ? path : API + path, {
-    ...init,
-    headers: { Authorization: `Bearer ${token!.value}`, ...(init.headers ?? {}) },
-  })
+  const ac = new AbortController()
+  const timer = window.setTimeout(() => ac.abort(), timeoutMs)
+  let res: Response
+  try {
+    res = await fetch(path.startsWith('http') ? path : API + path, {
+      ...init,
+      signal: init.signal ?? ac.signal,
+      headers: { Authorization: `Bearer ${token!.value}`, ...(init.headers ?? {}) },
+    })
+  } catch (e) {
+    if (ac.signal.aborted) throw new Error('Google Drive sync timed out on this connection. Try again when signal improves.')
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     if (res.status === 401) { token = null; sessionStorage.removeItem('mykeep.token') }

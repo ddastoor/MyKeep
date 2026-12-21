@@ -35,12 +35,16 @@ import com.google.android.gms.common.api.Scope
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
@@ -208,6 +212,13 @@ class GoogleDriveSyncManager(
     private val _syncStatus = MutableStateFlow<DriveSyncStatus>(DriveSyncStatus.Disconnected)
     val syncStatus: StateFlow<DriveSyncStatus> = _syncStatus.asStateFlow()
 
+    /** Overall deadline for the notes pull/merge/push phase so flaky cellular never hangs forever. */
+    var noteSyncTimeoutMs: Long = 90_000L
+    /** Per-cycle time budget for media uploads/downloads after notes are already synced. */
+    var mediaSyncTimeoutMs: Long = 45_000L
+    /** Deadline for silent Google Play Services token refresh on app launch / cellular handoff. */
+    var restoreSessionTimeoutMs: Long = 20_000L
+
     @Volatile
     private var cachedAccessToken: String? = null
 
@@ -294,26 +305,29 @@ class GoogleDriveSyncManager(
 
     /**
      * Gets a fresh token for the account the user signed in with before, without showing any
-     * Google screens. Returns null if Google needs the user to sign in again.
+     * Google screens. Returns null if Google needs the user to sign in again or Play Services times out.
      */
     suspend fun restoreSession(context: Context, email: String): String? =
-        suspendCancellableCoroutine { cont ->
-            signedInEmail = email
-            val request = buildAuthorizationRequest(accountEmail = email, chooseAccount = false)
-            runCatching {
-                Identity.getAuthorizationClient(context)
-                    .authorize(request)
-                    .addOnSuccessListener { result ->
-                        val token = result.accessToken
-                        if (!result.hasResolution() && !token.isNullOrBlank()) {
-                            cachedAccessToken = token
-                            cont.resume(token)
-                        } else {
-                            cont.resume(null)
+        withTimeoutOrNull(restoreSessionTimeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                signedInEmail = email
+                val request = buildAuthorizationRequest(accountEmail = email, chooseAccount = false)
+                runCatching {
+                    Identity.getAuthorizationClient(context)
+                        .authorize(request)
+                        .addOnSuccessListener { result ->
+                            if (!cont.isActive) return@addOnSuccessListener
+                            val token = result.accessToken
+                            if (!result.hasResolution() && !token.isNullOrBlank()) {
+                                cachedAccessToken = token
+                                cont.resume(token)
+                            } else {
+                                cont.resume(null)
+                            }
                         }
-                    }
-                    .addOnFailureListener { cont.resume(null) }
-            }.onFailure { cont.resume(null) }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }.onFailure { if (cont.isActive) cont.resume(null) }
+            }
         }
 
     /** Signs out: forgets the token and removes MyKeep's access to the Google account. */
@@ -439,105 +453,126 @@ class GoogleDriveSyncManager(
             val authHeader = "Bearer $token"
 
             try {
-                val listResponse = driveApi.listFiles(bearerToken = authHeader)
-                if (!listResponse.isSuccessful) {
-                    val errMsg = if (listResponse.code() == 401) {
-                        cachedAccessToken = null
-                        "Google Drive session expired. Please reconnect your Google account."
-                    } else {
-                        "Google Drive list failed (HTTP ${listResponse.code()})."
-                    }
-                    val err = DriveSyncStatus.Error(errMsg)
-                    _syncStatus.value = err
-                    return@withContext err
-                }
-
-                val existingFile = listResponse.body()?.files?.firstOrNull()
-                var downloadedCount = 0
-
-                if (existingFile != null) {
-                    // Never upload without reading Drive's copy first: on a fresh install this
-                    // phone is empty, and uploading would replace the notes saved in Drive.
-                    val downloadResponse = driveApi.downloadFile(bearerToken = authHeader, fileId = existingFile.id)
-                    if (!downloadResponse.isSuccessful) {
-                        val err = DriveSyncStatus.Error(
-                            "Couldn't read your notes from Google Drive (HTTP ${downloadResponse.code()}). Nothing was changed; try again."
-                        )
-                        _syncStatus.value = err
-                        return@withContext err
-                    }
-                    val remoteJson = downloadResponse.body()?.string().orEmpty()
-                    if (remoteJson.isNotBlank()) {
-                        if (runCatching { bundleAdapter.fromJson(remoteJson) }.getOrNull() == null) {
-                            val err = DriveSyncStatus.Error(
-                                "Your notes in Google Drive couldn't be read, so they were left as they are."
-                            )
-                            _syncStatus.value = err
-                            return@withContext err
+                val synced = withTimeout(noteSyncTimeoutMs) {
+                    val listResponse = driveApi.listFiles(bearerToken = authHeader)
+                    if (!listResponse.isSuccessful) {
+                        val errMsg = if (listResponse.code() == 401) {
+                            cachedAccessToken = null
+                            "Google Drive session expired. Please reconnect your Google account."
+                        } else {
+                            "Google Drive list failed (HTTP ${listResponse.code()})."
                         }
-                        downloadedCount = mergeRemoteBundleJson(remoteJson)
+                        return@withTimeout DriveSyncStatus.Error(errMsg)
                     }
+
+                    val existingFile = listResponse.body()?.files?.firstOrNull()
+                    var downloadedCount = 0
+
+                    if (existingFile != null) {
+                        // Never upload without reading Drive's copy first: on a fresh install this
+                        // phone is empty, and uploading would replace the notes saved in Drive.
+                        val downloadResponse = driveApi.downloadFile(bearerToken = authHeader, fileId = existingFile.id)
+                        if (!downloadResponse.isSuccessful) {
+                            return@withTimeout DriveSyncStatus.Error(
+                                "Couldn't read your notes from Google Drive (HTTP ${downloadResponse.code()}). Nothing was changed; try again."
+                            )
+                        }
+                        val remoteJson = downloadResponse.body()?.string().orEmpty()
+                        if (remoteJson.isNotBlank()) {
+                            if (runCatching { bundleAdapter.fromJson(remoteJson) }.getOrNull() == null) {
+                                return@withTimeout DriveSyncStatus.Error(
+                                    "Your notes in Google Drive couldn't be read, so they were left as they are."
+                                )
+                            }
+                            downloadedCount = mergeRemoteBundleJson(remoteJson)
+                        }
+                    }
+
+                    val mergedBundleJson = exportLocalBundleJson()
+                    val localNotes = repository.getAllNotesOnce()
+
+                    val uploadFileId: String? = if (existingFile == null) {
+                        val metadataJson = """{"name":"mykeep_vault.json","parents":["appDataFolder"]}"""
+                        val createResp = driveApi.createMultipartFile(
+                            bearerToken = authHeader,
+                            metadata = GoogleDriveApi.jsonPart("metadata", metadataJson),
+                            media = GoogleDriveApi.jsonPart("file", mergedBundleJson),
+                        )
+                        if (!createResp.isSuccessful) {
+                            return@withTimeout DriveSyncStatus.Error("Drive upload failed (HTTP ${createResp.code()}).")
+                        }
+                        createResp.body()?.id
+                    } else {
+                        val body = mergedBundleJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+                        val updateResp = driveApi.updateFileMedia(
+                            bearerToken = authHeader,
+                            fileId = existingFile.id,
+                            content = body,
+                        )
+                        if (!updateResp.isSuccessful) {
+                            return@withTimeout DriveSyncStatus.Error("Drive update failed (HTTP ${updateResp.code()}).")
+                        }
+                        existingFile.id
+                    }
+
+                    repository.stampEditedBy(DeviceName.current)
+                    repository.markNotesClean(localNotes.map { it.note.id })
+
+                    // Resolve the account email when Play Services didn't include it in the auth result,
+                    // so silent session restore and background sync work reliably on future launches.
+                    if (signedInEmail == null) {
+                        val existingEmail = preferencesRepository.preferencesFlow.first().signedInEmail
+                        if (existingEmail != null) {
+                            signedInEmail = existingEmail
+                        } else {
+                            withTimeoutOrNull(10_000L) {
+                                runCatching { driveApi.getUserInfo(authHeader) }.getOrNull()
+                                    ?.takeIf { it.isSuccessful }?.body()?.email
+                                    ?.takeIf { it.contains("@") }
+                            }?.let { signedInEmail = it }
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    preferencesRepository.updateDriveAccount(
+                        email = signedInEmail ?: "Google Drive AppData Connected",
+                        lastSyncedAt = now,
+                    )
+                    repository.logCrossAppSync(
+                        noteId = "vault",
+                        noteTitle = "MyKeep Vault (${localNotes.size} notes)",
+                        targetApp = "Google Drive",
+                        status = "Synced",
+                        details = "Uploaded ${localNotes.size} notes, pulled $downloadedCount updates to appDataFolder",
+                    )
+
+                    DriveSyncStatus.Synced(
+                        syncedAtMillis = now,
+                        uploadedNotes = localNotes.size,
+                        downloadedNotes = downloadedCount,
+                        remoteFileId = uploadFileId,
+                    )
                 }
 
-                val mergedBundleJson = exportLocalBundleJson()
-                val localNotes = repository.getAllNotesOnce()
-
-                val uploadFileId: String? = if (existingFile == null) {
-                    val metadataJson = """{"name":"mykeep_vault.json","parents":["appDataFolder"]}"""
-                    val createResp = driveApi.createMultipartFile(
-                        bearerToken = authHeader,
-                        metadata = GoogleDriveApi.jsonPart("metadata", metadataJson),
-                        media = GoogleDriveApi.jsonPart("file", mergedBundleJson),
-                    )
-                    if (!createResp.isSuccessful) {
-                        val err = DriveSyncStatus.Error("Drive upload failed (HTTP ${createResp.code()}).")
-                        _syncStatus.value = err
-                        return@withContext err
-                    }
-                    createResp.body()?.id
-                } else {
-                    val body = mergedBundleJson.toRequestBody("application/json; charset=utf-8".toMediaType())
-                    val updateResp = driveApi.updateFileMedia(
-                        bearerToken = authHeader,
-                        fileId = existingFile.id,
-                        content = body,
-                    )
-                    if (!updateResp.isSuccessful) {
-                        val err = DriveSyncStatus.Error("Drive update failed (HTTP ${updateResp.code()}).")
-                        _syncStatus.value = err
-                        return@withContext err
-                    }
-                    existingFile.id
-                }
-
-                repository.stampEditedBy(DeviceName.current)
-                repository.markNotesClean(localNotes.map { it.note.id })
-
-                // Images and voice notes go after the notes themselves, so a large first upload
-                // (e.g. a Takeout import full of photos) can't hold back the notes.
-                syncMediaFiles(authHeader)
-
-                val now = System.currentTimeMillis()
-                preferencesRepository.updateDriveAccount(
-                    email = signedInEmail ?: "Google Drive AppData Connected",
-                    lastSyncedAt = now,
-                )
-                repository.logCrossAppSync(
-                    noteId = "vault",
-                    noteTitle = "MyKeep Vault (${localNotes.size} notes)",
-                    targetApp = "Google Drive",
-                    status = "Synced",
-                    details = "Uploaded ${localNotes.size} notes, pulled $downloadedCount updates to appDataFolder",
-                )
-
-                val synced = DriveSyncStatus.Synced(
-                    syncedAtMillis = now,
-                    uploadedNotes = localNotes.size,
-                    downloadedNotes = downloadedCount,
-                    remoteFileId = uploadFileId,
-                )
                 _syncStatus.value = synced
+
+                // Images and voice notes go AFTER marking notes Synced, with a bounded per-cycle
+                // budget so slow cellular media transfers never leave the UI stuck on "Syncing…".
+                if (synced is DriveSyncStatus.Synced) {
+                    withTimeoutOrNull(mediaSyncTimeoutMs) {
+                        syncMediaFiles(authHeader)
+                    }
+                }
                 synced
+            } catch (_: TimeoutCancellationException) {
+                val err = DriveSyncStatus.Error("Google Drive sync timed out on this connection. Try again when signal improves.")
+                _syncStatus.value = err
+                err
+            } catch (e: CancellationException) {
+                if (_syncStatus.value is DriveSyncStatus.Syncing) {
+                    _syncStatus.value = DriveSyncStatus.Disconnected
+                }
+                throw e
             } catch (e: Exception) {
                 val err = DriveSyncStatus.Error(e.localizedMessage ?: "Network error while syncing with Google Drive.")
                 _syncStatus.value = err
@@ -853,7 +888,7 @@ class GoogleDriveSyncManager(
      */
     private suspend fun syncMediaFiles(authHeader: String) {
         val dir = attachmentsDir ?: return
-        runCatching {
+        try {
             val remote = mutableMapOf<String, DriveFileItem>()
             var pageToken: String? = null
             do {
@@ -875,15 +910,19 @@ class GoogleDriveSyncManager(
                 val remoteFile = remote[attachment.id]
                 if (file.isFile && remoteFile == null) {
                     val metadata = """{"name":"$MEDIA_PREFIX${attachment.id}","parents":["appDataFolder"]}"""
-                    runCatching {
+                    try {
                         driveApi.createMultipartFile(
                             bearerToken = authHeader,
                             metadata = GoogleDriveApi.jsonPart("metadata", metadata),
                             media = GoogleDriveApi.filePart("file", file, attachment.mimeType.ifBlank { mimeFor(file) }),
                         )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A single media failure never fails the note sync; retried on the next cycle.
                     }
                 } else if (!file.isFile && remoteFile != null) {
-                    runCatching {
+                    try {
                         val response = driveApi.downloadFile(bearerToken = authHeader, fileId = remoteFile.id)
                         val body = response.body()
                         if (response.isSuccessful && body != null) {
@@ -897,9 +936,17 @@ class GoogleDriveSyncManager(
                                 repository.setSyncedAttachmentPath(attachment, target.path)
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A single media failure never fails the note sync; retried on the next cycle.
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Media sync failure never fails note sync.
         }
     }
 

@@ -368,8 +368,9 @@ fun DriveAndCrossAppSyncScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 when {
+                                    syncStatus is DriveSyncStatus.Syncing -> "Syncing…"
                                     syncStatus is DriveSyncStatus.Synced -> "Sync Now"
-                                    preferences.signedInEmail != null -> "Reconnect"
+                                    preferences.driveAccountEmail != null -> "Reconnect"
                                     else -> "Sign in with Google"
                                 }
                             )
