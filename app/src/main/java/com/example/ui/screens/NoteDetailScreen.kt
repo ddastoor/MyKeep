@@ -192,6 +192,7 @@ import com.example.domain.Recurrence
 import com.example.domain.GroceryAisles
 import com.example.data.local.NoteType
 import com.example.domain.NoteLinks
+import com.example.domain.ProductivityTools
 import com.example.domain.SmartDateParser
 import com.example.ui.components.FocusModeEditor
 import com.example.ui.components.LinkingBodyField
@@ -217,7 +218,14 @@ import java.util.UUID
 import android.os.Build
 import androidx.compose.runtime.DisposableEffect
 import com.example.data.vault.VaultSession
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Groups
 import com.example.integrations.LockScreenNotes
 import com.example.integrations.rememberDocumentScanner
@@ -346,6 +354,33 @@ private fun NoteDetailContent(
     // Index into the note's image attachments shown full screen, or null when closed.
     var fullScreenImageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var focusMode by remember(noteId) { mutableStateOf(false) }
+    var showFocusTimer by remember(noteId) { mutableStateOf(false) }
+    var timerPreset by remember(noteId) { mutableIntStateOf(25) }
+    var timerRemaining by remember(noteId) { mutableIntStateOf(25 * 60) }
+    var timerRunning by remember(noteId) { mutableStateOf(false) }
+    var timerCompleted by remember(noteId) { mutableStateOf(false) }
+    var showTextCleanup by remember(noteId) { mutableStateOf(false) }
+    var showReferencePicker by remember(noteId) { mutableStateOf(false) }
+    var referenceNoteId by remember(noteId) { mutableStateOf<String?>(null) }
+    var showReferenceInline by remember(noteId) { mutableStateOf(false) }
+    val dismissedMathExprs = remember(noteId) { mutableStateListOf<String>() }
+    val allNotesForRef by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val referenceDetails = remember(referenceNoteId, allNotesForRef) {
+        referenceNoteId?.let { rid -> allNotesForRef.firstOrNull { it.note.id == rid && !it.note.isTrashed && !it.note.isPrivate } }
+    }
+    LaunchedEffect(timerRunning) {
+        while (timerRunning) {
+            delay(1000L)
+            if (timerRemaining <= 1) {
+                timerRemaining = 0
+                timerRunning = false
+                timerCompleted = true
+                viewModel.emitMessage("Focus session complete (${timerPreset} min)")
+            } else {
+                timerRemaining -= 1
+            }
+        }
+    }
     val dismissedDatePhrases = remember(noteId) { mutableStateListOf<String>() }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showWhenDoneDialog by remember { mutableStateOf(false) }
@@ -1160,6 +1195,50 @@ private fun NoteDetailContent(
                                 },
                                 modifier = Modifier.testTag("menu_cover"),
                             )
+                            DropdownMenuItem(
+                                text = { Text("Copy formatted") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    copyFormattedToClipboard(context, titleDraft, bodyDraft, noteTypeDraft, checklistDraft)
+                                    viewModel.emitMessage("Copied formatted note")
+                                },
+                                modifier = Modifier.testTag("menu_copy_formatted"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (showFocusTimer) "Hide focus timer" else "Focus timer") },
+                                leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showFocusTimer = !showFocusTimer
+                                },
+                                modifier = Modifier.testTag("menu_focus_timer"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (referenceDetails != null) "Close reference note" else "Open reference note…") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (referenceDetails != null) {
+                                        referenceNoteId = null
+                                        showReferenceInline = false
+                                    } else {
+                                        showReferencePicker = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("menu_reference_note"),
+                            )
+                            if (bodyDraft.isNotBlank() && !currentDetails.note.isTrashed) {
+                                DropdownMenuItem(
+                                    text = { Text("Text cleanup…") },
+                                    leadingIcon = { Icon(Icons.Default.FindReplace, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showTextCleanup = true
+                                    },
+                                    modifier = Modifier.testTag("menu_text_cleanup"),
+                                )
+                            }
                         }
                     }
                 }
@@ -1383,10 +1462,14 @@ private fun NoteDetailContent(
             }
         }
     ) { innerPadding ->
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            val splitRefDetails = if (maxWidth >= 840.dp) referenceDetails else null
+            val splitRef = splitRefDetails != null
+            Row(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .weight(1f)
+                .fillMaxHeight()
                 .verticalScroll(bodyScroll)
                 // Comfortable reading measure (~70 characters) on tablets and landscape.
                 .wrapContentWidth(Alignment.CenterHorizontally)
@@ -1394,6 +1477,89 @@ private fun NoteDetailContent(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (showFocusTimer) {
+                FocusTimerBar(
+                    presetMinutes = timerPreset,
+                    remainingSeconds = timerRemaining,
+                    running = timerRunning,
+                    completed = timerCompleted,
+                    onPickPreset = { mins ->
+                        timerPreset = mins
+                        timerRemaining = mins * 60
+                        timerRunning = false
+                        timerCompleted = false
+                    },
+                    onToggleRun = {
+                        if (timerCompleted) {
+                            timerRemaining = timerPreset * 60
+                            timerCompleted = false
+                            timerRunning = true
+                        } else {
+                            timerRunning = !timerRunning
+                        }
+                    },
+                    onReset = {
+                        timerRunning = false
+                        timerCompleted = false
+                        timerRemaining = timerPreset * 60
+                    },
+                    onLogSession = {
+                        val nextBody = ProductivityTools.appendFocusLog(bodyDraft, timerPreset)
+                        if (mode == NoteInteractionMode.EDIT) {
+                            pushUndoState()
+                            bodyDraft = nextBody
+                        } else {
+                            bodyDraft = nextBody
+                            commitEdits(recordVersion = true, label = "Logged ${timerPreset} min focus session")
+                        }
+                        viewModel.emitMessage("Logged ${timerPreset} min focus session")
+                    },
+                    onClose = {
+                        timerRunning = false
+                        showFocusTimer = false
+                    },
+                )
+            }
+            if (referenceDetails != null && !splitRef) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth().testTag("reference_mobile_bar"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { showReferenceInline = !showReferenceInline },
+                            modifier = Modifier.weight(1f).testTag("reference_mobile_toggle"),
+                        ) {
+                            Text(
+                                if (showReferenceInline) "Hide reference" else "Reference: ${referenceDetails.note.title.ifBlank { "Untitled" }}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { referenceNoteId = null; showReferenceInline = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close reference note")
+                        }
+                    }
+                }
+                if (showReferenceInline) {
+                    ReferenceNotePane(
+                        details = referenceDetails,
+                        onOpenFull = {
+                            val target = referenceDetails.note.id
+                            referenceNoteId = null
+                            showReferenceInline = false
+                            onOpenNote(target, false)
+                        },
+                        onClose = { referenceNoteId = null; showReferenceInline = false },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                    )
+                }
+            }
             ReadAloudBar(
                 state = readAloudState,
                 rate = readAloudRate,
@@ -1522,6 +1688,20 @@ private fun NoteDetailContent(
                             dismissedDatePhrases.add(dateMatch.phrase.lowercase())
                         },
                         onDismiss = { dismissedDatePhrases.add(dateMatch.phrase.lowercase()) },
+                    )
+                }
+                // Inline Quick Calculator & Unit Converter suggestion while editing.
+                val mathHit = remember(bodyDraft, dismissedMathExprs.size) {
+                    ProductivityTools.detectInText(bodyDraft).lastOrNull { it.expression !in dismissedMathExprs }
+                }
+                if (mathHit != null) {
+                    QuickMathBanner(
+                        result = mathHit,
+                        onInsert = {
+                            pushUndoState()
+                            bodyDraft = ProductivityTools.applyMathResult(bodyDraft, mathHit)
+                        },
+                        onDismiss = { dismissedMathExprs.add(mathHit.expression) },
                     )
                 }
             }
@@ -1928,6 +2108,23 @@ private fun NoteDetailContent(
                 SyncStateIcon(syncState, Modifier.testTag("note_sync_state"))
             }
         }
+            if (splitRefDetails != null) {
+                ReferenceNotePane(
+                    details = splitRefDetails,
+                    onOpenFull = {
+                        val target = splitRefDetails.note.id
+                        referenceNoteId = null
+                        onOpenNote(target, false)
+                    },
+                    onClose = { referenceNoteId = null },
+                    modifier = Modifier
+                        .width(360.dp)
+                        .fillMaxHeight()
+                        .padding(top = 12.dp, end = 16.dp, bottom = 12.dp),
+                )
+            }
+            }
+        }
     }
 
     // Color Tint Dialog
@@ -2302,6 +2499,35 @@ private fun NoteDetailContent(
                 onDismiss = { fullScreenImageIndex = null },
             )
         }
+    }
+    if (showTextCleanup) {
+        TextCleanupDialog(
+            initialText = bodyDraft,
+            onApply = { cleaned, label ->
+                showTextCleanup = false
+                if (mode == NoteInteractionMode.EDIT) {
+                    pushUndoState()
+                    bodyDraft = cleaned
+                } else {
+                    bodyDraft = cleaned
+                    commitEdits(recordVersion = true, label = label)
+                }
+                viewModel.emitMessage("Applied $label")
+            },
+            onDismiss = { showTextCleanup = false },
+        )
+    }
+    if (showReferencePicker) {
+        ReferenceNotePickerDialog(
+            notes = allNotesForRef,
+            currentNoteId = noteId,
+            onSelect = { picked ->
+                referenceNoteId = picked.note.id
+                showReferenceInline = true
+                showReferencePicker = false
+            },
+            onDismiss = { showReferencePicker = false },
+        )
     }
     if (focusMode) {
         FocusModeEditor(
@@ -3152,6 +3378,19 @@ private fun LocationReminderDialog(
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("MyKeep", text))
+}
+
+private fun copyFormattedToClipboard(
+    context: Context,
+    title: String,
+    body: String,
+    noteType: String,
+    checklist: List<ChecklistItemEntity>,
+) {
+    val html = ProductivityTools.noteToRichHtml(title, body, noteType, checklist)
+    val plain = ProductivityTools.noteToPlainText(title, body, checklist)
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newHtmlText("MyKeep", plain, html))
 }
 
 /** Keep-style editor fields: no outline or underline, just text on the note surface. */

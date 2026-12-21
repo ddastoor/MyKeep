@@ -12,6 +12,7 @@ export const NAV = [
   { id: 'templates', label: 'Templates', icon: 'sparkle' },
   { id: 'vault', label: 'Vault', icon: 'lock' },
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
+  { id: 'tasks', label: 'Open tasks', icon: 'checkbox' },
   { id: 'duplicates', label: 'Duplicates', icon: 'duplicates' },
   { id: 'meeting_notes', label: 'Meeting notes', icon: 'event' },
   { id: 'shared', label: 'Shared lists', icon: 'group' },

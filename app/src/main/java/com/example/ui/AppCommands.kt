@@ -73,6 +73,7 @@ object AppCommands {
         AppCommand("go_sync", "Google Drive sync", "Go to", listOf("sync", "backup", "drive", "sign in")),
         AppCommand("go_duplicates", "Duplicates & merges", "Go to", listOf("duplicates", "merge")),
         AppCommand("go_timeline", "Timeline", "Go to", listOf("history", "by date", "on this day")),
+        AppCommand("go_tasks", "Open tasks", "Go to", listOf("tasks", "to-do", "todo", "inbox", "unchecked", "checklist items")),
         AppCommand("go_dashboard", "Dashboard", "Go to", listOf("overview", "insights")),
         AppCommand("go_habits", "Habits", "Go to", listOf("new habit", "streaks", "tracker")),
         AppCommand("go_graph", "Knowledge graph", "Go to", listOf("graph", "links", "backlinks")),
@@ -229,7 +230,7 @@ object AppCommands {
 
     private val ROUTES = mapOf(
         "go_tags" to Routes.TAGS, "go_templates" to Routes.TEMPLATES, "go_vault" to Routes.VAULT, "go_sync" to Routes.SYNC,
-        "go_duplicates" to Routes.DUPLICATES, "go_timeline" to Routes.TIMELINE, "go_dashboard" to Routes.DASHBOARD,
+        "go_duplicates" to Routes.DUPLICATES, "go_timeline" to Routes.TIMELINE, "go_tasks" to Routes.OPEN_TASKS, "go_dashboard" to Routes.DASHBOARD,
         "go_habits" to Routes.HABITS, "go_graph" to Routes.GRAPH, "go_map" to Routes.MAP, "go_stats" to Routes.STATS,
         "go_shared_lists" to Routes.SHARED_LISTS, "go_recent" to Routes.tools("recent"), "go_import" to Routes.TAKEOUT,
         "go_organise" to Routes.organise(), "go_board" to Routes.organise("board"), "go_week" to Routes.organise("week"),

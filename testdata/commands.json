@@ -28,6 +28,7 @@
     { "id": "go_sync", "title": "Google Drive sync", "group": "Go to", "keywords": ["sync", "backup", "drive", "sign in"] },
     { "id": "go_duplicates", "title": "Duplicates & merges", "group": "Go to", "keywords": ["duplicates", "merge"] },
     { "id": "go_timeline", "title": "Timeline", "group": "Go to", "keywords": ["history", "by date", "on this day"] },
+    { "id": "go_tasks", "title": "Open tasks", "group": "Go to", "keywords": ["tasks", "to-do", "todo", "inbox", "unchecked", "checklist items"] },
     { "id": "go_dashboard", "title": "Dashboard", "group": "Go to", "keywords": ["overview", "insights"] },
     { "id": "go_habits", "title": "Habits", "group": "Go to", "keywords": ["new habit", "streaks", "tracker"] },
     { "id": "go_graph", "title": "Knowledge graph", "group": "Go to", "keywords": ["graph", "links", "backlinks"] },

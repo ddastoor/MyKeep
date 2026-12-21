@@ -5,7 +5,7 @@ import { fresh, newTextNote, settle } from './helpers'
 // Accessibility pass: axe-core (WCAG 2.1 A and AA, including colour contrast) on the main screens,
 // in light and dark themes. Serious and critical problems fail the test. Runs once, on desktop;
 // the visual tour covers the other screen sizes and large text.
-const SCREENS = ['notes', 'archive', 'trash', 'tags', 'templates', 'vault', 'settings', 'sync', 'import', 'meeting_notes', 'ai', 'stats', 'habits', 'recent']
+const SCREENS = ['notes', 'archive', 'trash', 'tags', 'templates', 'vault', 'settings', 'sync', 'import', 'meeting_notes', 'tasks', 'ai', 'stats', 'habits', 'recent']
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`main screens pass axe accessibility checks (${scheme})`, async ({ page }, info) => {

@@ -30,6 +30,7 @@ import { openAiWith } from './ui/AiScreen'
 import * as insightPrefs from './insightsStore'
 import { AppLockGate, ClipboardBanner, openFloatingNote } from './ui/privacy'
 import { ActivityScreen, RecentScreen, ReplaceAcrossScreen } from './ui/editingTools'
+import { OpenTasksScreen } from './ui/productivity'
 import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody } from './domain/integrations'
 import { todaysEvents } from './sync/googleExtras'
 import { NAV } from './nav'
@@ -349,6 +350,7 @@ export function App() {
           {view === 'tags' && <TagsScreen />}
           {view === 'templates' && <TemplatesScreen dark={dark} />}
           {view === 'timeline' && <TimelineScreen dark={dark} />}
+          {view === 'tasks' && <OpenTasksScreen />}
           {view === 'duplicates' && <DuplicatesScreen dark={dark} />}
           {view === 'meeting_notes' && <MeetingNotesScreen />}
           {view === 'ai' && <AiScreen />}

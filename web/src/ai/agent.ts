@@ -141,6 +141,7 @@ export function stepLabel(tool: string): string {
     case 'open_capture': return 'Opening capture…'
     case 'export_notes': return 'Preparing export…'
     case 'lock_screen': return 'Updating lock-screen notes…'
+    case 'text_cleanup': return 'Tidying text…'
     default: return 'Working…'
   }
 }

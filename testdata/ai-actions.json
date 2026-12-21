@@ -323,6 +323,54 @@
       "preset": "Open Google Keep import and export"
     },
     {
+      "tool": "open_screen",
+      "action": "tasks",
+      "group": "Go to",
+      "preset": "Show all my open tasks across my notes"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "sort_lines",
+      "group": "Write & edit",
+      "preset": "Sort the lines in my latest note A to Z"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "deduplicate_lines",
+      "group": "Write & edit",
+      "preset": "Remove duplicate lines from my latest note"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "clean_blank_lines",
+      "group": "Write & edit",
+      "preset": "Clean up extra blank lines in my latest note"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "to_bullets",
+      "group": "Write & edit",
+      "preset": "Turn the lines in my latest note into bullet points"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "to_numbered",
+      "group": "Write & edit",
+      "preset": "Number the lines in my latest note"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "to_tasks",
+      "group": "Write & edit",
+      "preset": "Turn the lines in my latest note into Markdown tasks"
+    },
+    {
+      "tool": "text_cleanup",
+      "action": "calculate",
+      "group": "Write & edit",
+      "preset": "Calculate the math and unit conversions in my latest note"
+    },
+    {
       "tool": "filter_by_color",
       "group": "Find & read",
       "preset": "Show my yellow notes"

@@ -4,12 +4,12 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.60.0** (Web Meeting notes from Calendar parity, all remaining AI
-assistant action batches — note colour filter views, capture screens, Calendar meeting notes,
-Takeout/export with confirmation, and Android lock-screen notes — plus wide-screen typography & measure
-polish shipped on Android and web; full headless Android + Wear + Web + Playwright suites verified on
-Ubuntu 26.04.1 LTS). All engineering backlog items are complete; remaining items are owner-only real-device
-and Google Cloud Console checks (see §9.5).
+State at latest update: **main is at v1.61.0** (six new everyday productivity tools shipped 1:1 on
+Android and web — Open Tasks inbox, Inline Quick Calculator & Unit Converter, Copy Formatted rich
+HTML clipboard, Built-in Focus/Pomodoro Timer, Side-by-Side Reference Note, and One-Tap Text Cleanup
+Utilities + AI `text_cleanup` actions; zero DB/sync schema changes; full headless Android + Wear + Web +
+Playwright suites verified on Ubuntu 26.04.1 LTS). All backlog items are complete; remaining items are
+owner-only real-device and Google Cloud Console checks (see §9.5).
 
 ---
 
@@ -114,7 +114,7 @@ docs/            BACKLOG.md, connected-apps.md, release-notes/<version>.md, ui-p
 
 ### Versioning
 The **only** place to bump the version is `mykeep.versionName` in `gradle.properties` (currently
-`1.60.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
+`1.61.0`). versionCode, BuildConfig links, the web app's displayed version and the release tag
 `v<versionName>` are all derived from it. Bump MINOR for features, PATCH for fixes. Versions are taken in
 order by parallel threads, so check the latest release tag before picking one (some numbers, e.g. 1.56.0,
 were skipped because of collisions).
@@ -161,7 +161,7 @@ npm run dev                                # local dev server
 Rerun only failing tests while fixing; run the full suite before pushing to main.
 
 ### Release history (short)
-All on 2026-12-19/21. ~57 releases, v1.0.0 → v1.60.0.
+All on 2026-12-19/21. ~58 releases, v1.0.0 → v1.61.0.
 - 1.0–1.4: initial app, sign-in/Drive backup fixes, versioned releases, quick capture, smart checklists, linking/history.
 - 1.5: Google app integrations (Tasks, Hey Google, Calendar-linked notes, Contacts, Docs, Gmail capture).
 - 1.6 duplicate guard · 1.7 Gemini bridge (removed in 1.57) · 1.8 when-done/self-destruct · 1.9 smart merge · 1.10 media sync for web.
@@ -170,7 +170,7 @@ All on 2026-12-19/21. ~57 releases, v1.0.0 → v1.60.0.
 - 1.21–1.22 camera note (photo or ≤1 min 720p video) · 1.23 Argon2id everywhere · 1.24 automatic Drive sync · 1.25 Ctrl/Cmd+J AI, dictation.
 - 1.26–1.40: BYOK AI assistant grows: presets (1.26), AI helpers 1–50, voice conversation (1.32), merge/split/move/plan-first + Include locked notes (1.32–1.34), action batches (1.35–1.40), editable prompt library (1.37), data-safety (1.38).
 - 1.41–1.51: UI polish batches 1–8 (warm palette, empty states, headers, dark mode, motion), AI settings/place reminders/shared lists actions (1.46, 1.49), search everywhere (1.50), web sign-in bar fix (1.51).
-- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · 1.58 AI finishes simple requests (one smart search, Retry) · 1.59 Deeper insights web research with optional personal-detail masking · **1.60 Web Meeting notes from Calendar parity, remaining AI assistant action batches (colour filter views, capture screens, Calendar meeting notes, Takeout/export, Android lock-screen notes), web Text from photo OCR, and wide-screen typography & measure polish**.
+- 1.52 AI summarise found notes · 1.53 AI settings freeze fix · 1.54 live model list · 1.55 command search split from notes, typo tolerance · 1.57 Gemini app hand-off removed · 1.58 AI finishes simple requests (one smart search, Retry) · 1.59 Deeper insights web research with optional personal-detail masking · 1.60 Web Meeting notes from Calendar parity, remaining AI assistant action batches, web Text from photo OCR, and wide-screen typography polish · **1.61 Everyday productivity tools (Open Tasks inbox, Inline Quick Calculator & Unit Converter, Copy Formatted rich text, Focus/Pomodoro Timer, Side-by-Side Reference Note, and Text Cleanup utilities + AI actions)**.
 
 ---
 
@@ -296,10 +296,19 @@ file-for-file (`AiProviders.kt` ↔ `providers.ts`, `AiAgent.kt` ↔ `agent.ts`,
 
 ## 9. PENDING WORK (pick up here)
 
-All engineering backlog items agreed with DD on 2026-12-21 are now **complete and shipped through `v1.60.0`**.
+All engineering backlog items agreed with DD on 2026-12-21 are now **complete and shipped through `v1.61.0`**.
 Only owner-only real-device / live API key / Google Cloud Console steps remain (see §9.5).
 
-### 9.1 Recently shipped: `v1.60.0` (backlog completion)
+### 9.1 Recently shipped: `v1.61.0` (everyday productivity tools)
+- Shared domain logic in `app/.../domain/ProductivityTools.kt` ↔ `web/src/domain/productivity.ts` (zero DB/sync schema changes; locked & sensitive notes strictly excluded):
+  - **Open Tasks inbox** (`Routes.OPEN_TASKS` ↔ `#/tasks`, `go_tasks`, `open_screen:tasks`): cross-note interactive hub for unticked checklist items and Markdown `- [ ]` tasks with search, tag filter chips, and in-place ticking with Undo.
+  - **Inline Quick Calculator & Unit Converter:** offline safe parser for arithmetic, percentages, and 6 unit dimensions with one-tap inline Insert.
+  - **Copy formatted:** clean XSS-safe semantic HTML + plain text (`ClipData.newHtmlText` on Android, `ClipboardItem` on web).
+  - **Built-in Focus / Pomodoro Timer:** `5 / 15 / 25 / 45 min` countdown bar inside the note editor with one-tap `## Focus log` entry.
+  - **Side-by-Side Reference Note:** split pane on desktop (`>= 1024px`) & Android tablet (`>= 840dp`), compact inline toggle bar on phones.
+  - **One-Tap Text Cleanup Utilities** (`Text cleanup…` dialog + AI `text_cleanup` tool in `testdata/ai-actions.json` with Undo).
+
+### 9.2 Recently shipped: `v1.60.0` (backlog completion)
 - **Web parity — Meeting notes from Calendar** (`web/src/domain/integrations.ts`, `web/src/sync/googleExtras.ts`,
   `web/src/ui/screens.tsx`, `web/src/nav.ts`, `testdata/commands.json`): uses `calendar.readonly` over
   `[now - 2h, now + 12h]`, ranks ongoing → upcoming → recently ended, ignores cancelled & all-day events,
@@ -325,7 +334,7 @@ Only owner-only real-device / live API key / Google Cloud Console steps remain (
   (`DuplicatesAndMeetingScreens.kt`, `TimelineScreen.kt`, `AiAssistantScreen.kt`), and horizontal filter-chip
   scrolling on narrow screens.
 
-### 9.2 Recently shipped: Deeper insights upgrade (`v1.59.0`)
+### 9.3 Recently shipped: Deeper insights upgrade (`v1.59.0`)
 Merged `origin/claude/project-thread-ekyhq9` (`5923c12`) into `main` and shipped as `v1.59.0` (2026-12-21):
 - Provider web search (Gemini Google Search grounding, OpenAI `web_search`, Claude `web_search`) returning
   summary, key facts, official links, suggested next steps, related notes, tags, dates and to-dos, with

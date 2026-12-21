@@ -151,6 +151,7 @@ object AiAgent {
         "open_capture" -> "Opening capture…"
         "export_notes" -> "Preparing export…"
         "lock_screen" -> "Updating lock-screen notes…"
+        "text_cleanup" -> "Tidying text…"
         else -> "Working…"
     }
 

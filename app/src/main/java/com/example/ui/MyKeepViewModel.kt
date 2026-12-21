@@ -497,6 +497,34 @@ class MyKeepViewModel(
     suspend fun createMeetingNote(event: MeetingEvent): String =
         repository.createMeetingNote(MeetingNotesFromCalendar.buildDraft(event))
 
+    /** Ticks an open checklist item or Markdown task directly from the Open Tasks inbox, with Undo. */
+    fun tickOpenTask(task: com.example.domain.ProductivityTools.OpenTask) {
+        viewModelScope.launch {
+            val d = repository.getNoteOnce(task.noteId) ?: return@launch
+            if (d.note.isTrashed || d.note.isPrivate) return@launch
+            val beforeNote = d.note
+            val beforeItems = d.sortedChecklist
+            when (task.kind) {
+                com.example.domain.ProductivityTools.TaskKind.CHECKLIST -> {
+                    val itemId = task.itemId ?: return@launch
+                    val nextItems = beforeItems.map { if (it.id == itemId) it.copy(isChecked = true) else it }
+                    repository.saveNoteEdits(beforeNote, nextItems, recordVersion = true, versionLabel = "Ticked task from Open tasks")
+                }
+                com.example.domain.ProductivityTools.TaskKind.MARKDOWN -> {
+                    val idx = task.lineIndex ?: return@launch
+                    val nextBody = com.example.domain.ProductivityTools.tickMarkdownTaskLine(beforeNote.body, idx)
+                    if (nextBody == beforeNote.body) return@launch
+                    repository.saveNoteEdits(beforeNote.copy(body = nextBody), beforeItems, recordVersion = true, versionLabel = "Ticked task from Open tasks")
+                }
+            }
+            emitMessage("Done: ${task.text.take(60)}", "Undo") {
+                viewModelScope.launch {
+                    repository.saveNoteEdits(beforeNote, beforeItems, recordVersion = true, versionLabel = "Undid ticked task")
+                }
+            }
+        }
+    }
+
     private fun buildHomeState(
         notes: List<NoteWithDetails>,
         tags: List<TagEntity>,

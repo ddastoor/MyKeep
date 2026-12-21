@@ -9,6 +9,7 @@ import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence
 import { dayKey, fullText, habitDays, isJournal, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine, suggest } from '../domain/mergeSuggestions'
 import { COVER_GRADIENTS } from '../domain/insights'
+import { applyMathResult, cleanBlankLines, convertListStyle, deduplicateLines, detectInText, sortLines } from '../domain/productivity'
 import type { SavedSearch } from '../domain/timeSavers'
 import type { ToolCall, ToolSpec } from './providers'
 
@@ -136,10 +137,11 @@ export const emptyEffects = (): TurnEffects => ({ sources: [], actions: [], befo
 
 const colorKeys = NOTE_COLORS.map((c) => c.key)
 /** Screens the assistant can open; the same names on Android. */
-export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists', 'meeting_notes', 'import'] as const
+export const SCREENS = ['notes', 'reminders', 'archive', 'trash', 'tags', 'templates', 'vault', 'sync', 'duplicates', 'timeline', 'tasks', 'dashboard', 'habits', 'graph', 'map', 'stats', 'shared_lists', 'meeting_notes', 'import'] as const
 export const CAPTURE_ACTIONS = ['photo', 'video', 'scan', 'ocr', 'voice', 'sketch', 'clipboard'] as const
 export const EXPORT_ACTIONS = ['json_backup', 'markdown_zip', 'import_keep'] as const
 export const LOCK_SCREEN_ACTIONS = ['list', 'pin', 'unpin'] as const
+export const CLEANUP_ACTIONS = ['sort_lines', 'deduplicate_lines', 'clean_blank_lines', 'to_bullets', 'to_numbered', 'to_tasks', 'calculate'] as const
 export const CHECKLIST_ACTIONS = ['uncheck_all', 'check_all', 'delete_checked', 'checked_to_bottom', 'sort_az'] as const
 export const NOTE_ACTIONS = ['duplicate', 'lock'] as const
 export const TAG_ACTIONS = ['create', 'rename', 'move', 'merge', 'delete'] as const
@@ -491,6 +493,11 @@ export const TOOLS: ToolSpec[] = [
     name: 'lock_screen',
     description: 'Notes pinned to the Android lock screen (phone only). list: notes currently pinned to the lock screen. pin: show a note on the lock screen (asks the user first; private and locked notes are never allowed). unpin: take a note off the lock screen.',
     parameters: { type: 'object', properties: { action: { type: 'string', enum: [...LOCK_SCREEN_ACTIONS] }, id: { ...STR, description: 'The note id (for pin and unpin)' } }, required: ['action'] },
+  },
+  {
+    name: 'text_cleanup',
+    description: 'Tidy or calculate text inside a note. sort_lines: sort lines A-Z. deduplicate_lines: remove duplicate lines. clean_blank_lines: trim trailing spaces and extra blank lines. to_bullets / to_numbered / to_tasks: convert lines to a bullet list, numbered list or Markdown tasks. calculate: evaluate math, percentages and unit conversions in the note.',
+    parameters: { type: 'object', properties: { id: { ...STR, description: 'The note id' }, action: { type: 'string', enum: [...CLEANUP_ACTIONS] } }, required: ['id', 'action'] },
   },
   {
     name: 'show_notes',
@@ -1381,6 +1388,38 @@ export async function runTool(call: ToolCall, port: NotesPort, fx: TurnEffects, 
           return { pinned: false, id: n.id }
         }
         return { error: 'Unknown action' }
+      }
+      case 'text_cleanup': {
+        const n = readable(port, a.id)
+        if (typeof n === 'string') return { error: n }
+        if (n.isTrashed) return { error: 'That note is in the trash. Restore it first.' }
+        const action = str(a.action)?.trim().toLowerCase() ?? ''
+        if (action === 'calculate') {
+          const hits = detectInText(n.body)
+          if (!hits.length) return { error: `No calculations or unit conversions found in ${quote(n)}.` }
+          let body = n.body
+          for (const h of hits) body = applyMathResult(body, h)
+          await remember(fx, n, port, true)
+          await port.save({ ...n, body }, 'Calculated by AI')
+          addSource(fx, n.id)
+          fx.actions.push(`Calculated ${hits.length} expression${hits.length === 1 ? '' : 's'} in ${quote(n)}`)
+          return { calculated: hits.length, results: hits.map((h) => `${h.expression} = ${h.formattedValue}`) }
+        }
+        const next =
+          action === 'sort_lines' ? sortLines(n.body)
+          : action === 'deduplicate_lines' ? deduplicateLines(n.body)
+          : action === 'clean_blank_lines' ? cleanBlankLines(n.body)
+          : action === 'to_bullets' ? convertListStyle(n.body, 'bullets')
+          : action === 'to_numbered' ? convertListStyle(n.body, 'numbered')
+          : action === 'to_tasks' ? convertListStyle(n.body, 'tasks')
+          : null
+        if (next == null) return { error: 'Unknown action' }
+        if (next === n.body) return { unchanged: true }
+        await remember(fx, n, port, true)
+        await port.save({ ...n, body: next }, 'Text cleanup by AI')
+        addSource(fx, n.id)
+        fx.actions.push(`Tidied ${quote(n)} (${action.replace(/_/g, ' ')})`)
+        return { updated: true, action }
       }
       case 'plan_steps': {
         const raw = (Array.isArray(a.steps) ? a.steps : []).filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')

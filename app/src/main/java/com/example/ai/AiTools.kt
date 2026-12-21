@@ -166,10 +166,11 @@ class TurnEffects {
 object AiTools {
     private val colorKeys = NoteColorTint.entries.map { it.key }
     /** Screens the assistant can open; the same names on the web. */
-    val SCREENS = listOf("notes", "reminders", "archive", "trash", "tags", "templates", "vault", "sync", "duplicates", "timeline", "dashboard", "habits", "graph", "map", "stats", "shared_lists", "meeting_notes", "import")
+    val SCREENS = listOf("notes", "reminders", "archive", "trash", "tags", "templates", "vault", "sync", "duplicates", "timeline", "tasks", "dashboard", "habits", "graph", "map", "stats", "shared_lists", "meeting_notes", "import")
     val CAPTURE_ACTIONS = listOf("photo", "video", "scan", "ocr", "voice", "sketch", "clipboard")
     val EXPORT_ACTIONS = listOf("json_backup", "markdown_zip", "import_keep")
     val LOCK_SCREEN_ACTIONS = listOf("list", "pin", "unpin")
+    val CLEANUP_ACTIONS = listOf("sort_lines", "deduplicate_lines", "clean_blank_lines", "to_bullets", "to_numbered", "to_tasks", "calculate")
     val CHECKLIST_ACTIONS = listOf("uncheck_all", "check_all", "delete_checked", "checked_to_bottom", "sort_az")
     val NOTE_ACTIONS = listOf("duplicate", "lock")
     val TAG_ACTIONS = listOf("create", "rename", "move", "merge", "delete")
@@ -355,6 +356,7 @@ object AiTools {
         ToolSpec("open_capture", "Open a capture screen so the user can take a photo, record a video, scan a document, read text from a photo (ocr), record a voice note, draw a sketch, or save what is on their clipboard.", obj("action" to enumOf(CAPTURE_ACTIONS), required = listOf("action"))),
         ToolSpec("export_notes", "Export or import notes. import_keep: open Google Keep Takeout import. json_backup: save a JSON backup of all notes (locked notes stay encrypted; asks the user first). markdown_zip: save plain Markdown files and attachments as a .zip (locked notes are left out; asks the user first).", obj("action" to enumOf(EXPORT_ACTIONS), required = listOf("action"))),
         ToolSpec("lock_screen", "Notes pinned to the Android lock screen (phone only). list: notes currently pinned to the lock screen. pin: show a note on the lock screen (asks the user first; private and locked notes are never allowed). unpin: take a note off the lock screen.", obj("action" to enumOf(LOCK_SCREEN_ACTIONS), "id" to str("The note id (for pin and unpin)"), required = listOf("action"))),
+        ToolSpec("text_cleanup", "Tidy or calculate text inside a note. sort_lines: sort lines A-Z. deduplicate_lines: remove duplicate lines. clean_blank_lines: trim trailing spaces and extra blank lines. to_bullets / to_numbered / to_tasks: convert lines to a bullet list, numbered list or Markdown tasks. calculate: evaluate math, percentages and unit conversions in the note.", obj("id" to str("The note id"), "action" to enumOf(CLEANUP_ACTIONS), required = listOf("id", "action"))),
         ToolSpec("show_notes", "Show notes to the user as tappable cards under your reply. Use it whenever the user asks to find, list or see notes.", obj("ids" to ids, required = listOf("ids"))),
         ToolSpec("open_note", "Open a note on screen for the user, when they ask to open or go to it.", obj("id" to str(), required = listOf("id"))),
     )
@@ -1417,6 +1419,38 @@ object AiTools {
         }
     }
 
+    private suspend fun textCleanupTool(a: JSONObject, port: AiNotesPort, fx: TurnEffects): JSONObject {
+        val d = readable(port, a.text("id")) as? NoteWithDetails ?: return err(readable(port, a.text("id")) as String)
+        if (d.note.isTrashed) return err("That note is in the trash. Restore it first.")
+        val action = a.text("action")?.trim()?.lowercase().orEmpty()
+        if (action == "calculate") {
+            val hits = com.example.domain.ProductivityTools.detectInText(d.note.body)
+            if (hits.isEmpty()) return err("No calculations or unit conversions found in ${quote(d)}.")
+            var body = d.note.body
+            for (h in hits) body = com.example.domain.ProductivityTools.applyMathResult(body, h)
+            remember(fx, d, port, content = true)
+            port.saveContent(d, d.note.title, body, d.note.noteType, d.sortedChecklist, d.note.colorKey, "Calculated by AI")
+            fx.source(d.note.id)
+            fx.actions += "Calculated ${hits.size} expression${if (hits.size == 1) "" else "s"} in ${quote(d)}"
+            return JSONObject().put("calculated", hits.size).put("results", JSONArray(hits.map { "${it.expression} = ${it.formattedValue}" }))
+        }
+        val next = when (action) {
+            "sort_lines" -> com.example.domain.ProductivityTools.sortLines(d.note.body)
+            "deduplicate_lines" -> com.example.domain.ProductivityTools.deduplicateLines(d.note.body)
+            "clean_blank_lines" -> com.example.domain.ProductivityTools.cleanBlankLines(d.note.body)
+            "to_bullets" -> com.example.domain.ProductivityTools.convertListStyle(d.note.body, com.example.domain.ProductivityTools.ListStyle.BULLETS)
+            "to_numbered" -> com.example.domain.ProductivityTools.convertListStyle(d.note.body, com.example.domain.ProductivityTools.ListStyle.NUMBERED)
+            "to_tasks" -> com.example.domain.ProductivityTools.convertListStyle(d.note.body, com.example.domain.ProductivityTools.ListStyle.TASKS)
+            else -> return err("Unknown action")
+        }
+        if (next == d.note.body) return JSONObject().put("unchanged", true)
+        remember(fx, d, port, content = true)
+        port.saveContent(d, d.note.title, next, d.note.noteType, d.sortedChecklist, d.note.colorKey, "Text cleanup by AI")
+        fx.source(d.note.id)
+        fx.actions += "Tidied ${quote(d)} (${action.replace('_', ' ')})"
+        return JSONObject().put("updated", true).put("action", action)
+    }
+
     /** Runs one tool call; the result goes back to the model. Errors come back as { error }. */
     suspend fun run(call: ToolCall, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm? = null): JSONObject {
         val a = call.args
@@ -1531,6 +1565,7 @@ object AiTools {
                 "open_capture" -> openCapture(a, fx)
                 "export_notes" -> exportNotesTool(a, port, fx, confirm)
                 "lock_screen" -> lockScreenTool(a, port, fx, confirm)
+                "text_cleanup" -> textCleanupTool(a, port, fx)
                 "merge_notes" -> mergeNotes(a, port, fx, confirm)
                 "split_note" -> splitNote(a, port, fx, confirm)
                 "move_items" -> moveItems(a, port, fx, confirm)

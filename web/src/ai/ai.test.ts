@@ -1272,4 +1272,33 @@ describe('AI app actions, v1.60.0 (colour filters, capture screens, meeting note
     await undoEffects(fxUnpin, phonePort)
     expect(pinnedSet.has('already')).toBe(true)
   })
+
+  it('text_cleanup runs all cleanup and calculation actions with Undo, and open_screen supports tasks', async () => {
+    const port = fakePort([
+      newNote({ id: 'n1', title: 'List', body: 'zebra\napple\nApple\n\n\nbanana' }),
+      newNote({ id: 'm1', title: 'Budget', body: 'Dinner: 120 + 45 =\n10 km to miles' }),
+      newNote({ id: 'l1', title: 'Secret', body: 'b\na', isLocked: true }),
+    ])
+    const fxScreen = emptyEffects()
+    expect(await runTool(call('open_screen', { screen: 'tasks' }), port, fxScreen)).toEqual({ opened: 'tasks' })
+    expect(fxScreen.screen).toBe('tasks')
+
+    const fxClean = emptyEffects()
+    await runTool(call('text_cleanup', { id: 'n1', action: 'deduplicate_lines' }), port, fxClean)
+    await runTool(call('text_cleanup', { id: 'n1', action: 'sort_lines' }), port, fxClean)
+    await runTool(call('text_cleanup', { id: 'n1', action: 'to_tasks' }), port, fxClean)
+    expect(port.notesList.find((n) => n.id === 'n1')!.body).toBe('- [ ] apple\n- [ ] banana\n- [ ] zebra')
+    await undoEffects(fxClean, port)
+    expect(port.notesList.find((n) => n.id === 'n1')!.body).toBe('zebra\napple\nApple\n\n\nbanana')
+
+    const fxCalc = emptyEffects()
+    const calc = await runTool(call('text_cleanup', { id: 'm1', action: 'calculate' }), port, fxCalc) as { calculated: number }
+    expect(calc.calculated).toBe(2)
+    expect(port.notesList.find((n) => n.id === 'm1')!.body).toBe('Dinner: 120 + 45 = 165\n10 km to miles = 6.2137 mi')
+    await undoEffects(fxCalc, port)
+    expect(port.notesList.find((n) => n.id === 'm1')!.body).toBe('Dinner: 120 + 45 =\n10 km to miles')
+
+    // Private notes stay refused.
+    expect((await runTool(call('text_cleanup', { id: 'l1', action: 'sort_lines' }), port, emptyEffects()) as { error?: string }).error).toContain('locked')
+  })
 })

@@ -61,6 +61,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import com.example.ui.screens.MeetingNotesScreen
 import com.example.ui.screens.DuplicateFinderScreen
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -144,6 +145,7 @@ object Routes {
     const val DRAWING = "drawing/{noteId}"
     const val VOICE = "voice/{noteId}"
     const val TIMELINE = "timeline"
+    const val OPEN_TASKS = "tasks"
     const val SHARED_LISTS = "shared_lists"
     const val AI = "ai"
     const val CAPTURE = "capture"
@@ -277,6 +279,7 @@ fun MyKeepApp(
                 "sync" -> Routes.SYNC
                 "duplicates" -> Routes.DUPLICATES
                 "timeline" -> Routes.TIMELINE
+                "tasks" -> Routes.OPEN_TASKS
                 "dashboard" -> Routes.DASHBOARD
                 "habits" -> Routes.HABITS
                 "graph" -> Routes.GRAPH
@@ -723,6 +726,18 @@ fun MyKeepApp(
                             )
                         }
 
+                        composable(Routes.OPEN_TASKS) {
+                            val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            val allTags by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                            com.example.ui.screens.OpenTasksScreen(
+                                notes = allNotes,
+                                tags = allTags,
+                                onBack = { navController.popBackStack() },
+                                onOpenNote = { id -> navController.navigate(Routes.noteDetail(id, startInEditMode = false)) },
+                                onTickTask = viewModel::tickOpenTask,
+                            )
+                        }
+
                         composable(Routes.ASK) {
                             val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                             AskMyKeepScreen(
@@ -1076,6 +1091,13 @@ fun MyKeepApp(
                             )
                             NavigationRailItem(
                                 selected = false,
+                                onClick = { navController.navigate(Routes.OPEN_TASKS) },
+                                icon = { Icon(Icons.Default.CheckBox, contentDescription = "Open tasks") },
+                                label = { Text("Tasks") },
+                                modifier = Modifier.testTag("rail_tasks"),
+                            )
+                            NavigationRailItem(
+                                selected = false,
                                 onClick = { navController.navigate(Routes.ASK) },
                                 icon = { Icon(Icons.Default.QuestionAnswer, contentDescription = "Ask MyKeep") },
                                 label = { Text("Ask") },
@@ -1351,6 +1373,13 @@ private fun MyKeepDrawerSheet(
                 selected = false,
                 onClick = { onNavigate(Routes.TIMELINE) },
                 modifier = Modifier.testTag("drawer_timeline"),
+            )
+            NavigationDrawerItem(
+                label = { Text("Open tasks") },
+                icon = { Icon(Icons.Default.CheckBox, contentDescription = null) },
+                selected = false,
+                onClick = { onNavigate(Routes.OPEN_TASKS) },
+                modifier = Modifier.testTag("drawer_tasks"),
             )
             NavigationDrawerItem(
                 label = { Text("Archive") },

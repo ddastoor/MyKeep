@@ -11,7 +11,9 @@ import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
-import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMenu, useObjectUrl } from './common'
+import { Dialog, copyText, formatDuration, formatWhen, openNote, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
+import { FocusTimerBar, QuickMathBar, ReferencePane, ReferencePickerDialog, TextCleanupDialog, copyFormattedNote } from './productivity'
+import { appendFocusLog, applyMathResult, detectInText } from '../domain/productivity'
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
 import * as whenDone from '../domain/whenDone'
 import { gmailComposeUrl } from '../domain/noteHtml'
@@ -36,7 +38,7 @@ import { AiNoteDialog } from './AiNoteDialog'
 import { useAiState } from '../ai/keyVault'
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover'
+type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover' | 'cleanup' | 'reference'
 
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
@@ -88,6 +90,19 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   modeRef.current = mode
   const editable = mode === 'edit' && !draft.isTrashed
   const [focus, setFocus] = useState(false)
+  const [showTimer, setShowTimer] = useState(false)
+  const [refNoteId, setRefNoteId] = useState<string | null>(null)
+  const [refMobileOpen, setRefMobileOpen] = useState(false)
+  const [dismissedMath, setDismissedMath] = useState<Set<string>>(() => new Set())
+  const splitWide = useMediaQuery('(min-width: 1024px)')
+  const refNote = refNoteId ? store.displayNotes().find((n) => n.id === refNoteId && !n.isTrashed && !isPrivate(n)) ?? null : null
+  const mathHits = useMemo(() => (mode === 'edit' && draft.body.trim() ? detectInText(draft.body) : []), [mode, draft.body])
+  const mathMatch = useMemo(() => {
+    for (let i = mathHits.length - 1; i >= 0; i--) {
+      if (!dismissedMath.has(mathHits[i].expression)) return mathHits[i]
+    }
+    return null
+  }, [mathHits, dismissedMath])
   const [panel, setPanel] = useState<Panel>(null)
   const sharedLink = useSharedLists().links[id]
   const [viewer, setViewer] = useState<number | null>(null)
@@ -521,6 +536,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       { label: 'Move to Trash', icon: 'delete', testId: 'menu-trash', onClick: async () => { await save(); await store.trashNotes([id]); freshNotes.delete(id); onClose() } },
     ]),
     { label: 'Find and replace', icon: 'find_replace', testId: 'menu-find', onClick: () => setFindOpen(true) },
+    ...(!draft.isTrashed && draft.body.trim() ? [{ label: 'Text cleanup…', icon: 'find_replace', testId: 'menu-text-cleanup', onClick: () => setPanel('cleanup') }] : []),
     ...(headings.length ? [{ label: 'Outline', icon: 'toc', testId: 'menu-outline', onClick: () => setPanel('outline') }] : []),
     ...(draft.isTrashed ? [] : draft.tagIds.filter((t) => tagById.has(t)).slice(0, 6).map((t) => ({
       label: isPinnedInTag(live ?? draft, t) ? `Unpin from “${tagById.get(t)!.name}”` : `Pin in “${tagById.get(t)!.name}”`, icon: 'pin_outline', testId: 'menu-pin-in-tag',
@@ -528,6 +544,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     }))),
     { label: 'Make a copy', icon: 'copy', divider: true, onClick: async () => { await save(); const cpy = await store.duplicateNote(id); if (cpy) openNote(cpy.id) } },
     { label: 'Copy note text', icon: 'text', onClick: () => copyText(noteAsPlainText(draft), 'Note text copied') },
+    { label: 'Copy formatted', icon: 'copy', testId: 'menu-copy-formatted', onClick: () => void copyFormattedNote(draft) },
     ...captureMenuItems(draft, setCapPanel, () => save()),
     ...(draft.noteType === 'CHECKLIST' && !draft.isTrashed && !isPrivate(draft) ? [{
       label: sharedLink ? 'Live shared list…' : 'Share list live…', icon: 'group', testId: 'menu-share-live', onClick: async () => { await save(); setPanel('sharelive') },
@@ -568,6 +585,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       onClick: async () => { await save({ recordVersion: true }); await store.markDone(id) },
     }] : []),
     { label: focus ? 'Leave focus mode' : 'Focus mode', icon: 'fullscreen', onClick: () => setFocus(!focus) },
+    { label: showTimer ? 'Hide focus timer' : 'Focus timer', icon: 'alarm', testId: 'menu-focus-timer', onClick: () => setShowTimer((v) => !v) },
+    { label: refNote ? 'Close reference note' : 'Open reference note…', icon: 'journal', testId: 'menu-reference-note', onClick: () => { if (refNote) { setRefNoteId(null); setRefMobileOpen(false) } else setPanel('reference') } },
     ...(draft.sensitiveKey
       ? [{ label: 'Remove sensitive password', icon: 'key', divider: true, onClick: () => setPanel('unsensitive') }]
       : [{ label: 'Make sensitive (own password)', icon: 'key', divider: true, onClick: () => setPanel('sensitive') }]),
@@ -584,6 +603,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
 
   return (
     <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) void close() }}>
+      <div className={`editor-stage${refNote && splitWide ? ' with-ref' : ''}`}>
       <div
         className={`editor${focus ? ' focus' : ''}`}
         role="dialog" aria-modal="true" aria-label={draft.title || 'Note'} data-testid="note-editor" data-mode={mode}
@@ -684,6 +704,42 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <div className="attachments">
               {visuals.map((a, i) => <ImageTile key={a.id} att={a} onOpen={() => setViewer(i)} onRemove={mode === 'edit' ? () => void removeAtt(a) : undefined} />)}
             </div>
+          )}
+
+          {showTimer && (
+            <FocusTimerBar
+              onClose={() => setShowTimer(false)}
+              onLogSession={(mins) => {
+                const nextBody = appendFocusLog(draftRef.current.body, mins)
+                if (modeRef.current === 'edit') edit({ body: nextBody })
+                else void commit({ body: nextBody }, { recordVersion: true, label: `Logged ${mins} min focus session` })
+                store.toast(`Logged ${mins} min focus session`)
+              }}
+            />
+          )}
+
+          {refNote && !splitWide && (
+            <div className="ref-mobile-bar" data-testid="reference-mobile-bar">
+              <button type="button" className="btn text sm" data-testid="reference-mobile-toggle" onClick={() => setRefMobileOpen((v) => !v)}>
+                {refMobileOpen ? 'Hide reference' : `Reference: ${refNote.title.trim() || 'Untitled'}`}
+              </button>
+              <button type="button" className="icon-btn sm" aria-label="Close reference note" onClick={() => { setRefNoteId(null); setRefMobileOpen(false) }}>
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+          )}
+          {refNote && !splitWide && refMobileOpen && (
+            <div className="ref-mobile-inline">
+              <ReferencePane note={refNote} onOpenFull={() => { setRefNoteId(null); setRefMobileOpen(false); openNote(refNote.id) }} onClose={() => { setRefNoteId(null); setRefMobileOpen(false) }} />
+            </div>
+          )}
+
+          {mathMatch && (
+            <QuickMathBar
+              result={mathMatch}
+              onInsert={() => edit({ body: applyMathResult(draft.body, mathMatch) })}
+              onDismiss={() => setDismissedMath((prev) => new Set(prev).add(mathMatch.expression))}
+            />
           )}
 
           {smart && smart.phrase !== dismissedPhrase && (
@@ -857,6 +913,33 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
         {dragOver && <div className="drop-overlay">Drop images or audio to attach</div>}
       </div>
+      {refNote && splitWide && (
+        <ReferencePane
+          note={refNote}
+          onOpenFull={() => { const target = refNote.id; setRefNoteId(null); openNote(target) }}
+          onClose={() => setRefNoteId(null)}
+        />
+      )}
+      </div>
+
+      {panel === 'cleanup' && (
+        <TextCleanupDialog
+          initialText={draft.body}
+          onApply={(nextBody, label) => {
+            if (modeRef.current === 'edit') edit({ body: nextBody })
+            else void commit({ body: nextBody }, { recordVersion: true, label })
+            store.toast(`Applied ${label}`)
+          }}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'reference' && (
+        <ReferencePickerDialog
+          currentId={id}
+          onSelect={(rid) => { setRefNoteId(rid); setRefMobileOpen(true); setPanel(null) }}
+          onClose={() => setPanel(null)}
+        />
+      )}
 
       {panel === 'color' && <Dialog title="Note paper tint" onClose={() => setPanel(null)}><ColorPicker value={noteColor(draft.colorKey).key} dark={dark} onPick={(k) => { void commit({ colorKey: k }); setPanel(null) }} /></Dialog>}
       {panel === 'tags' && <Dialog title="Hierarchical tags" onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) setDraft((d) => ({ ...d, tagIds: n.tagIds, updatedAt: n.updatedAt })) }}>

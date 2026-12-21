@@ -338,8 +338,21 @@ Notes:
 
 ## UI polish pass on both apps
 
-Requested by DD on 2026-12-20. Status: **built** (batches 1–8 shipped in 1.41.0–1.51.0; optional
-wide-screen line-length and label-size polish remains optional).
+Requested by DD on 2026-12-20. Status: **built** (batches 1–8 shipped in 1.41.0–1.51.0; wide-screen
+typography & reading-measure polish shipped in 1.60.0).
+
+## Everyday productivity tools (phone and web)
+
+Requested by DD on 2026-12-21. Status: **built in 1.61.0** on both Android and web (`ProductivityTools.kt` ↔ `web/src/domain/productivity.ts`), zero database or Drive sync schema changes.
+
+| # | Feature | Android | Web |
+|---|---|---|---|
+| 1 | **Open tasks inbox:** cross-note interactive hub for every unticked checklist item and Markdown `- [ ]` task across active non-private notes, filterable by search and tag, tickable in place with Undo | built | built |
+| 2 | **Inline Quick Calculator & Unit Converter:** offline parser for arithmetic, percentages (`18% of 2400`, `450 + 12%`) and unit conversions (`km/mi`, `g/oz`, `°F/°C`, volume, time, data) with one-tap inline Insert | built | built |
+| 3 | **Copy formatted (rich text):** copies clean semantic HTML + plain text (`ClipData.newHtmlText` / `ClipboardItem`) for pasting formatted notes into Gmail, Docs, Word or Slack | built | built |
+| 4 | **Built-in Focus / Pomodoro Timer:** `5 / 15 / 25 / 45 min` countdown bar inside the note editor with completion alert and one-tap session logging | built | built |
+| 5 | **Side-by-Side Reference Note:** pin any non-private note beside the active editor (split pane on desktop/tablet, inline toggle on phone) | built | built |
+| 6 | **One-Tap Text Cleanup Utilities (+ AI `text_cleanup` tool):** sort A–Z/Z–A, deduplicate lines, clean blank lines, convert bullets/numbered/tasks/plain, Sentence/Title case, and batch calculate with preview and Undo | built | built |
 Timeless look, 1:1 between phone and web. Android refines through the theme (warm surface-container
 ladder, themed switch, default content colour); the web through `web/src/polish.css`, loaded after
 `styles.css`. The web visual tour now covers the AI screens (`web/tests/visualAi.spec.ts`).
