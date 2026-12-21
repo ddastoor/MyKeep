@@ -217,6 +217,10 @@ import java.util.Locale
 import java.util.UUID
 import android.os.Build
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.vault.VaultSession
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Smartphone
@@ -436,6 +440,10 @@ private fun NoteDetailContent(
         onDispose { viewModel.setEditingNote(null) }
     }
 
+    // Baseline snapshot for version history & link renames across debounced autosaves in EDIT mode.
+    var sessionStartSnapshot by remember(noteId) { mutableStateOf<EditorSnapshot?>(null) }
+    var committedTitle by remember(noteId) { mutableStateOf<String?>(null) }
+
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
         val current = details ?: return@LaunchedEffect
@@ -444,8 +452,25 @@ private fun NoteDetailContent(
             bodyDraft = current.note.body
             noteTypeDraft = current.note.noteType
             checklistDraft = current.sortedChecklist
+            sessionStartSnapshot = EditorSnapshot(current.note.title, current.note.body, current.sortedChecklist)
+            committedTitle = current.note.title
             initializedFromDb = true
         }
+    }
+
+    fun draftDiffersFrom(current: NoteWithDetails): Boolean =
+        current.note.title != titleDraft ||
+            current.note.body != bodyDraft ||
+            current.note.noteType != noteTypeDraft ||
+            current.sortedChecklist.map { Triple(it.text, it.isChecked, it.indentLevel) } !=
+            checklistDraft.map { Triple(it.text, it.isChecked, it.indentLevel) }
+
+    fun hasUnversionedChanges(): Boolean {
+        val base = sessionStartSnapshot ?: return true
+        return base.title != titleDraft ||
+            base.body != bodyDraft ||
+            base.items.map { Triple(it.text, it.isChecked, it.indentLevel) } !=
+            checklistDraft.map { Triple(it.text, it.isChecked, it.indentLevel) }
     }
 
     LaunchedEffect(mode) {
@@ -481,6 +506,7 @@ private fun NoteDetailContent(
         recordVersion: Boolean,
         label: String = "Edited in EDIT mode",
         checkDuplicate: Boolean = false,
+        rewriteLinks: Boolean = recordVersion,
         onRejected: () -> Unit = {},
     ) {
         val current = details ?: return
@@ -490,9 +516,22 @@ private fun NoteDetailContent(
             noteType = noteTypeDraft,
         )
         val itemsSnapshot = checklistDraft
+        val forceVersion = recordVersion && hasUnversionedChanges()
+        val prevTitle = committedTitle
+        if (recordVersion) {
+            sessionStartSnapshot = EditorSnapshot(titleDraft, bodyDraft, itemsSnapshot)
+            committedTitle = titleDraft
+        }
         if (checkDuplicate && isNewNote(current.note.createdAt)) {
             // A note just created here that turns out identical to an existing one is rejected.
-            viewModel.saveNewNoteAndCheckDuplicate(updatedEntity, itemsSnapshot, label, onRejected = onRejected)
+            viewModel.saveNewNoteAndCheckDuplicate(
+                updatedEntity,
+                itemsSnapshot,
+                label,
+                forceVersion = forceVersion,
+                previousTitleForLinks = prevTitle,
+                onRejected = onRejected,
+            )
             return
         }
         isSavingDraft = true
@@ -503,11 +542,48 @@ private fun NoteDetailContent(
                     checklistItems = itemsSnapshot,
                     recordVersion = recordVersion,
                     versionLabel = label,
+                    forceVersion = forceVersion,
+                    rewriteLinks = rewriteLinks,
+                    previousTitleForLinks = if (rewriteLinks) prevTitle else null,
                 )
             } finally {
                 isSavingDraft = false
             }
         }
+    }
+
+    // Autosave EDIT drafts quietly after a short pause (matching web's 700 ms autosave) so edits
+    // are never lost and Drive auto-sync runs ~3 seconds later even while staying in EDIT mode.
+    LaunchedEffect(mode, initializedFromDb, titleDraft, bodyDraft, noteTypeDraft, checklistDraft) {
+        if (mode != NoteInteractionMode.EDIT || !initializedFromDb) return@LaunchedEffect
+        val current = details ?: return@LaunchedEffect
+        if (!draftDiffersFrom(current)) return@LaunchedEffect
+        delay(1_000L)
+        val latest = details ?: return@LaunchedEffect
+        if (mode == NoteInteractionMode.EDIT && draftDiffersFrom(latest)) {
+            commitEdits(recordVersion = false, checkDuplicate = false, rewriteLinks = false)
+        }
+    }
+
+    // Flush any unsaved EDIT draft immediately when switching away from MyKeep so background sync picks it up.
+    val flushOnPause by rememberUpdatedState {
+        if (mode == NoteInteractionMode.EDIT && initializedFromDb) {
+            val current = details
+            if (current != null && draftDiffersFrom(current)) {
+                viewModel.saveDraftInBackground(
+                    note = current.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft),
+                    checklistItems = checklistDraft,
+                )
+            }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) flushOnPause()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun switchMode(target: NoteInteractionMode) {
@@ -518,6 +594,8 @@ private fun NoteDetailContent(
             keyboard?.hide()
             viewModel.emitMessage("Saved — now in READ-ONLY mode")
         } else if (target == NoteInteractionMode.EDIT) {
+            sessionStartSnapshot = EditorSnapshot(titleDraft, bodyDraft, checklistDraft)
+            committedTitle = titleDraft
             undoStack.clear()
             redoStack.clear()
             pushUndoState()

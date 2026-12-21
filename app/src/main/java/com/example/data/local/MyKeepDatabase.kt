@@ -152,6 +152,9 @@ interface MyKeepDao {
     @Upsert
     suspend fun upsertAttachment(attachment: AttachmentEntity)
 
+    @Query("SELECT noteId FROM attachments WHERE id = :attachmentId LIMIT 1")
+    suspend fun getAttachmentNoteId(attachmentId: String): String?
+
     @Query("DELETE FROM attachments WHERE id = :attachmentId")
     suspend fun deleteAttachment(attachmentId: String)
 
@@ -247,7 +250,7 @@ interface MyKeepDao {
     @Upsert
     suspend fun upsertChecklistItem(item: ChecklistItemEntity)
 
-    @Query("UPDATE notes SET updatedAt = :now, isDirty = 1 WHERE id = :noteId")
+    @Query("UPDATE notes SET updatedAt = MAX(updatedAt + 1, :now), isDirty = 1 WHERE id = :noteId")
     suspend fun touchNote(noteId: String, now: Long = System.currentTimeMillis())
 
     // --- Calendar-attached notes (v5) ---

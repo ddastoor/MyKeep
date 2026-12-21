@@ -368,9 +368,13 @@ class NotesRepository(
         checklistItems: List<ChecklistItemEntity>,
         recordVersion: Boolean,
         versionLabel: String = "Edited in EDIT mode",
+        forceVersion: Boolean = false,
+        rewriteLinks: Boolean = true,
+        previousTitleForLinks: String? = null,
     ) {
         val existing = dao.getNoteByIdOnce(note.id)
-        val updated = note.copy(updatedAt = System.currentTimeMillis(), isDirty = true)
+        val now = maxOf(System.currentTimeMillis(), (existing?.note?.updatedAt ?: 0L) + 1L)
+        val updated = note.copy(updatedAt = now, isDirty = true)
         dao.upsertNote(updated)
         val ordered = checklistItems.mapIndexed { index, item ->
             item.copy(noteId = note.id, sortOrder = index)
@@ -378,23 +382,29 @@ class NotesRepository(
         dao.replaceChecklistItems(note.id, ordered)
 
         if (recordVersion) {
-            val contentChanged = existing == null ||
+            val checklistSnapshot = ordered.map { ChecklistSnapshotItem(it.text, it.isChecked, it.indentLevel) }
+            val checklistJson = encodeChecklist(checklistSnapshot)
+            val differsFromDb = existing == null ||
                 existing.note.title != updated.title ||
                 existing.note.body != updated.body ||
                 existing.sortedChecklist.map { Triple(it.text, it.isChecked, it.indentLevel) } !=
                 ordered.map { Triple(it.text, it.isChecked, it.indentLevel) }
+            val latestVersion = existing?.versions?.maxByOrNull { it.savedAt }
+            val differsFromLatestVersion = latestVersion == null ||
+                latestVersion.titleSnapshot != updated.title ||
+                latestVersion.bodySnapshot != updated.body ||
+                latestVersion.checklistJsonSnapshot != checklistJson
+            val contentChanged = differsFromDb || (forceVersion && differsFromLatestVersion)
 
             if (contentChanged) {
-                val lastSavedAt = existing?.versions?.maxOfOrNull { it.savedAt } ?: 0L
+                val lastSavedAt = latestVersion?.savedAt ?: 0L
                 val versionTs = maxOf(System.currentTimeMillis(), lastSavedAt + 1L)
                 dao.insertVersion(
                     NoteVersionEntity(
                         noteId = note.id,
                         titleSnapshot = updated.title,
                         bodySnapshot = updated.body,
-                        checklistJsonSnapshot = encodeChecklist(
-                            ordered.map { ChecklistSnapshotItem(it.text, it.isChecked, it.indentLevel) }
-                        ),
+                        checklistJsonSnapshot = checklistJson,
                         changeLabel = versionLabel,
                         savedAt = versionTs,
                     )
@@ -405,12 +415,14 @@ class NotesRepository(
 
         linkKnownMentions(note.id, updated.body)
 
-        val oldTitle = existing?.note?.title.orEmpty()
-        if (oldTitle.isNotBlank() && updated.title.isNotBlank() &&
-            !VaultCrypto.isSealed(oldTitle) && !VaultCrypto.isSealed(updated.title) &&
-            NoteLinks.normalize(oldTitle) != NoteLinks.normalize(updated.title)
-        ) {
-            updateLinksAfterRename(note.id, oldTitle, updated.title)
+        if (rewriteLinks) {
+            val oldTitle = previousTitleForLinks ?: existing?.note?.title.orEmpty()
+            if (oldTitle.isNotBlank() && updated.title.isNotBlank() &&
+                !VaultCrypto.isSealed(oldTitle) && !VaultCrypto.isSealed(updated.title) &&
+                NoteLinks.normalize(oldTitle) != NoteLinks.normalize(updated.title)
+            ) {
+                updateLinksAfterRename(note.id, oldTitle, updated.title)
+            }
         }
     }
 
@@ -882,12 +894,19 @@ class NotesRepository(
         }
     }
 
-    suspend fun removeAttachment(attachmentId: String) = dao.deleteAttachment(attachmentId)
+    suspend fun removeAttachment(attachmentId: String) {
+        val noteId = rawDao.getAttachmentNoteId(attachmentId)
+        dao.deleteAttachment(attachmentId)
+        if (noteId != null) rawDao.touchNote(noteId)
+    }
 
     fun createSharedChecklistSync(): SharedChecklistSync = SharedChecklistSync(dao)
 
-    suspend fun setAttachmentTranscript(attachmentId: String, transcript: String) =
+    suspend fun setAttachmentTranscript(attachmentId: String, transcript: String) {
+        val noteId = rawDao.getAttachmentNoteId(attachmentId)
         dao.setAttachmentTranscript(attachmentId, transcript)
+        if (noteId != null) rawDao.touchNote(noteId)
+    }
 
     // Lock screen
     suspend fun setPinnedToLockScreen(noteId: String, pinned: Boolean) = dao.setPinnedToLockScreen(noteId, pinned)

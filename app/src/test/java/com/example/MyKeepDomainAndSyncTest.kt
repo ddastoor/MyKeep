@@ -368,7 +368,8 @@ class MyKeepDomainAndSyncTest {
         val fakeApi = FakeGoogleDriveApi()
         val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
         syncManager.setAccessToken("token")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
         suspend fun waitFor(what: String, check: suspend () -> Boolean) {
             val until = System.currentTimeMillis() + 20_000
             while (!check()) {
@@ -392,7 +393,8 @@ class MyKeepDomainAndSyncTest {
             assertTrue(fakeApi.storedContent!!.contains("Written on the bus"))
             assertTrue(syncManager.syncStatus.value is DriveSyncStatus.Synced)
         } finally {
-            scope.cancel()
+            job.cancel()
+            job.join()
         }
     }
 
@@ -756,6 +758,128 @@ class MyKeepDomainAndSyncTest {
         assertTrue("Expected media budget to cap hang, elapsed=${elapsed}ms", elapsed < 2_500L)
         assertEquals("dd@example.com", syncManager.signedInEmail)
         assertEquals("dd@example.com", prefsRepo.preferencesFlow.first().signedInEmail)
+    }
+
+    @Test
+    fun `DriveAutoSync pushes permanent deletions promptly and marks notes dirty on attachment removal and transcript updates`() = kotlinx.coroutines.runBlocking {
+        val fakeApi = FakeGoogleDriveApi()
+        val syncManager = GoogleDriveSyncManager(repository, prefsRepo, fakeApi)
+        syncManager.setAccessToken("token_auto_del")
+
+        val noteId = repository.createNote(title = "Voice memo", body = "Initial")
+        val att = com.example.data.local.AttachmentEntity(
+            noteId = noteId,
+            type = com.example.data.local.AttachmentType.VOICE,
+            localPath = File(tempDir, "memo.m4a").apply { writeBytes(byteArrayOf(1, 2, 3)) }.path,
+            mimeType = "audio/mp4",
+        )
+        repository.addAttachment(att)
+        assertTrue(syncManager.syncWithGoogleDrive("token_auto_del") is DriveSyncStatus.Synced)
+        assertFalse(repository.getNoteOnce(noteId)!!.note.isDirty)
+
+        suspend fun waitFor(what: String, check: suspend () -> Boolean) {
+            val until = System.currentTimeMillis() + 20_000
+            while (!check()) {
+                if (System.currentTimeMillis() > until) throw AssertionError("Timed out waiting for $what")
+                kotlinx.coroutines.delay(100)
+            }
+        }
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        try {
+            DriveAutoSync(scope, context, syncManager, repository, prefsRepo).start()
+            // Give collectors a moment to subscribe before emitting local edits.
+            kotlinx.coroutines.delay(150L)
+
+            // 1. Transcript update marks parent note dirty and triggers auto-sync.
+            val beforeTranscript = fakeApi.updateCalls
+            repository.setAttachmentTranscript(att.id, "Buy crisp apples")
+            assertTrue(repository.getNoteOnce(noteId)!!.note.isDirty)
+            waitFor("transcript auto-sync") {
+                fakeApi.updateCalls > beforeTranscript &&
+                    !repository.getNoteOnce(noteId)!!.note.isDirty &&
+                    syncManager.syncStatus.value is DriveSyncStatus.Synced
+            }
+            assertTrue(fakeApi.storedContent!!.contains("Buy crisp apples"))
+
+            // 2. Removing attachment marks parent note dirty and triggers auto-sync.
+            val beforeRemove = fakeApi.updateCalls
+            repository.removeAttachment(att.id)
+            assertTrue(repository.getNoteOnce(noteId)!!.note.isDirty)
+            waitFor("attachment removal auto-sync") {
+                fakeApi.updateCalls > beforeRemove &&
+                    !repository.getNoteOnce(noteId)!!.note.isDirty &&
+                    syncManager.syncStatus.value is DriveSyncStatus.Synced
+            }
+            assertFalse(fakeApi.storedContent!!.contains(att.id))
+
+            // 3. Permanent deletion with ZERO dirty notes still triggers auto-sync via local tombstone event.
+            val beforeDelete = fakeApi.updateCalls
+            repository.deleteNotePermanently(noteId)
+            prefsRepo.addSyncTombstones(listOf(noteId))
+            waitFor("tombstone auto-sync") {
+                fakeApi.updateCalls > beforeDelete &&
+                    fakeApi.storedContent!!.contains(noteId) &&
+                    fakeApi.storedContent!!.contains("deletedNotes") &&
+                    syncManager.syncStatus.value is DriveSyncStatus.Synced
+            }
+            val afterDeleteUploads = fakeApi.updateCalls
+            // Confirm setSyncTombstones inside sync merge does NOT trigger a sync loop.
+            kotlinx.coroutines.delay(500L)
+            assertEquals(afterDeleteUploads, fakeApi.updateCalls)
+        } finally {
+            job.cancel()
+            job.join()
+        }
+    }
+
+    @Test
+    fun `autosave marks dirty without premature versions or mid-typing link rewrites, then explicit save records one version and rewrites links`() = runTest {
+        val id = repository.createNote(title = "Old Title", body = "start")
+        val linkerId = repository.createNote(title = "Index", body = "See [[Old Title]]")
+        val initial = repository.getNoteOnce(id)!!
+
+        // Debounced autosave persists draft & marks dirty, but creates no version and does not rewrite links mid-typing.
+        repository.saveNoteEdits(
+            note = initial.note.copy(title = "Half", body = "draft 1"),
+            checklistItems = emptyList(),
+            recordVersion = false,
+            rewriteLinks = false,
+        )
+        val afterAuto = repository.getNoteOnce(id)!!
+        assertEquals("Half", afterAuto.note.title)
+        assertEquals("draft 1", afterAuto.note.body)
+        assertTrue(afterAuto.note.isDirty)
+        assertTrue(afterAuto.versions.isEmpty())
+        assertEquals("See [[Old Title]]", repository.getNoteOnce(linkerId)!!.note.body)
+
+        // Explicit save with forceVersion=true records ONE version and rewrites links using previousTitleForLinks.
+        repository.saveNoteEdits(
+            note = afterAuto.note.copy(title = "New Title", body = "draft 1"),
+            checklistItems = emptyList(),
+            recordVersion = true,
+            versionLabel = "Switched to READ mode",
+            forceVersion = true,
+            rewriteLinks = true,
+            previousTitleForLinks = "Old Title",
+        )
+        val afterCommit = repository.getNoteOnce(id)!!
+        assertEquals(1, afterCommit.versions.size)
+        assertEquals("New Title", afterCommit.versions.first().titleSnapshot)
+        assertEquals("draft 1", afterCommit.versions.first().bodySnapshot)
+        assertEquals("See [[New Title]]", repository.getNoteOnce(linkerId)!!.note.body)
+
+        // Repeating explicit save with identical content never inserts a duplicate consecutive version.
+        repository.saveNoteEdits(
+            note = afterCommit.note,
+            checklistItems = emptyList(),
+            recordVersion = true,
+            versionLabel = "Saved on exit",
+            forceVersion = true,
+            rewriteLinks = true,
+            previousTitleForLinks = "New Title",
+        )
+        assertEquals(1, repository.getNoteOnce(id)!!.versions.size)
     }
 
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {

@@ -4,14 +4,15 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.61.5** (prevented duplicate and self `[[note links]]` across
-Android and web — in `[[` autocomplete, Related notes, Deeper insights, the web Note link chip, and
-write-layer double-tap guards, checking both body and checklist items case-/whitespace-insensitively
-and enabling one-tap **Link it** in READ mode on web to match Android; builds on v1.61.4 Drive sync
-timeout fixes, v1.61.3 resilient Deeper insights JSON parsing, v1.61.2 backup-key fallback & Android
-unlock flow, v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity tools;
-zero DB/sync schema changes; full headless Android + Wear + Web + Playwright suites verified on Ubuntu
-26.04.1 LTS).
+State at latest update: **main is at v1.61.6** (added Android EDIT-mode 1s debounced autosave and
+`ON_STOP` background draft flush matching web without spamming version history or mid-typing link
+rewrites, wired Android permanent deletions / Empty Trash tombstones to trigger the 3-second
+`DriveAutoSync` push & background WorkManager flush, and marked parent notes dirty on attachment
+removal & transcript updates; builds on v1.61.5 duplicate/self note link prevention, v1.61.4 Drive
+sync timeout fixes, v1.61.3 resilient Deeper insights JSON parsing, v1.61.2 backup-key fallback &
+Android unlock flow, v1.61.1 Deeper insights discoverability, and v1.61.0's six everyday productivity
+tools; zero DB/sync schema changes; full headless Android + Wear + Web + Playwright suites verified
+on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

@@ -61,6 +61,7 @@ class DriveAutoSync(
     @Volatile private var inForeground = false
     private var pullLoop: Job? = null
     @Volatile private var pending = 0
+    @Volatile private var pendingTombstones = false
 
     fun start() {
         watchNetwork()
@@ -82,6 +83,13 @@ class DriveAutoSync(
                 }
         }
         scope.launch {
+            // Permanent deletions and Empty Trash also need a prompt Drive push so other devices drop them.
+            preferences.localTombstoneEdits.collect {
+                pendingTombstones = true
+                request(AutoSync.EDIT_DELAY_MS)
+            }
+        }
+        scope.launch {
             // Prompt library edits travel in the same bundle.
             com.example.ai.PromptLibraryStore.get(appContext).localEdits.collect { request(AutoSync.EDIT_DELAY_MS) }
         }
@@ -90,6 +98,7 @@ class DriveAutoSync(
             manager.syncStatus.collect { status ->
                 if (status is DriveSyncStatus.Synced) {
                     failures = 0
+                    pendingTombstones = false
                     _needsSignIn.value = false
                 }
             }
@@ -126,7 +135,12 @@ class DriveAutoSync(
         inForeground = false
         pullLoop?.cancel()
         pullLoop = null
-        if (pending > 0) DriveSyncWorker.syncSoon(appContext)
+        if (pending > 0 || pendingTombstones) DriveSyncWorker.syncSoon(appContext)
+    }
+
+    /** Ensures an edit flushed right as the app pauses still gets uploaded by WorkManager. */
+    fun flushIfBackgrounded() {
+        if (!inForeground) DriveSyncWorker.syncSoon(appContext)
     }
 
     private suspend fun runSync() {

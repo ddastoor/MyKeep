@@ -38,6 +38,7 @@ class RepositoryAiPort(
     private val onExportNotes: suspend (String) -> String = { "Export isn't available here." },
     private val lockScreenSupported: Boolean = false,
     private val onSetLockScreen: suspend (String, Boolean) -> Unit = { id, pinned -> repository.setPinnedToLockScreen(id, pinned) },
+    private val onDeleteForever: suspend (List<String>) -> Unit = {},
 ) : AiNotesPort {
     override suspend fun exportNotes(format: String): String = onExportNotes(format)
     override fun supportsLockScreen(): Boolean = lockScreenSupported
@@ -143,7 +144,10 @@ class RepositoryAiPort(
         attachments.forEach { repository.addAttachment(it.copy(id = java.util.UUID.randomUUID().toString(), noteId = toNoteId)) }
     }
 
-    override suspend fun deleteForever(ids: List<String>) { ids.forEach { repository.deleteNotePermanently(it) } }
+    override suspend fun deleteForever(ids: List<String>) {
+        ids.forEach { repository.deleteNotePermanently(it) }
+        if (ids.isNotEmpty()) onDeleteForever(ids)
+    }
     override suspend fun updateTag(tagId: String, name: String, parentId: String?) {
         val t = repository.getAllTagsOnce().firstOrNull { it.id == tagId } ?: return
         repository.renameOrReparentTag(tagId, name, parentId, t.colorHex)

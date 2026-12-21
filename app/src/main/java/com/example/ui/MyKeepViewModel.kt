@@ -212,7 +212,9 @@ class MyKeepViewModel(
      * Returns the original's id when the note was rejected.
      */
     suspend fun rejectIfDuplicate(noteId: String): String? {
+        val wasSynced = repository.getNoteOnce(noteId)?.note?.isDirty == false
         val existing = repository.rejectIfExactDuplicate(noteId) ?: return null
+        if (wasSynced) preferencesRepository.addSyncTombstones(listOf(noteId))
         val name = existing.note.title.ifBlank { existing.note.body.lineSequence().firstOrNull().orEmpty().take(40) }
             .ifBlank { "an existing note" }
         emitMessage(
@@ -228,11 +230,34 @@ class MyKeepViewModel(
         note: NoteEntity,
         checklistItems: List<ChecklistItemEntity>,
         label: String,
+        forceVersion: Boolean = false,
+        previousTitleForLinks: String? = null,
         onRejected: () -> Unit = {},
     ) {
         viewModelScope.launch {
-            repository.saveNoteEdits(note = note, checklistItems = checklistItems, recordVersion = true, versionLabel = label)
+            repository.saveNoteEdits(
+                note = note,
+                checklistItems = checklistItems,
+                recordVersion = true,
+                versionLabel = label,
+                forceVersion = forceVersion,
+                rewriteLinks = true,
+                previousTitleForLinks = previousTitleForLinks,
+            )
             if (rejectIfDuplicate(note.id) != null) onRejected()
+        }
+    }
+
+    /** Flushes an in-progress EDIT draft safely in [viewModelScope] when the app pauses/backgrounds. */
+    fun saveDraftInBackground(note: NoteEntity, checklistItems: List<ChecklistItemEntity>) {
+        viewModelScope.launch {
+            repository.saveNoteEdits(
+                note = note,
+                checklistItems = checklistItems,
+                recordVersion = false,
+                rewriteLinks = false,
+            )
+            autoSync.flushIfBackgrounded()
         }
     }
 
@@ -470,7 +495,12 @@ class MyKeepViewModel(
         emitMessage(
             message = if (keepOriginals) "Merged $count notes into a new note" else "Merged $count notes; the originals are in Trash",
             actionLabel = "Undo",
-        ) { viewModelScope.launch { repository.undoSmartMerge(undo) } }
+        ) {
+            viewModelScope.launch {
+                repository.undoSmartMerge(undo)
+                preferencesRepository.addSyncTombstones(listOf(undo.mergedNoteId))
+            }
+        }
         return undo.mergedNoteId
     }
 
@@ -1737,6 +1767,7 @@ class MyKeepViewModel(
                 }
             }
         },
+        onDeleteForever = { ids -> preferencesRepository.addSyncTombstones(ids) },
     )
 
     /** Registers the arrival alert for a note's place when it has coordinates, or removes it. */

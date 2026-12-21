@@ -12,6 +12,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
@@ -81,6 +84,10 @@ class VaultKeyMismatchException : Exception("This vault was set up with a differ
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.applicationContext.myKeepDataStore)
+
+    private val _localTombstoneEdits = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    /** Emits whenever this device records local permanent deletions so DriveAutoSync can push them promptly. */
+    val localTombstoneEdits: SharedFlow<Unit> = _localTombstoneEdits.asSharedFlow()
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -415,6 +422,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             noteIds.forEach { current[it] = maxOf(current[it] ?: 0L, deletedAt) }
             prefs[Keys.DRIVE_DELETED_NOTES] = encodeTombstones(current)
         }
+        _localTombstoneEdits.tryEmit(Unit)
     }
 
     /** Shared-list Drive file ids this person stopped syncing, with when, so every device stops. */

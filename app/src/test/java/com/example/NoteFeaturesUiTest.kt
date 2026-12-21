@@ -305,4 +305,66 @@ class NoteFeaturesUiTest {
         composeRule.waitUntil(5_000L) { runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths } == 6 }
         assertEquals(6, runBlocking { prefsRepo.preferencesFlow.first().autoArchiveMonths })
     }
+
+    @Test
+    fun `EDIT mode autosaves drafts after a short pause and records one version when leaving EDIT`() {
+        val id = runBlocking { repository.createNote(title = "Draft note", body = "initial") }
+        runBlocking { db.dao().markNotesClean(listOf(id)) }
+        launchApp(openNoteId = id)
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_body_input")
+
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("initial + autosaved")
+        // Stay in EDIT mode — autosave persists to Room and marks dirty without recording a premature version.
+        composeRule.waitUntil(5_000L) {
+            runBlocking { repository.getNoteOnce(id)?.note?.body } == "initial + autosaved"
+        }
+        val afterAutosave = runBlocking { repository.getNoteOnce(id)!! }
+        assertTrue(afterAutosave.note.isDirty)
+        assertTrue("Autosave should not spam version history", afterAutosave.versions.isEmpty())
+
+        // Switching to READ mode records one clean version for the EDIT session.
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(id)?.versions?.size ?: 0 } == 1
+        }
+        val afterRead = runBlocking { repository.getNoteOnce(id)!! }
+        assertEquals("initial + autosaved", afterRead.versions.first().bodySnapshot)
+        assertEquals("Switched to READ mode", afterRead.versions.first().changeLabel)
+    }
+
+    @Test
+    fun `EDIT mode flushes unsaved draft immediately on ON_STOP`() {
+        val id = runBlocking { repository.createNote(title = "Pause note", body = "before") }
+        runBlocking { db.dao().markNotesClean(listOf(id)) }
+        val fakeOwner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        composeRule.runOnUiThread {
+            fakeOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides fakeOwner) {
+                MyKeepApp(
+                    viewModel = viewModel,
+                    initialOpenNoteId = id,
+                    onLaunchExternalIntent = { intent -> capturedIntents.add(intent) },
+                )
+            }
+        }
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_body_input")
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("before + paused")
+        // Immediately trigger ON_STOP before the 1s debounce fires.
+        composeRule.runOnUiThread {
+            fakeOwner.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_STOP)
+        }
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(id)?.note?.body } == "before + paused"
+        }
+        assertTrue(runBlocking { repository.getNoteOnce(id)!!.note.isDirty })
+    }
 }
