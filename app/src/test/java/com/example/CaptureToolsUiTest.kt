@@ -263,8 +263,7 @@ class CaptureToolsUiTest {
         composeRule.onNodeWithTag("slash_checklist").performClick()
         composeRule.onNodeWithTag("note_body_input").performTextInput("Milk")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("rich_task_check_0").assertExists()
-        composeRule.onNodeWithText("Milk", substring = true).assertExists()
+        composeRule.onNodeWithText("☐ Milk", substring = true).assertExists()
         composeRule.onNodeWithTag("mode_toggle_read").performClick()
         composeRule.waitUntil(4_000L) {
             runBlocking { repository.getNoteOnce(id)?.note?.body }?.contains("- [ ] Milk") == true

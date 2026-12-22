@@ -69,10 +69,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
 
-        <!-- Ask Google Play services to install the on-device text recognition model with the app -->
+        <!-- Ask Google Play services to install on-device text recognition and QR barcode models with the app -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="ocr" />
+            android:value="ocr,barcode" />
 
         <activity
             android:name=".MainActivity"

@@ -45,6 +45,7 @@ googleid = "1.1.1"
 playServicesAuth = "21.5.0"
 biometric = "1.1.0"
 playServicesMlkitTextRecognition = "19.0.2"
+playServicesMlkitBarcodeScanning = "18.3.1"
 documentfile = "1.1.0"
 playServicesWearable = "19.0.0"
 wearCompose = "1.7.2"
@@ -123,6 +124,7 @@ roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "robora
 roborazzi-accessibility-check = { group = "io.github.takahirom.roborazzi", name = "roborazzi-accessibility-check", version.ref = "roborazzi" }
 
 play-services-mlkit-text-recognition = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version.ref = "playServicesMlkitTextRecognition" }
+play-services-mlkit-barcode-scanning = { group = "com.google.android.gms", name = "play-services-mlkit-barcode-scanning", version.ref = "playServicesMlkitBarcodeScanning" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "kotlinxCoroutinesCore" }

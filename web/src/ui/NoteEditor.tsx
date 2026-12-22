@@ -30,7 +30,8 @@ import { CaptureDialogs, GooglePhotosDialog, TapToActRow, captureMenuItems, useS
 import { QuickPeekDialog } from './knowledgeTools'
 import { RichLinkDialog, RichMarkdownEditor, RichNoteLinkDialog, type RichEditorHandle, type RichToolbarState } from './RichMarkdownEditor'
 import { DOCUMENT_ACCEPT, extractText } from '../docText'
-import { CoverDialog, DocumentRow, RecognizeTextRow } from './attachmentsExtra'
+import { CoverDialog, DocumentRow, QrPhotoSection, RecognizeTextRow } from './attachmentsExtra'
+import { describeQrPayload, hasMatchingCleanQr, isCleanQrCaption, renderCleanSquareQrPng } from '../domain/qrPhoto'
 
 import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, useNoteSyncState } from './editingTools'
 import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
@@ -179,6 +180,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const [aiOpen, setAiOpen] = useState<null | { selection: { start: number; end: number; text: string } | null }>(null)
   const [deepInsightsReq, setDeepInsightsReq] = useState(0)
   const [pendingDeepRun, setPendingDeepRun] = useState(false)
+  const [manualQrScanReq, setManualQrScanReq] = useState(0)
   const [tableEdit, setTableEdit] = useState<null | { index: number | null; rows: string[][] }>(null)
   const settings = store.useStore((s) => s.settings)
   const syncState = useNoteSyncState(live)
@@ -425,6 +427,31 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       label: 'Undo',
       run: async () => { if (blob) await db.putBlob(a.id, blob); await commit({ attachments: [...draftRef.current.attachments, a] }) },
     })
+  }
+  const insertCleanQr = async (payload: string) => {
+    const clean = payload.trim()
+    if (!clean) return
+    if (hasMatchingCleanQr(draftRef.current.attachments, clean)) {
+      store.toast('Clean square QR is already in this note')
+      return
+    }
+    const summary = describeQrPayload(clean)
+    const { blob } = await renderCleanSquareQrPng(clean, 1024)
+    const att: Attachment = {
+      id: uuid(),
+      type: 'IMAGE',
+      caption: summary.caption,
+      mimeType: 'image/png',
+      durationMs: 0,
+      createdAt: Date.now(),
+      transcript: clean,
+    }
+    await db.putBlob(att.id, blob)
+    await commit(
+      { attachments: [...draftRef.current.attachments, att] },
+      { recordVersion: true, label: 'Inserted clean QR code' },
+    )
+    store.toast('Clean square QR added to note')
   }
 
   // ---------- checklist ----------
@@ -814,6 +841,9 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               {visuals.map((a, i) => <ImageTile key={a.id} att={a} onOpen={() => setViewer(i)} onRemove={mode === 'edit' ? () => void removeAtt(a) : undefined} />)}
             </div>
           )}
+          {!draft.isTrashed && visuals.length > 0 && (
+            <QrPhotoSection note={draft} manualScanRequest={manualQrScanReq} onInsertQr={insertCleanQr} />
+          )}
 
           {showTimer && (
             <FocusTimerBar
@@ -955,7 +985,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           )}
 
           {mode === 'read' && !draft.isTrashed && <TapToActRow note={draft} />}
-          <RecognizeTextRow note={draft} editable={editable} onUpdate={(attachments, patch) => commit({ attachments, ...patch }, { recordVersion: true, label: patch?.title ? 'Receipt recognised' : 'Recognised text' })} />
+          <RecognizeTextRow
+            note={draft}
+            editable={editable}
+            onScanQr={!draft.isTrashed ? () => setManualQrScanReq((n) => n + 1) : undefined}
+            onUpdate={(attachments, patch) => commit({ attachments, ...patch }, { recordVersion: true, label: patch?.title ? 'Receipt recognised' : 'Recognised text' })}
+          />
           {draft.attachments.filter((a) => a.type === 'DOCUMENT').map((a) => <DocumentRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {draft.attachments.filter((a) => a.type === 'VIDEO').map((a) => <VideoPlayer key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
           {voices.map((a) => <VoiceRow key={a.id} att={a} onRemove={editable ? () => void removeAtt(a) : undefined} />)}
@@ -1001,7 +1036,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
-          {!focus && !draft.isTrashed && <Suspense fallback={null}><NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertLink={!draft.isTrashed ? (t) => {
+          {!focus && !draft.isTrashed && <Suspense fallback={null}><NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertQr={insertCleanQr} onInsertLink={!draft.isTrashed ? (t) => {
             const cur = draftRef.current
             if (noteAlreadyLinks(cur, t)) { store.toast('Already linked'); return }
             if (cur.noteType === 'CHECKLIST') {
@@ -1275,8 +1310,9 @@ function TagPickerForDraft({ id, save }: { id: string; save: () => Promise<void>
 
 function ImageTile({ att, onOpen, onRemove }: { att: Attachment; onOpen: () => void; onRemove?: () => void }) {
   const url = useObjectUrl(att.id)
+  const isCleanQr = isCleanQrCaption(att.caption)
   return (
-    <div className="att-img" data-testid="attachment-image">
+    <div className={`att-img${isCleanQr ? ' qr-square' : ''}`} data-testid={isCleanQr ? 'clean-qr-image' : 'attachment-image'}>
       <button type="button" onClick={onOpen} aria-label={`Open ${att.caption || 'image'}`} style={{ border: 'none', padding: 0, width: '100%', height: '100%', background: 'none' }}>
         {url ? <img src={url} alt={att.caption || 'Image'} /> : <span className="muted small" style={{ display: 'grid', placeItems: 'center', height: '100%' }}>Syncing…</span>}
       </button>

@@ -13,6 +13,7 @@ import {
 import { linkedTitleKeys, normalizeTitle } from '../domain/notes'
 import { summarizeSpending } from '../domain/knowledgeTools'
 import { Icon } from './Icon'
+import { QrPhotoSection } from './attachmentsExtra'
 import { Dialog, formatWhen, freshNotes, go, openNote } from './common'
 import * as vault from '../ai/keyVault'
 import * as deep from '../ai/deepInsights'
@@ -417,11 +418,13 @@ const ENTITY_LABELS: [keyof Entities, string][] = [
 ]
 
 /** Related notes (with "link it"), suggested tags and what the note mentions; ✨ Deeper insights with an AI key. */
-export function NoteInsights({ note, onInsertLink, onPatch, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
+export function NoteInsights({ note, onInsertLink, onPatch, onInsertQr, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
   note: Note
   onInsertLink?: (title: string) => void
   /** Saves a change to the note through the editor, as one version; absent when the note can't be edited. */
   onPatch?: (patch: Partial<Note>, label: string) => Promise<void>
+  /** Inserts a freshly reconstructed crisp square QR PNG from a note photo. */
+  onInsertQr?: (payload: string) => Promise<void>
   /** Increment to expand the panel and scroll it into view (e.g. from the top-bar ✨ AI dialog). */
   openRequest?: number
   /** When true, runs Deeper insights once when open and notifies [onAutoRunConsumed]. */
@@ -451,6 +454,7 @@ export function NoteInsights({ note, onInsertLink, onPatch, openRequest = 0, aut
       <summary><Icon name="hub" size={18} /><span>{ai.sealed ? 'Insights: related notes, tags & Deeper insights' : 'Insights: related notes, tags and mentions'}</span></summary>
       {open && <>
         <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
+        <QrPhotoSection note={note} onInsertQr={onInsertQr} inInsights />
         <div className="insights-sec">
           <strong>Related notes</strong>
           {related.length === 0 ? <p className="muted small">No similar notes found.</p> : (

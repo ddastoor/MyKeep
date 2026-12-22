@@ -92,19 +92,20 @@ test('Rich text editor live typing shortcuts, Enter list continuation, and forma
   const firstBlock = page.getByTestId('editor-body')
   await firstBlock.click()
   await page.keyboard.type('# Welcome')
-  await expect(page.getByTestId('rich-block-0').locator('.rich-h1')).toContainText('Welcome')
+  await expect(page.getByTestId('rich-block-0')).toHaveClass(/rich-h1/)
+  await expect(page.getByTestId('rich-block-0')).toContainText('Welcome')
 
   // Press Enter -> creates Paragraph; type "- " -> auto-converts to Bullet!
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('rich-block-1')).toBeVisible()
   await page.keyboard.type('- First bullet')
-  await expect(page.getByTestId('rich-block-1').locator('.rich-marker')).toHaveText('•')
+  await expect(page.getByTestId('rich-block-1')).toHaveAttribute('data-block-type', 'BULLET')
 
   // Press Enter -> automatically continues bullet list!
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('rich-block-2')).toBeVisible()
   await page.keyboard.type('Second bullet')
-  await expect(page.getByTestId('rich-block-2').locator('.rich-marker')).toHaveText('•')
+  await expect(page.getByTestId('rich-block-2')).toHaveAttribute('data-block-type', 'BULLET')
 
   // Toggle Bold on collapsed cursor -> next typed text is bold!
   await page.keyboard.type(' ')

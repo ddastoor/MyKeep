@@ -3,16 +3,18 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,9 +43,7 @@ import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +61,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -72,19 +71,29 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.NoteWithDetails
 import com.example.domain.CaptureTools
 import com.example.domain.EditingTools
@@ -95,6 +104,47 @@ import com.example.ui.theme.EditorialMonoFont
 import com.example.ui.theme.EditorialSerifFont
 import com.example.ui.theme.LocalIsDarkTheme
 
+/** Contiguous non-table blocks share ONE unified [BasicTextField] so native multi-line select, Select All, and Delete work seamlessly. */
+internal sealed interface RichEditorSegment {
+    val key: String
+
+    data class TextSegment(
+        override val key: String,
+        val startIndex: Int,
+        val blocks: List<RichMarkdown.RichBlock>,
+    ) : RichEditorSegment
+
+    data class TableSegment(
+        override val key: String,
+        val blockIndex: Int,
+        val block: RichMarkdown.RichBlock,
+    ) : RichEditorSegment
+}
+
+internal fun partitionRichSegments(blocks: List<RichMarkdown.RichBlock>): List<RichEditorSegment> {
+    if (blocks.isEmpty()) {
+        val empty = RichMarkdown.RichBlock()
+        return listOf(RichEditorSegment.TextSegment(empty.id, 0, listOf(empty)))
+    }
+    val out = mutableListOf<RichEditorSegment>()
+    var i = 0
+    while (i < blocks.size) {
+        if (blocks[i].type == RichMarkdown.BlockType.TABLE) {
+            out += RichEditorSegment.TableSegment(blocks[i].id, i, blocks[i])
+            i++
+        } else {
+            val start = i
+            val buf = mutableListOf<RichMarkdown.RichBlock>()
+            while (i < blocks.size && blocks[i].type != RichMarkdown.BlockType.TABLE) {
+                buf += blocks[i]
+                i++
+            }
+            out += RichEditorSegment.TextSegment(buf.first().id, start, buf)
+        }
+    }
+    return out
+}
+
 /**
  * Shared state controller between [RichMarkdownEditor] and [RichFormattingBar], synced
  * bidirectionally with canonical Markdown in NoteDetailScreen's `bodyDraft`.
@@ -103,21 +153,35 @@ class RichEditorState(initialMarkdown: String) {
     var blocks by mutableStateOf(RichMarkdown.fromMarkdown(initialMarkdown))
         private set
 
-    var focusedBlockId by mutableStateOf(blocks.firstOrNull()?.id ?: "")
+    /** Key of the active [RichEditorSegment.TextSegment] (equals its first block's ID). */
+    var activeSegmentKey by mutableStateOf("")
         internal set
 
-    /** Per-block cursor/selection inside each block's visible plain text. */
-    internal val selections = mutableStateMapOf<String, TextRange>()
+    /** Per-segment selection inside each [RichEditorSegment.TextSegment]'s unified plain text. */
+    internal val segmentSelections = mutableStateMapOf<String, TextRange>()
 
     /** Pending inline marks toggled while cursor is collapsed (applies to next typed characters). */
     var pendingMarks by mutableStateOf<Set<RichMarkdown.InlineMark>?>(null)
         internal set
 
-    /** Pending focus target `(blockId, cursorOffset)` after block split/merge/insert. */
+    /** Pending focus target `(segmentKey, unifiedOffset)` after programmatic edits/inserts. */
     internal var focusRequest by mutableStateOf<Pair<String, Int>?>(null)
 
     internal var lastEmittedMarkdown: String = initialMarkdown
     private var emitCallback: ((String) -> Unit)? = null
+
+    init {
+        activeSegmentKey = segments.filterIsInstance<RichEditorSegment.TextSegment>().firstOrNull()?.key ?: ""
+    }
+
+    internal val segments: List<RichEditorSegment>
+        get() = partitionRichSegments(blocks)
+
+    internal val activeTextSegment: RichEditorSegment.TextSegment?
+        get() {
+            val textSegs = segments.filterIsInstance<RichEditorSegment.TextSegment>()
+            return textSegs.firstOrNull { it.key == activeSegmentKey } ?: textSegs.firstOrNull()
+        }
 
     fun attachEmitter(onMarkdownChange: (String) -> Unit) {
         emitCallback = onMarkdownChange
@@ -129,40 +193,95 @@ class RichEditorState(initialMarkdown: String) {
         lastEmittedMarkdown = markdown
         val parsed = RichMarkdown.fromMarkdown(markdown)
         blocks = parsed
-        if (parsed.none { it.id == focusedBlockId }) {
-            focusedBlockId = parsed.firstOrNull()?.id ?: ""
+        val textSegs = partitionRichSegments(parsed).filterIsInstance<RichEditorSegment.TextSegment>()
+        if (textSegs.none { it.key == activeSegmentKey }) {
+            activeSegmentKey = textSegs.firstOrNull()?.key ?: ""
         }
         pendingMarks = null
     }
 
-    internal fun updateBlocks(next: List<RichMarkdown.RichBlock>, focusId: String? = null, focusOffset: Int? = null) {
+    internal fun updateBlocks(
+        next: List<RichMarkdown.RichBlock>,
+        focusBlockIndex: Int? = null,
+        focusLocalOffset: Int? = null,
+    ) {
         val safe = if (next.isEmpty()) listOf(RichMarkdown.RichBlock()) else next
         blocks = safe
-        if (focusId != null) {
-            focusedBlockId = focusId
-            val off = focusOffset ?: 0
-            selections[focusId] = TextRange(off)
-            focusRequest = focusId to off
-        } else if (safe.none { it.id == focusedBlockId }) {
-            focusedBlockId = safe.first().id
+        val segs = partitionRichSegments(safe).filterIsInstance<RichEditorSegment.TextSegment>()
+        if (focusBlockIndex != null) {
+            val clampedIdx = focusBlockIndex.coerceIn(0, safe.lastIndex)
+            val seg = segs.firstOrNull { clampedIdx in it.startIndex until (it.startIndex + it.blocks.size) }
+                ?: segs.firstOrNull()
+            if (seg != null) {
+                val localIdx = (clampedIdx - seg.startIndex).coerceIn(0, seg.blocks.lastIndex)
+                val ranges = RichMarkdown.unifiedBlockRanges(seg.blocks)
+                val blockRange = ranges[localIdx]
+                val off = (blockRange.start + (focusLocalOffset ?: 0)).coerceIn(blockRange.start, blockRange.end)
+                activeSegmentKey = seg.key
+                segmentSelections[seg.key] = TextRange(off)
+                focusRequest = seg.key to off
+            }
+        } else if (segs.none { it.key == activeSegmentKey }) {
+            activeSegmentKey = segs.firstOrNull()?.key ?: ""
         }
         val md = RichMarkdown.toMarkdown(safe)
         lastEmittedMarkdown = md
         emitCallback?.invoke(md)
     }
 
+    internal fun updateSegmentBlocks(
+        seg: RichEditorSegment.TextSegment,
+        updatedSegBlocks: List<RichMarkdown.RichBlock>,
+        nextSelection: TextRange,
+    ) {
+        val safeSeg = if (updatedSegBlocks.isEmpty()) listOf(RichMarkdown.RichBlock()) else updatedSegBlocks
+        val next = blocks.toMutableList()
+        val endExclusive = (seg.startIndex + seg.blocks.size).coerceAtMost(next.size)
+        for (i in endExclusive - 1 downTo seg.startIndex) next.removeAt(i)
+        next.addAll(seg.startIndex, safeSeg)
+        blocks = next
+        val newKey = safeSeg.first().id
+        val maxLen = RichMarkdown.unifiedPlainText(safeSeg).length
+        val boundedSel = TextRange(nextSelection.start.coerceIn(0, maxLen), nextSelection.end.coerceIn(0, maxLen))
+        activeSegmentKey = newKey
+        segmentSelections[newKey] = boundedSel
+        val md = RichMarkdown.toMarkdown(next)
+        lastEmittedMarkdown = md
+        emitCallback?.invoke(md)
+    }
+
+    internal fun selectionFor(seg: RichEditorSegment.TextSegment): TextRange {
+        val maxLen = RichMarkdown.unifiedPlainText(seg.blocks).length
+        val sel = segmentSelections[seg.key] ?: TextRange(maxLen)
+        return TextRange(sel.start.coerceIn(0, maxLen), sel.end.coerceIn(0, maxLen))
+    }
+
+    /** Full selection inside the active text segment (supports cross-block multi-line selections). */
+    val activeSegmentSelection: TextRange
+        get() = activeTextSegment?.let { selectionFor(it) } ?: TextRange.Zero
+
     val activeBlockIndex: Int
-        get() = blocks.indexOfFirst { it.id == focusedBlockId }.let { if (it >= 0) it else 0 }
+        get() {
+            val seg = activeTextSegment ?: return 0
+            val sel = selectionFor(seg)
+            val ranges = RichMarkdown.unifiedBlockRanges(seg.blocks)
+            val (localIdx, _) = RichMarkdown.resolveUnifiedOffset(ranges, sel.end)
+            return (seg.startIndex + localIdx).coerceIn(0, blocks.lastIndex.coerceAtLeast(0))
+        }
 
     val activeBlock: RichMarkdown.RichBlock
         get() = blocks.getOrElse(activeBlockIndex) { RichMarkdown.RichBlock() }
 
+    /** Local selection inside [activeBlock] (clamped to that block when selection spans one block). */
     val activeSelection: TextRange
         get() {
-            val b = activeBlock
-            val len = b.plainText.length
-            val sel = selections[b.id] ?: TextRange(len)
-            return TextRange(sel.start.coerceIn(0, len), sel.end.coerceIn(0, len))
+            val seg = activeTextSegment ?: return TextRange.Zero
+            val sel = selectionFor(seg)
+            val ranges = RichMarkdown.unifiedBlockRanges(seg.blocks)
+            val (localIdx, _) = RichMarkdown.resolveUnifiedOffset(ranges, sel.end)
+            val r = ranges[localIdx]
+            val len = r.end - r.start
+            return TextRange((sel.start - r.start).coerceIn(0, len), (sel.end - r.start).coerceIn(0, len))
         }
 
     val activeMarks: Set<RichMarkdown.InlineMark>
@@ -184,30 +303,45 @@ class RichEditorState(initialMarkdown: String) {
 
     val selectedPlainText: String
         get() {
-            val b = activeBlock
-            val sel = activeSelection
-            return if (sel.collapsed) "" else b.plainText.substring(sel.min, sel.max)
+            val seg = activeTextSegment ?: return ""
+            val sel = selectionFor(seg)
+            if (sel.collapsed) return ""
+            return RichMarkdown.unifiedPlainText(seg.blocks).substring(sel.min, sel.max)
         }
 
+    fun selectAllInActiveSegment() {
+        val seg = activeTextSegment ?: return
+        val len = RichMarkdown.unifiedPlainText(seg.blocks).length
+        activeSegmentKey = seg.key
+        segmentSelections[seg.key] = TextRange(0, len)
+    }
+
+    fun toggleTaskAt(blockIndex: Int) {
+        val b = blocks.getOrNull(blockIndex) ?: return
+        if (!b.type.isTask) return
+        val nextType = if (b.type == RichMarkdown.BlockType.TASK_DONE) {
+            RichMarkdown.BlockType.TASK_OPEN
+        } else {
+            RichMarkdown.BlockType.TASK_DONE
+        }
+        val next = blocks.toMutableList().also { it[blockIndex] = b.copy(type = nextType) }
+        updateBlocks(next)
+    }
+
     fun toggleInlineMark(mark: RichMarkdown.InlineMark) {
-        val idx = activeBlockIndex
-        val b = blocks.getOrNull(idx) ?: return
-        if (!b.type.isEditableText || b.type == RichMarkdown.BlockType.CODE) return
-        val sel = activeSelection
+        val seg = activeTextSegment ?: return
+        val sel = selectionFor(seg)
         if (sel.collapsed) {
             val current = activeMarks
             pendingMarks = if (mark in current) current - mark else current + mark
             return
         }
         pendingMarks = null
-        val updatedSpans = RichMarkdown.toggleMark(b.spans, sel.min, sel.max, mark)
-        val next = blocks.toMutableList().also { it[idx] = b.copy(spans = updatedSpans) }
-        updateBlocks(next)
+        val updated = RichMarkdown.toggleMarkAcrossSelection(seg.blocks, sel.min, sel.max, mark)
+        updateSegmentBlocks(seg, updated, sel)
     }
 
     fun toggleBlockType(target: RichMarkdown.BlockType) {
-        val idx = activeBlockIndex
-        val b = blocks.getOrNull(idx) ?: return
         if (target == RichMarkdown.BlockType.DIVIDER) {
             insertDivider()
             return
@@ -216,24 +350,22 @@ class RichEditorState(initialMarkdown: String) {
             insertCodeBlock()
             return
         }
-        if (!b.type.isEditableText) {
+        val seg = activeTextSegment
+        if (seg == null) {
             val created = RichMarkdown.RichBlock(type = target)
-            val next = blocks.toMutableList().also { it.add((idx + 1).coerceAtMost(it.size), created) }
-            updateBlocks(next, focusId = created.id, focusOffset = 0)
+            updateBlocks(blocks + created, focusBlockIndex = blocks.size, focusLocalOffset = 0)
             return
         }
-        val toggled = RichMarkdown.toggleBlockType(b, target)
-        val next = blocks.toMutableList().also { it[idx] = toggled }
-        updateBlocks(next, focusId = toggled.id, focusOffset = activeSelection.end.coerceAtMost(toggled.plainText.length))
+        val sel = selectionFor(seg)
+        val updated = RichMarkdown.toggleBlockTypeAcrossSelection(seg.blocks, sel.min, sel.max, target)
+        updateSegmentBlocks(seg, updated, sel)
     }
 
     fun indentActive(delta: Int) {
-        val idx = activeBlockIndex
-        val b = blocks.getOrNull(idx) ?: return
-        val nextType = if (b.type.isListLike) b.type else if (delta > 0) RichMarkdown.BlockType.BULLET else b.type
-        val nextIndent = (b.indent + delta).coerceIn(0, RichMarkdown.MAX_INDENT)
-        val next = blocks.toMutableList().also { it[idx] = b.copy(type = nextType, indent = nextIndent) }
-        updateBlocks(next)
+        val seg = activeTextSegment ?: return
+        val sel = selectionFor(seg)
+        val updated = RichMarkdown.indentAcrossSelection(seg.blocks, sel.min, sel.max, delta)
+        updateSegmentBlocks(seg, updated, sel)
     }
 
     fun insertCodeBlock(language: String = "") {
@@ -243,7 +375,7 @@ class RichEditorState(initialMarkdown: String) {
         if (cur != null && cur.type == RichMarkdown.BlockType.CODE) {
             val para = cur.copy(type = RichMarkdown.BlockType.PARAGRAPH, language = "")
             next[idx] = para
-            updateBlocks(next, focusId = para.id, focusOffset = para.plainText.length)
+            updateBlocks(next, focusBlockIndex = idx, focusLocalOffset = para.plainText.length)
         } else if (cur != null && cur.type == RichMarkdown.BlockType.PARAGRAPH) {
             val plain = cur.plainText
             val codeBlock = cur.copy(
@@ -252,12 +384,12 @@ class RichEditorState(initialMarkdown: String) {
                 spans = if (plain.isEmpty()) emptyList() else listOf(RichMarkdown.RichSpan(plain)),
             )
             next[idx] = codeBlock
-            updateBlocks(next, focusId = codeBlock.id, focusOffset = plain.length)
+            updateBlocks(next, focusBlockIndex = idx, focusLocalOffset = plain.length)
         } else {
             val codeBlock = RichMarkdown.RichBlock(type = RichMarkdown.BlockType.CODE, language = language)
             val insertAt = (idx + 1).coerceAtMost(next.size)
             next.add(insertAt, codeBlock)
-            updateBlocks(next, focusId = codeBlock.id, focusOffset = 0)
+            updateBlocks(next, focusBlockIndex = insertAt, focusLocalOffset = 0)
         }
     }
 
@@ -269,7 +401,7 @@ class RichEditorState(initialMarkdown: String) {
         val insertAt = (idx + 1).coerceAtMost(next.size)
         next.add(insertAt, divider)
         next.add(insertAt + 1, afterPara)
-        updateBlocks(next, focusId = afterPara.id, focusOffset = 0)
+        updateBlocks(next, focusBlockIndex = insertAt + 1, focusLocalOffset = 0)
     }
 
     fun insertOrUpdateTable(rows: List<List<String>>, blockId: String? = null) {
@@ -288,7 +420,7 @@ class RichEditorState(initialMarkdown: String) {
         val insertAt = (idx + 1).coerceAtMost(next.size)
         next.add(insertAt, tableBlock)
         next.add(insertAt + 1, afterPara)
-        updateBlocks(next, focusId = afterPara.id, focusOffset = 0)
+        updateBlocks(next, focusBlockIndex = insertAt + 1, focusLocalOffset = 0)
     }
 
     fun applyLink(url: String?, label: String?) {
@@ -298,7 +430,7 @@ class RichEditorState(initialMarkdown: String) {
         val sel = activeSelection
         val (newSpans, caret) = RichMarkdown.applyLink(b.spans, sel.min, sel.max, url, label)
         val next = blocks.toMutableList().also { it[idx] = b.copy(spans = newSpans) }
-        updateBlocks(next, focusId = b.id, focusOffset = caret)
+        updateBlocks(next, focusBlockIndex = idx, focusLocalOffset = caret)
     }
 
     fun insertNoteLink(title: String) {
@@ -308,23 +440,15 @@ class RichEditorState(initialMarkdown: String) {
         val sel = activeSelection
         val (newSpans, caret) = RichMarkdown.insertNoteLink(b.spans, sel.min, sel.max, title)
         val next = blocks.toMutableList().also { it[idx] = b.copy(spans = newSpans) }
-        updateBlocks(next, focusId = b.id, focusOffset = caret)
+        updateBlocks(next, focusBlockIndex = idx, focusLocalOffset = caret)
     }
 
     fun clearFormatting() {
-        val idx = activeBlockIndex
-        val b = blocks.getOrNull(idx) ?: return
+        val seg = activeTextSegment ?: return
         pendingMarks = null
-        if (!b.type.isEditableText) return
-        val sel = activeSelection
-        val clearedSpans = RichMarkdown.clearFormatting(b.spans, sel.min, sel.max)
-        val clearedBlock = if (sel.collapsed) {
-            b.copy(type = RichMarkdown.BlockType.PARAGRAPH, indent = 0, spans = clearedSpans)
-        } else {
-            b.copy(spans = clearedSpans)
-        }
-        val next = blocks.toMutableList().also { it[idx] = clearedBlock }
-        updateBlocks(next)
+        val sel = selectionFor(seg)
+        val updated = RichMarkdown.clearFormattingAcrossSelection(seg.blocks, sel.min, sel.max)
+        updateSegmentBlocks(seg, updated, sel)
     }
 
     fun removeBlock(blockId: String) {
@@ -332,15 +456,14 @@ class RichEditorState(initialMarkdown: String) {
         if (idx < 0) return
         val next = blocks.toMutableList().also { it.removeAt(idx) }
         if (next.isEmpty()) {
-            val fresh = RichMarkdown.RichBlock()
-            updateBlocks(listOf(fresh), focusId = fresh.id, focusOffset = 0)
+            updateBlocks(listOf(RichMarkdown.RichBlock()), focusBlockIndex = 0, focusLocalOffset = 0)
         } else {
-            val target = next[(idx - 1).coerceAtLeast(0)]
-            updateBlocks(next, focusId = target.id, focusOffset = target.plainText.length)
+            val targetIdx = (idx - 1).coerceAtLeast(0)
+            updateBlocks(next, focusBlockIndex = targetIdx, focusLocalOffset = next[targetIdx].plainText.length)
         }
     }
 
-    /** Inserts raw Markdown snippet/template at the active block's cursor cleanly as rich blocks. */
+    /** Inserts raw Markdown snippet/template at the active cursor cleanly as rich blocks. */
     fun insertMarkdownAtCursor(markdownBlock: String) {
         val idx = activeBlockIndex
         val b = blocks.getOrNull(idx) ?: return
@@ -349,19 +472,20 @@ class RichEditorState(initialMarkdown: String) {
         if (b.type == RichMarkdown.BlockType.PARAGRAPH && b.plainText.isEmpty()) {
             next.removeAt(idx)
             next.addAll(idx, parsed)
-            val last = parsed.last()
-            updateBlocks(next, focusId = last.id, focusOffset = last.plainText.length)
+            val lastIdx = idx + parsed.lastIndex
+            updateBlocks(next, focusBlockIndex = lastIdx, focusLocalOffset = parsed.last().plainText.length)
         } else if (parsed.size == 1 && parsed[0].type == RichMarkdown.BlockType.PARAGRAPH && b.type.isEditableText) {
             val sel = activeSelection
             val before = RichMarkdown.sliceSpans(b.spans, 0, sel.min)
             val after = RichMarkdown.sliceSpans(b.spans, sel.max, b.plainText.length)
             val merged = RichMarkdown.normalizeSpans(before + parsed[0].spans + after)
             next[idx] = b.copy(spans = merged)
-            updateBlocks(next, focusId = b.id, focusOffset = sel.min + parsed[0].plainText.length)
+            updateBlocks(next, focusBlockIndex = idx, focusLocalOffset = sel.min + parsed[0].plainText.length)
         } else {
-            next.addAll((idx + 1).coerceAtMost(next.size), parsed)
-            val last = parsed.last()
-            updateBlocks(next, focusId = last.id, focusOffset = last.plainText.length)
+            val insertAt = (idx + 1).coerceAtMost(next.size)
+            next.addAll(insertAt, parsed)
+            val lastIdx = insertAt + parsed.lastIndex
+            updateBlocks(next, focusBlockIndex = lastIdx, focusLocalOffset = parsed.last().plainText.length)
         }
     }
 }
@@ -373,34 +497,181 @@ fun rememberRichEditorState(markdown: String): RichEditorState {
     return state
 }
 
-// ------------------------------------------------------------------ Identity VisualTransformation
+// ------------------------------------------------------------------ Unified Multi-Block VisualTransformation
 
-private class RichSpanVisualTransformation(
-    private val spans: List<RichMarkdown.RichSpan>,
+private class UnifiedRichVisualTransformation(
+    private val blocks: List<RichMarkdown.RichBlock>,
+    private val visualMap: RichMarkdown.UnifiedVisualMap,
     private val primaryColor: Color,
+    private val secondaryColor: Color,
+    private val onSurface: Color,
+    private val onSurfaceVariant: Color,
+    private val outlineColor: Color,
     private val codeBg: Color,
     private val highlightBg: Color,
-    private val forceStrike: Boolean,
 ) : VisualTransformation {
-    override fun filter(text: androidx.compose.ui.text.AnnotatedString): TransformedText {
-        val annotated = buildRichAnnotatedString(
-            spans = spans,
-            primaryColor = primaryColor,
-            codeBg = codeBg,
-            highlightBg = highlightBg,
-            forceStrike = forceStrike,
-        )
-        // Guard length equality so OffsetMapping.Identity is always 100% invariant-safe.
-        return if (annotated.length == text.length) {
-            TransformedText(annotated, OffsetMapping.Identity)
-        } else {
-            TransformedText(text, OffsetMapping.Identity)
+    override fun filter(text: AnnotatedString): TransformedText {
+        val built = buildAnnotatedString {
+            blocks.forEachIndexed { idx, block ->
+                val prefix = visualMap.prefixes.getOrElse(idx) { "" }
+                val paraStyle = when (block.type) {
+                    RichMarkdown.BlockType.H1 -> ParagraphStyle(lineHeight = 32.sp)
+                    RichMarkdown.BlockType.H2 -> ParagraphStyle(lineHeight = 28.sp)
+                    RichMarkdown.BlockType.H3 -> ParagraphStyle(lineHeight = 25.sp)
+                    RichMarkdown.BlockType.H4,
+                    RichMarkdown.BlockType.H5,
+                    RichMarkdown.BlockType.H6 -> ParagraphStyle(lineHeight = 23.sp)
+                    RichMarkdown.BlockType.BULLET,
+                    RichMarkdown.BlockType.NUMBERED,
+                    RichMarkdown.BlockType.TASK_OPEN,
+                    RichMarkdown.BlockType.TASK_DONE -> ParagraphStyle(
+                        lineHeight = 24.sp,
+                        textIndent = TextIndent(restLine = (16 + block.indent * 12).sp),
+                    )
+                    RichMarkdown.BlockType.QUOTE -> ParagraphStyle(
+                        lineHeight = 24.sp,
+                        textIndent = TextIndent(restLine = 14.sp),
+                    )
+                    RichMarkdown.BlockType.CODE -> ParagraphStyle(lineHeight = 20.sp)
+                    else -> ParagraphStyle(lineHeight = 24.sp)
+                }
+
+                val pStart = length
+                // Prefix (bullet, number, checkbox glyph, quote bar, divider)
+                if (prefix.isNotEmpty()) {
+                    val prefixStyle = when (block.type) {
+                        RichMarkdown.BlockType.BULLET -> SpanStyle(color = primaryColor, fontWeight = FontWeight.Bold)
+                        RichMarkdown.BlockType.NUMBERED -> SpanStyle(color = primaryColor, fontWeight = FontWeight.SemiBold)
+                        RichMarkdown.BlockType.TASK_OPEN -> SpanStyle(color = primaryColor, fontWeight = FontWeight.Medium)
+                        RichMarkdown.BlockType.TASK_DONE -> SpanStyle(color = secondaryColor, fontWeight = FontWeight.Medium)
+                        RichMarkdown.BlockType.QUOTE -> SpanStyle(color = primaryColor, fontWeight = FontWeight.Bold)
+                        RichMarkdown.BlockType.DIVIDER -> SpanStyle(color = outlineColor)
+                        else -> SpanStyle()
+                    }
+                    pushStyle(prefixStyle)
+                    append(prefix)
+                    pop()
+                }
+
+                if (block.type != RichMarkdown.BlockType.DIVIDER) {
+                    val blockBaseStyle = when (block.type) {
+                        RichMarkdown.BlockType.H1 -> SpanStyle(
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = EditorialSerifFont,
+                            color = onSurface,
+                        )
+                        RichMarkdown.BlockType.H2 -> SpanStyle(
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = EditorialSerifFont,
+                            color = onSurface,
+                        )
+                        RichMarkdown.BlockType.H3 -> SpanStyle(
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = EditorialSerifFont,
+                            color = onSurface,
+                        )
+                        RichMarkdown.BlockType.H4,
+                        RichMarkdown.BlockType.H5,
+                        RichMarkdown.BlockType.H6 -> SpanStyle(
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = EditorialSerifFont,
+                            color = onSurface,
+                        )
+                        RichMarkdown.BlockType.QUOTE -> SpanStyle(
+                            fontStyle = FontStyle.Italic,
+                            color = onSurfaceVariant,
+                        )
+                        RichMarkdown.BlockType.CODE -> SpanStyle(
+                            fontFamily = EditorialMonoFont,
+                            fontSize = 13.5.sp,
+                            background = codeBg,
+                            color = onSurface,
+                        )
+                        RichMarkdown.BlockType.TASK_DONE -> SpanStyle(
+                            color = onSurfaceVariant,
+                            textDecoration = TextDecoration.LineThrough,
+                        )
+                        else -> SpanStyle(color = onSurface)
+                    }
+
+                    pushStyle(blockBaseStyle)
+                    if (block.type == RichMarkdown.BlockType.CODE) {
+                        append(block.plainText)
+                    } else {
+                        for (span in block.spans) {
+                            val decos = mutableListOf<TextDecoration>()
+                            if (RichMarkdown.InlineMark.UNDERLINE in span.marks || span.linkUrl != null) {
+                                decos += TextDecoration.Underline
+                            }
+                            if (RichMarkdown.InlineMark.STRIKE in span.marks || block.type == RichMarkdown.BlockType.TASK_DONE) {
+                                decos += TextDecoration.LineThrough
+                            }
+                            val inlineStyle = SpanStyle(
+                                fontWeight = when {
+                                    RichMarkdown.InlineMark.BOLD in span.marks -> FontWeight.Bold
+                                    span.noteLink != null -> FontWeight.SemiBold
+                                    else -> null
+                                },
+                                fontStyle = if (RichMarkdown.InlineMark.ITALIC in span.marks) FontStyle.Italic else null,
+                                fontFamily = if (RichMarkdown.InlineMark.CODE in span.marks) EditorialMonoFont else null,
+                                background = when {
+                                    RichMarkdown.InlineMark.HIGHLIGHT in span.marks -> highlightBg
+                                    RichMarkdown.InlineMark.CODE in span.marks -> codeBg
+                                    span.noteLink != null -> primaryColor.copy(alpha = 0.13f)
+                                    else -> Color.Unspecified
+                                },
+                                color = when {
+                                    span.linkUrl != null || span.noteLink != null -> primaryColor
+                                    RichMarkdown.InlineMark.CODE in span.marks -> primaryColor
+                                    else -> Color.Unspecified
+                                },
+                                textDecoration = if (decos.isEmpty()) null else TextDecoration.combine(decos),
+                            )
+                            pushStyle(inlineStyle)
+                            append(span.text)
+                            pop()
+                        }
+                    }
+                    pop()
+                }
+
+                val pEnd = length
+                if (pEnd > pStart) {
+                    addStyle(paraStyle, pStart, pEnd)
+                }
+                if (idx < blocks.lastIndex) {
+                    append("\n")
+                }
+            }
         }
+
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                val idx = offset.coerceIn(0, visualMap.origToTrans.lastIndex)
+                return visualMap.origToTrans[idx].coerceIn(0, built.length)
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                val idx = offset.coerceIn(0, visualMap.transToOrig.lastIndex)
+                return visualMap.transToOrig[idx].coerceIn(0, text.length)
+            }
+        }
+        return TransformedText(built, mapping)
     }
 }
 
-// ------------------------------------------------------------------ RichMarkdownEditor composable
+// ------------------------------------------------------------------ RichMarkdownEditor Composable
 
+/**
+ * Unified WYSIWYG Rich-Text Markdown editor.
+ * Renders all contiguous headings, paragraphs, bullets, numbered lists, task checkboxes, quotes,
+ * code, and dividers inside a SINGLE [BasicTextField] so Android's native multi-line selection
+ * handles, Select All, Cut/Copy/Paste, and Delete work seamlessly across the entire note.
+ */
 @Composable
 fun RichMarkdownEditor(
     state: RichEditorState,
@@ -412,61 +683,63 @@ fun RichMarkdownEditor(
     checklistTexts: List<String>,
     keyboardOptions: KeyboardOptions,
     onEditTable: (blockId: String, rows: List<List<String>>) -> Unit,
-    modifier: Modifier = Modifier,
     slashTemplates: List<Pair<String, String>> = emptyList(),
     slashSnippets: List<KnowledgeTools.TextSnippet> = emptyList(),
     onSaveSnippet: ((KnowledgeTools.TextSnippet) -> Unit)? = null,
     onSelectionChange: ((TextRange) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     state.attachEmitter(onValueChange)
     state.syncFromExternal(value)
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val isDark = LocalIsDarkTheme.current
-    val highlightBg = highlightBgColor(isDark)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val highlightBg = if (isDark) Color(0x55F5C542) else Color(0x66F5C542)
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var showTemplateDialog by remember { mutableStateOf(false) }
     var showSnippetDialog by remember { mutableStateOf(false) }
     var slashTriggerNonce by remember { mutableIntStateOf(0) }
 
-    // Honor pending focus transfer after Enter / Backspace / Block insert.
     LaunchedEffect(state.focusRequest) {
         val req = state.focusRequest ?: return@LaunchedEffect
         focusRequesters[req.first]?.let { runCatching { it.requestFocus() } }
         state.focusRequest = null
     }
 
-    // Active block queries for `[[` note links & `/` slash commands.
     val activeIdx = state.activeBlockIndex
     val activeBlock = state.blocks.getOrNull(activeIdx)
     val activePlain = activeBlock?.plainText.orEmpty()
     val activeSel = state.activeSelection
+    val activeSegSel = state.activeSegmentSelection
 
-    LaunchedEffect(activeSel, activeBlock?.id, value) {
-        if (onSelectionChange != null && activeBlock != null) {
-            if (activeSel.collapsed) {
+    // Report selection range back to NoteDetailScreen (for AI actions on selected text)
+    LaunchedEffect(activeSegSel, value) {
+        if (onSelectionChange != null) {
+            val selectedText = state.selectedPlainText
+            if (selectedText.isEmpty()) {
                 onSelectionChange(TextRange.Zero)
             } else {
-                val selectedText = activePlain.substring(activeSel.min, activeSel.max)
                 val pos = value.indexOf(selectedText)
                 onSelectionChange(if (pos >= 0) TextRange(pos, pos + selectedText.length) else TextRange.Zero)
             }
         }
     }
 
-    val linkQuery = remember(activeBlock?.id, activePlain, activeSel) {
-        if (activeBlock != null && activeBlock.type != RichMarkdown.BlockType.CODE && activeSel.collapsed) {
+    val linkQuery = remember(activeBlock?.id, activePlain, activeSel, activeSegSel) {
+        if (activeBlock != null && activeBlock.type != RichMarkdown.BlockType.CODE && activeSegSel.collapsed) {
             NoteLinks.activeLinkQuery(activePlain, activeSel.end)
         } else {
             null
         }
     }
-    val slashQuery = remember(activeBlock?.id, activePlain, activeSel, slashTriggerNonce) {
-        if (activeBlock != null && activeBlock.type != RichMarkdown.BlockType.CODE && activeSel.collapsed) {
+    val slashQuery = remember(activeBlock?.id, activePlain, activeSel, activeSegSel, slashTriggerNonce) {
+        if (activeBlock != null && activeBlock.type != RichMarkdown.BlockType.CODE && activeSegSel.collapsed) {
             CaptureTools.slashQuery(activePlain, activeSel.end)
         } else {
             null
@@ -490,31 +763,34 @@ fun RichMarkdownEditor(
         val linkSpan = RichMarkdown.RichSpan(title.trim(), noteLink = title.trim())
         val merged = RichMarkdown.normalizeSpans(before + linkSpan + after)
         val next = state.blocks.toMutableList().also { it[activeIdx] = b.copy(spans = merged) }
-        state.updateBlocks(next, focusId = b.id, focusOffset = q.start + title.trim().length)
+        state.updateBlocks(next, focusBlockIndex = activeIdx, focusLocalOffset = q.start + title.trim().length)
     }
 
     fun runSlashCommand(cmd: CaptureTools.SlashCommand) {
         val b = activeBlock ?: return
         val q = slashQuery ?: return
-        // Remove the `/query` trigger from the active block first.
         val before = RichMarkdown.sliceSpans(b.spans, 0, q.start)
         val after = RichMarkdown.sliceSpans(b.spans, activeSel.end, activePlain.length)
         val strippedSpans = RichMarkdown.normalizeSpans(before + after)
+        val beforePlain = before.joinToString("") { it.text }
         val next = state.blocks.toMutableList()
         next[activeIdx] = b.copy(spans = strippedSpans)
 
         when (cmd.id) {
-            "heading" -> {
-                next[activeIdx] = next[activeIdx].copy(type = RichMarkdown.BlockType.H2, indent = 0)
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start)
-            }
-            "checklist" -> {
-                next[activeIdx] = next[activeIdx].copy(type = RichMarkdown.BlockType.TASK_OPEN, indent = 0)
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start)
-            }
-            "quote" -> {
-                next[activeIdx] = next[activeIdx].copy(type = RichMarkdown.BlockType.QUOTE, indent = 0)
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start)
+            "heading", "checklist", "quote" -> {
+                val targetType = when (cmd.id) {
+                    "heading" -> RichMarkdown.BlockType.H2
+                    "checklist" -> RichMarkdown.BlockType.TASK_OPEN
+                    else -> RichMarkdown.BlockType.QUOTE
+                }
+                if (beforePlain.isNotBlank()) {
+                    next[activeIdx] = b.copy(spans = RichMarkdown.normalizeSpans(before))
+                    next.add(activeIdx + 1, RichMarkdown.RichBlock(type = targetType, spans = RichMarkdown.normalizeSpans(after)))
+                    state.updateBlocks(next, focusBlockIndex = activeIdx + 1, focusLocalOffset = 0)
+                } else {
+                    next[activeIdx] = next[activeIdx].copy(type = targetType, indent = 0)
+                    state.updateBlocks(next, focusBlockIndex = activeIdx, focusLocalOffset = q.start)
+                }
             }
             "divider" -> {
                 state.updateBlocks(next)
@@ -529,65 +805,44 @@ fun RichMarkdownEditor(
                 state.insertOrUpdateTable(EditingTools.blankTable(2, 3))
             }
             "template" -> {
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start)
+                state.updateBlocks(next, focusBlockIndex = activeIdx, focusLocalOffset = q.start)
                 showTemplateDialog = true
             }
             "snippet" -> {
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start)
+                state.updateBlocks(next, focusBlockIndex = activeIdx, focusLocalOffset = q.start)
                 showSnippetDialog = true
             }
             else -> {
-                // /date, /time, /expires, etc.
                 val res = CaptureTools.applySlash(cmd.id, activePlain, q.start, activeSel.end)
                 val inserted = res.text.substring(q.start, res.cursor)
                 val merged = RichMarkdown.normalizeSpans(before + RichMarkdown.RichSpan(inserted) + after)
                 next[activeIdx] = b.copy(spans = merged)
-                state.updateBlocks(next, focusId = b.id, focusOffset = q.start + inserted.length)
+                state.updateBlocks(next, focusBlockIndex = activeIdx, focusLocalOffset = q.start + inserted.length)
             }
         }
         slashTriggerNonce++
     }
 
+    val segments = state.segments
+    val primaryTextSegKey = state.activeTextSegment?.key
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("rich_markdown_editor"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        state.blocks.forEachIndexed { idx, block ->
-            val isPrimaryTag = block.id == state.focusedBlockId || (state.blocks.none { it.id == state.focusedBlockId } && idx == 0)
-            val requester = focusRequesters.getOrPut(block.id) { FocusRequester() }
-
-            when (block.type) {
-                RichMarkdown.BlockType.DIVIDER -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp)
-                            .testTag("rich_block_$idx"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = { state.removeBlock(block.id) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Remove divider", modifier = Modifier.size(16.dp), tint = onSurfaceVariant)
-                        }
-                    }
-                }
-
-                RichMarkdown.BlockType.TABLE -> {
+        segments.forEachIndexed { segIdx, seg ->
+            when (seg) {
+                is RichEditorSegment.TableSegment -> {
+                    val block = seg.block
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, outlineColor),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("rich_block_$idx"),
+                            .testTag("rich_table_${seg.blockIndex}"),
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -595,13 +850,17 @@ fun RichMarkdownEditor(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Table", style = MaterialTheme.typography.labelSmall, color = primaryColor)
+                                Text(
+                                    text = "Table",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = onSurfaceVariant,
+                                )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
                                         onClick = { onEditTable(block.id, block.rows) },
-                                        modifier = Modifier.testTag("rich_edit_table_$idx"),
+                                        modifier = Modifier.testTag("rich_edit_table_${seg.blockIndex}"),
                                     ) {
-                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Edit table")
                                     }
@@ -613,387 +872,128 @@ fun RichMarkdownEditor(
                                     }
                                 }
                             }
-                            MarkdownTable(block.rows)
+                            MarkdownTable(rows = block.rows)
                         }
                     }
                 }
 
-                RichMarkdown.BlockType.CODE -> {
-                    val plain = block.plainText
-                    val sel = state.selections[block.id]?.let {
-                        TextRange(it.start.coerceIn(0, plain.length), it.end.coerceIn(0, plain.length))
-                    } ?: TextRange(plain.length)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("rich_block_$idx"),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                BasicTextField(
-                                    value = block.language,
-                                    onValueChange = { lang ->
-                                        val next = state.blocks.toMutableList()
-                                        next[idx] = block.copy(language = lang.replace("\n", "").take(24))
-                                        state.updateBlocks(next)
-                                    },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.labelSmall.copy(
-                                        color = primaryColor,
-                                        fontFamily = EditorialMonoFont,
-                                    ),
-                                    cursorBrush = SolidColor(primaryColor),
-                                    decorationBox = { inner ->
-                                        if (block.language.isEmpty()) {
-                                            Text(
-                                                "CODE (language)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = onSurfaceVariant,
-                                            )
-                                        }
-                                        inner()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { state.removeBlock(block.id) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove code block", modifier = Modifier.size(16.dp), tint = onSurfaceVariant)
-                                }
-                            }
-                            BasicTextField(
-                                value = TextFieldValue(plain, sel),
-                                onValueChange = { tfv ->
-                                    state.focusedBlockId = block.id
-                                    state.selections[block.id] = tfv.selection
-                                    if (tfv.text != plain) {
-                                        val next = state.blocks.toMutableList()
-                                        next[idx] = block.copy(
-                                            spans = if (tfv.text.isEmpty()) emptyList() else listOf(RichMarkdown.RichSpan(tfv.text)),
-                                        )
-                                        state.updateBlocks(next)
-                                    }
-                                },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = EditorialMonoFont,
-                                    color = onSurface,
-                                ),
-                                cursorBrush = SolidColor(primaryColor),
-                                decorationBox = { inner ->
-                                    if (plain.isEmpty()) {
-                                        Text(
-                                            "Paste or write code…",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = EditorialMonoFont),
-                                            color = onSurfaceVariant,
-                                        )
-                                    }
-                                    inner()
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(requester)
-                                    .onFocusChanged { if (it.isFocused) state.focusedBlockId = block.id }
-                                    .then(if (isPrimaryTag) Modifier.testTag("note_body_input") else Modifier),
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    val plain = block.plainText
-                    val sel = state.selections[block.id]?.let {
-                        TextRange(it.start.coerceIn(0, plain.length), it.end.coerceIn(0, plain.length))
-                    } ?: TextRange(plain.length)
-
-                    val baseStyle: TextStyle = when (block.type) {
-                        RichMarkdown.BlockType.H1 -> MaterialTheme.typography.headlineSmall.copy(
-                            fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold, color = onSurface,
-                        )
-                        RichMarkdown.BlockType.H2 -> MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold, color = onSurface,
-                        )
-                        RichMarkdown.BlockType.H3 -> MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold, color = onSurface,
-                        )
-                        RichMarkdown.BlockType.H4,
-                        RichMarkdown.BlockType.H5,
-                        RichMarkdown.BlockType.H6 -> MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold, color = onSurface,
-                        )
-                        RichMarkdown.BlockType.QUOTE -> MaterialTheme.typography.bodyLarge.copy(
-                            fontStyle = FontStyle.Italic, color = onSurfaceVariant,
-                        )
-                        RichMarkdown.BlockType.TASK_DONE -> MaterialTheme.typography.bodyLarge.copy(color = onSurfaceVariant)
-                        else -> MaterialTheme.typography.bodyLarge.copy(color = onSurface)
-                    }
-
-                    val visual = remember(block.spans, primaryColor, codeBg, highlightBg, block.type) {
-                        RichSpanVisualTransformation(
-                            spans = block.spans,
+                is RichEditorSegment.TextSegment -> {
+                    val segPlain = remember(seg.blocks) { RichMarkdown.unifiedPlainText(seg.blocks) }
+                    val visualMap = remember(seg.blocks) { RichMarkdown.buildUnifiedVisualMap(seg.blocks) }
+                    val visual = remember(seg.blocks, visualMap, primaryColor, secondaryColor, onSurface, onSurfaceVariant, outlineColor, codeBg, highlightBg) {
+                        UnifiedRichVisualTransformation(
+                            blocks = seg.blocks,
+                            visualMap = visualMap,
                             primaryColor = primaryColor,
+                            secondaryColor = secondaryColor,
+                            onSurface = onSurface,
+                            onSurfaceVariant = onSurfaceVariant,
+                            outlineColor = outlineColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
-                            forceStrike = block.type == RichMarkdown.BlockType.TASK_DONE,
                         )
                     }
+                    val sel = state.selectionFor(seg)
+                    val requester = focusRequesters.getOrPut(seg.key) { FocusRequester() }
+                    var textLayout by remember(seg.key) { mutableStateOf<TextLayoutResult?>(null) }
+                    val isPrimary = seg.key == primaryTextSegKey || (primaryTextSegKey == null && segIdx == 0)
 
-                    fun handleBackspaceAtStart(): Boolean {
-                        if (!sel.collapsed || sel.start != 0) return false
-                        if (block.indent > 0) {
-                            state.indentActive(-1)
+                    fun handleBackspaceAtLineStart(): Boolean {
+                        if (!sel.collapsed) return false
+                        val ranges = RichMarkdown.unifiedBlockRanges(seg.blocks)
+                        val (localIdx, localOff) = RichMarkdown.resolveUnifiedOffset(ranges, sel.start)
+                        if (localOff != 0) return false
+                        val b = seg.blocks[localIdx]
+                        if (b.indent > 0) {
+                            val updated = seg.blocks.toMutableList().also { it[localIdx] = b.copy(indent = b.indent - 1) }
+                            state.updateSegmentBlocks(seg, updated, sel)
                             return true
                         }
-                        if (block.type != RichMarkdown.BlockType.PARAGRAPH) {
-                            val next = state.blocks.toMutableList()
-                            next[idx] = block.copy(type = RichMarkdown.BlockType.PARAGRAPH, indent = 0)
-                            state.updateBlocks(next, focusId = block.id, focusOffset = 0)
-                            return true
-                        }
-                        if (idx > 0) {
-                            val prev = state.blocks[idx - 1]
-                            val next = state.blocks.toMutableList()
-                            if (prev.type.isEditableText && prev.type != RichMarkdown.BlockType.CODE) {
-                                val (merged, caret) = RichMarkdown.mergeBlocks(prev, block)
-                                next[idx - 1] = merged
-                                next.removeAt(idx)
-                                state.updateBlocks(next, focusId = merged.id, focusOffset = caret)
-                            } else {
-                                next.removeAt(idx - 1)
-                                state.updateBlocks(next, focusId = block.id, focusOffset = 0)
-                            }
+                        if (b.type != RichMarkdown.BlockType.PARAGRAPH) {
+                            val updated = seg.blocks.toMutableList().also { it[localIdx] = b.copy(type = RichMarkdown.BlockType.PARAGRAPH, indent = 0) }
+                            state.updateSegmentBlocks(seg, updated, sel)
                             return true
                         }
                         return false
                     }
 
-                    fun handleTextEdit(tfv: TextFieldValue) {
-                        state.focusedBlockId = block.id
-                        val newText = tfv.text
-                        if (newText == plain) {
-                            state.selections[block.id] = tfv.selection
-                            state.pendingMarks = null
-                            return
-                        }
-
-                        // Handle Enter key OR multi-line paste gracefully!
-                        if ('\n' in newText) {
-                            val singleNewline = newText.count { it == '\n' } == 1 && newText.length == plain.length + 1
-                            if (singleNewline) {
-                                val nlPos = newText.indexOf('\n')
-                                val split = RichMarkdown.splitBlock(block, nlPos)
-                                val next = state.blocks.toMutableList()
-                                next.removeAt(idx)
-                                next.addAll(idx, split)
-                                val focusTarget = split.last()
-                                state.pendingMarks = null
-                                state.updateBlocks(next, focusId = focusTarget.id, focusOffset = 0)
-                                return
+                    BasicTextField(
+                        value = TextFieldValue(segPlain, sel),
+                        onValueChange = { tfv ->
+                            state.activeSegmentKey = seg.key
+                            if (tfv.text == segPlain) {
+                                state.segmentSelections[seg.key] = tfv.selection
+                                return@BasicTextField
                             }
-                            // Multi-line paste (could be raw Markdown like "## Header\n- **Bold:** val"!)
-                            val parsed = RichMarkdown.fromMarkdown(newText)
-                            val next = state.blocks.toMutableList()
-                            next.removeAt(idx)
-                            next.addAll(idx, parsed)
-                            val focusTarget = parsed.last()
-                            state.pendingMarks = null
-                            state.updateBlocks(next, focusId = focusTarget.id, focusOffset = focusTarget.plainText.length)
-                            return
-                        }
-
-                        // Live Markdown block shortcut while typing at start of a Paragraph (e.g. "## ", "- ", "1. ", "[] ", "> ", "---").
-                        if (block.type == RichMarkdown.BlockType.PARAGRAPH) {
-                            RichMarkdown.detectBlockShortcut(newText)?.let { (shortcutType, rest) ->
-                                val next = state.blocks.toMutableList()
-                                if (shortcutType == RichMarkdown.BlockType.DIVIDER) {
-                                    val para = RichMarkdown.RichBlock(type = RichMarkdown.BlockType.PARAGRAPH)
-                                    next[idx] = block.copy(type = RichMarkdown.BlockType.DIVIDER, spans = emptyList())
-                                    next.add(idx + 1, para)
+                            val res = RichMarkdown.applyUnifiedEdit(
+                                blocks = seg.blocks,
+                                newPlain = tfv.text,
+                                newCursor = tfv.selection.end,
+                                pendingMarks = state.pendingMarks,
+                            )
+                            if (res.consumedPendingMarks) state.pendingMarks = null
+                            state.updateSegmentBlocks(seg, res.blocks, TextRange(res.cursorOffset))
+                        },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = onSurface),
+                        cursorBrush = SolidColor(primaryColor),
+                        visualTransformation = visual,
+                        keyboardOptions = keyboardOptions,
+                        onTextLayout = { textLayout = it },
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = if (segments.size == 1) 160.dp else 44.dp),
+                            ) {
+                                if (segPlain.isEmpty() && seg.blocks.size == 1 && seg.blocks[0].type == RichMarkdown.BlockType.PARAGRAPH && segIdx == 0) {
+                                    Text(
+                                        text = "Start writing…  ·  [[ to link a note, / for tools",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = onSurfaceVariant.copy(alpha = 0.65f),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(requester)
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    state.activeSegmentKey = seg.key
                                     state.pendingMarks = null
-                                    state.updateBlocks(next, focusId = para.id, focusOffset = 0)
+                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace) {
+                                    handleBackspaceAtLineStart()
                                 } else {
-                                    val restSpans = RichMarkdown.parseInlineSpans(rest)
-                                    val updated = block.copy(type = shortcutType, spans = restSpans)
-                                    next[idx] = updated
-                                    state.pendingMarks = null
-                                    state.updateBlocks(next, focusId = updated.id, focusOffset = updated.plainText.length)
+                                    false
                                 }
-                                return
                             }
-                        }
-
-                        val activePending = state.pendingMarks
-                        val nextSpans = RichMarkdown.applyPlainTextDiff(block.spans, plain, newText, activePending)
-                        state.selections[block.id] = tfv.selection
-                        val next = state.blocks.toMutableList()
-                        next[idx] = block.copy(spans = nextSpans)
-                        state.updateBlocks(next)
-                    }
-
-                    val fieldModifier = Modifier
-                        .weight(1f)
-                        .focusRequester(requester)
-                        .onFocusChanged {
-                            if (it.isFocused) {
-                                state.focusedBlockId = block.id
-                                state.pendingMarks = null
-                            }
-                        }
-                        .onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace) {
-                                handleBackspaceAtStart()
-                            } else {
-                                false
-                            }
-                        }
-                        .testTag(if (isPrimaryTag) "note_body_input" else "rich_input_$idx")
-
-                    val placeholderText = when {
-                        idx == 0 && state.blocks.size == 1 && plain.isEmpty() -> "Start writing…  ·  [[ to link a note, / for tools"
-                        block.type.isHeading -> "Heading ${block.type.headingLevel}"
-                        block.type == RichMarkdown.BlockType.QUOTE -> "Quote"
-                        block.type.isTask -> "Task"
-                        block.type.isListLike -> "List item"
-                        else -> ""
-                    }
-
-                    @Composable
-                    fun BlockInput(mod: Modifier) {
-                        BasicTextField(
-                            value = TextFieldValue(plain, sel),
-                            onValueChange = ::handleTextEdit,
-                            textStyle = baseStyle,
-                            cursorBrush = SolidColor(primaryColor),
-                            visualTransformation = visual,
-                            keyboardOptions = keyboardOptions,
-                            decorationBox = { inner ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    if (plain.isEmpty() && placeholderText.isNotEmpty()) {
-                                        Text(
-                                            text = placeholderText,
-                                            style = baseStyle,
-                                            color = onSurfaceVariant.copy(alpha = 0.65f),
-                                        )
+                            // Tap directly on a "☐ " or "☑ " prefix to toggle the task in place without disturbing drag selection.
+                            .pointerInput(visualMap.taskPrefixHits, seg.startIndex) {
+                                if (visualMap.taskPrefixHits.isEmpty()) return@pointerInput
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                                    val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
+                                    if (up != null && (up.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                                        val layout = textLayout ?: return@awaitEachGesture
+                                        val offset = layout.getOffsetForPosition(up.position)
+                                        val hit = visualMap.taskPrefixHits.firstOrNull { offset in it.transStart until it.transEnd }
+                                        if (hit != null) {
+                                            state.toggleTaskAt(seg.startIndex + hit.blockIndex)
+                                        }
                                     }
-                                    inner()
                                 }
-                            },
-                            modifier = mod,
-                        )
-                    }
-
-                    when (block.type) {
-                        RichMarkdown.BlockType.QUOTE -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(end = 10.dp, top = 8.dp, bottom = 8.dp)
-                                    .testTag("rich_block_$idx"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(4.dp)
-                                        .fillMaxHeight()
-                                        .background(primaryColor),
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                BlockInput(fieldModifier)
                             }
-                        }
-
-                        RichMarkdown.BlockType.BULLET -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = (block.indent * 18).dp, top = 2.dp, bottom = 2.dp)
-                                    .testTag("rich_block_$idx"),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = primaryColor,
-                                    modifier = Modifier.padding(end = 10.dp),
-                                )
-                                BlockInput(fieldModifier)
-                            }
-                        }
-
-                        RichMarkdown.BlockType.NUMBERED -> {
-                            val num = RichMarkdown.displayNumberAt(state.blocks, idx)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = (block.indent * 18).dp, top = 2.dp, bottom = 2.dp)
-                                    .testTag("rich_block_$idx"),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Text(
-                                    text = "$num.",
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = primaryColor,
-                                    modifier = Modifier.padding(end = 8.dp),
-                                )
-                                BlockInput(fieldModifier)
-                            }
-                        }
-
-                        RichMarkdown.BlockType.TASK_OPEN,
-                        RichMarkdown.BlockType.TASK_DONE -> {
-                            val checked = block.type == RichMarkdown.BlockType.TASK_DONE
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = (block.indent * 18).dp)
-                                    .testTag("rich_block_$idx"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { isDone ->
-                                        val next = state.blocks.toMutableList()
-                                        next[idx] = block.copy(
-                                            type = if (isDone) RichMarkdown.BlockType.TASK_DONE else RichMarkdown.BlockType.TASK_OPEN,
-                                        )
-                                        state.updateBlocks(next)
-                                    },
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .testTag("rich_task_check_$idx"),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                BlockInput(fieldModifier)
-                            }
-                        }
-
-                        else -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = if (block.type.isHeading && idx > 0) 6.dp else 2.dp, bottom = 2.dp)
-                                    .testTag("rich_block_$idx"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                BlockInput(fieldModifier)
-                            }
-                        }
-                    }
+                            .testTag(if (isPrimary) "note_body_input" else "rich_segment_$segIdx"),
+                    )
                 }
             }
         }
 
-        // Tapping empty space below blocks adds or focuses the last paragraph.
+        // Tapping empty space below focuses the end of the last text segment (or adds a trailing paragraph after a table).
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1001,12 +1001,11 @@ fun RichMarkdownEditor(
                 .semantics { contentDescription = "Continue writing" }
                 .clickable {
                     val last = state.blocks.lastOrNull()
-                    if (last != null && last.type == RichMarkdown.BlockType.PARAGRAPH) {
-                        state.focusedBlockId = last.id
-                        state.focusRequest = last.id to last.plainText.length
+                    if (last != null && last.type != RichMarkdown.BlockType.TABLE) {
+                        state.updateBlocks(state.blocks, focusBlockIndex = state.blocks.lastIndex, focusLocalOffset = last.plainText.length)
                     } else {
                         val para = RichMarkdown.RichBlock(type = RichMarkdown.BlockType.PARAGRAPH)
-                        state.updateBlocks(state.blocks + para, focusId = para.id, focusOffset = 0)
+                        state.updateBlocks(state.blocks + para, focusBlockIndex = state.blocks.size, focusLocalOffset = 0)
                     }
                 },
         )
@@ -1365,12 +1364,11 @@ fun RichLinkDialog(
         val t = url.trim()
         when {
             t.isEmpty() -> ""
-            t.startsWith("https://", true) || t.startsWith("http://", true) || t.startsWith("mailto:", true) -> t
-            '@' in t && ' ' !in t -> "mailto:$t"
+            t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true) || t.startsWith("mailto:", ignoreCase = true) -> t
             else -> "https://$t"
         }
     }
-    val valid = RichMarkdown.isSafeLinkUrl(normalizedUrl)
+    val valid = normalizedUrl.isNotEmpty() && RichMarkdown.isSafeLinkUrl(normalizedUrl)
 
     MyKeepModalDialog(
         onDismissRequest = onDismiss,
@@ -1383,8 +1381,7 @@ fun RichLinkDialog(
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it },
-                    label = { Text("Display text") },
-                    placeholder = { Text("Link label") },
+                    label = { Text("Display text (optional)") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()

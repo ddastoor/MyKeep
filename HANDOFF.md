@@ -4,16 +4,21 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.65.0** (added a 1:1 Android & web **Unsaved changes**
-prompt (`Save` / `Discard` / `Keep editing`) whenever leaving **EDIT** mode with unsaved changes
-via Back arrow, Android system back, PC Escape, web backdrop click, or linked-note navigation:
-mid-edit silent autosave was removed so `Discard` never touches local storage or Google Drive sync,
-discarding an unsaved brand-new note removes it cleanly, tapping **READ** or `Ctrl+S` saves
-immediately and triggers automatic Drive sync, and exiting with no unsaved edits closes with zero
-prompt; builds on v1.64.1 full-width multiline checklist editing on mobile, v1.64.0 1:1 Android &
-web **Rich Text ↔ Markdown WYSIWYG Editor**, and v1.63.0 Quick-Peek linked notes, Spending &
-receipt totals, and Reusable text snippets; zero main Kotlin/Vite warnings; full headless Android +
-Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.66.0** (shipped two 1:1 Android & web upgrades together:
+(1) **QR code reconstruction from note photos** — on-device automatic + on-demand + Insights QR
+detection via ML Kit Barcode Scanning + multi-pass ZXing fallback on Android and `BarcodeDetector`
++ multi-pass `jsQR` fallback on web, previewing a crisp reconstructed square QR with plain-language
+UPI/Wi-Fi/URL/vCard summary and one-tap **Insert clean QR** that attaches an uncropped `1024×1024`
+pure black-and-white square PNG with a 4-module white quiet zone, indexes the payload for search,
+and auto-syncs to Google Drive; and (2) **Unified multi-select Rich Text Editor** — upgraded
+Android `RichMarkdownEditor` to a unified contiguous `BasicTextField` with `UnifiedRichVisualTransformation`
++ strictly monotonic `OffsetMapping` and web `RichMarkdownEditor` to a single unified `contentEditable`
+document so native drag-selection, Select All (`Ctrl/Cmd+A`), cross-block Delete/Backspace/Cut/Paste,
+replacement, and multi-block toolbar formatting work seamlessly across headings, bullets, numbered
+lists, tasks, quotes, dividers, and code blocks with zero raw Markdown visible; builds on v1.65.0
+unsaved-changes `Save`/`Discard` prompt, v1.64.1 full-width multiline checklist editing, and v1.64.0
+Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full headless Android + Wear +
+Web + 6-viewport Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

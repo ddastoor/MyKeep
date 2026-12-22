@@ -53,6 +53,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -114,6 +115,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Share
@@ -372,6 +374,7 @@ private fun NoteDetailContent(
     var showTextCleanup by remember(noteId) { mutableStateOf(false) }
     var deepInsightsRequest by remember(noteId) { mutableIntStateOf(0) }
     var pendingDeepRun by remember(noteId) { mutableStateOf(false) }
+    var manualQrScanRequest by remember(noteId) { mutableIntStateOf(0) }
     var showReferencePicker by remember(noteId) { mutableStateOf(false) }
     var referenceNoteId by remember(noteId) { mutableStateOf<String?>(null) }
     var showReferenceInline by remember(noteId) { mutableStateOf(false) }
@@ -1728,11 +1731,28 @@ private fun NoteDetailContent(
                             }
                         }
                     },
+                    onScanQr = { manualQrScanRequest += 1 },
                     onOpenImage = { att ->
                         val idx = currentDetails.attachments.viewableImages().indexOfFirst { it.id == att.id }
                         if (idx >= 0) fullScreenImageIndex = idx
                     },
                 )
+                if (!currentDetails.note.isTrashed) {
+                    com.example.ui.components.QrPhotoDetectorBanner(
+                        attachments = currentDetails.attachments,
+                        manualScanRequest = manualQrScanRequest,
+                        onInsertQr = { payload ->
+                            scope.launch { viewModel.insertReconstructedQr(noteId, payload) }
+                        },
+                        onCopyPayload = { payload ->
+                            copyToClipboard(context, payload)
+                            viewModel.emitMessage("QR text copied")
+                        },
+                        onManualScanResult = { found ->
+                            if (!found) viewModel.emitMessage("No QR code found in these photos")
+                        },
+                    )
+                }
             }
 
             // Title (Strictly Text in READ mode, OutlinedTextField in EDIT mode)
@@ -2201,6 +2221,18 @@ private fun NoteDetailContent(
                 modifier = Modifier.padding(top = 8.dp),
                 hasDeepInsights = aiKeyState.configured && !currentDetails.note.isPrivate && !currentDetails.note.isTrashed,
                 externalOpenRequest = deepInsightsRequest,
+                extraInsights = if (currentDetails.note.isTrashed) null else ({
+                    com.example.ui.components.QrInsightsSection(
+                        attachments = currentDetails.attachments,
+                        onInsertQr = { payload ->
+                            scope.launch { viewModel.insertReconstructedQr(noteId, payload) }
+                        },
+                        onCopyPayload = { payload ->
+                            copyToClipboard(context, payload)
+                            viewModel.emitMessage("QR text copied")
+                        },
+                    )
+                }),
                 deepInsights = {
                     val tagPathOf = { id: String -> com.example.ai.AiTools.tagPath(id, insightTags) }
                     val editable = !currentDetails.note.isTrashed
@@ -3305,6 +3337,7 @@ private fun CrossAppActionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AttachmentsSection(
     attachments: List<AttachmentEntity>,
@@ -3315,28 +3348,48 @@ private fun AttachmentsSection(
     onDeleteAttachment: (String) -> Unit,
     onOpenLink: (String) -> Unit,
     onGrabText: (AttachmentEntity) -> Unit = {},
+    onScanQr: () -> Unit = {},
     onOpenImage: (AttachmentEntity) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
             when (att.type) {
                 AttachmentType.IMAGE, AttachmentType.DRAWING -> {
+                    val isCleanQr = com.example.capture.QrPhotoTools.isCleanQrCaption(att.caption)
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        modifier = if (isCleanQr) {
+                            Modifier
+                                .widthIn(max = 260.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        }
                     ) {
                         if (File(att.localPath).exists()) {
                             AsyncImage(
                                 model = File(att.localPath),
                                 contentDescription = att.caption.ifBlank { att.type },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(190.dp)
-                                    .clickable(onClickLabel = "View full screen") { onOpenImage(att) }
-                                    .testTag("attachment_image_${att.id}"),
+                                contentScale = if (isCleanQr) ContentScale.Fit else ContentScale.Crop,
+                                modifier = if (isCleanQr) {
+                                    Modifier
+                                        .fillMaxSize()
+                                        .padding(8.dp)
+                                        .clickable(onClickLabel = "View full screen") { onOpenImage(att) }
+                                        .testTag("attachment_image_${att.id}")
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(190.dp)
+                                        .clickable(onClickLabel = "View full screen") { onOpenImage(att) }
+                                        .testTag("attachment_image_${att.id}")
+                                },
                             )
                         } else {
                             Box(
@@ -3361,13 +3414,33 @@ private fun AttachmentsSection(
                             }
                         }
                     }
-                    if (File(att.localPath).exists()) {
-                        AssistChip(
-                            onClick = { onGrabText(att) },
-                            label = { Text("Grab image text") },
-                            leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("grab_image_text_${att.id}"),
+                    if (isCleanQr) {
+                        Text(
+                            text = att.caption,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("clean_qr_caption_${att.id}"),
                         )
+                    } else if (File(att.localPath).exists()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AssistChip(
+                                onClick = { onGrabText(att) },
+                                label = { Text("Grab image text") },
+                                leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.testTag("grab_image_text_${att.id}"),
+                            )
+                            if (att.type == AttachmentType.IMAGE) {
+                                AssistChip(
+                                    onClick = onScanQr,
+                                    label = { Text("Scan for QR") },
+                                    leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("scan_qr_button_${att.id}"),
+                                )
+                            }
+                        }
                     }
                 }
                 AttachmentType.VOICE -> {

@@ -3,15 +3,22 @@ import {
   applyLink,
   applyPlainTextDiff,
   blockPlainText,
+  blocksToEditorHtml,
   clearFormatting,
+  clearFormattingAcrossSelection,
+  deleteAcrossSelection,
   detectBlockShortcut,
   displayNumberAt,
+  domEditorToBlocks,
+  extractSelectedPlainText,
   fromMarkdown,
   htmlToMarkdown,
+  indentAcrossSelection,
   insertNoteLink,
   isSafeLinkUrl,
   linkUrlAt,
   makeBlock,
+  marksAcrossSelection,
   marksAt,
   mergeBlocks,
   parseInlineSpans,
@@ -19,7 +26,9 @@ import {
   spansToHtml,
   splitBlock,
   toggleBlockType,
+  toggleBlockTypeAcrossSelection,
   toggleMark,
+  toggleMarkAcrossSelection,
   toMarkdown,
 } from './richMarkdown'
 
@@ -159,5 +168,77 @@ describe('RichMarkdown bidirectional Markdown engine', () => {
     expect(md).toContain('---')
     expect(md).toContain('| Col A | Col B |')
     expect(spansToHtml(parseInlineSpans('**Hi** ==there=='))).toBe('<strong>Hi</strong> <mark>there</mark>')
+  })
+
+  it('supports unified multi-block selection: Select All delete, partial cross-block delete/replace, multi-block formatting, and DOM round-trip', () => {
+    const md = [
+      '# Weekly Plan',
+      '- **Buy** groceries',
+      '- Call mom',
+      '- [ ] File taxes',
+      '> Stay focused',
+      '---',
+      '```ts',
+      'const ok = true',
+      '```',
+    ].join('\n')
+    const blocks = fromMarkdown(md)
+
+    // 1. Unified editor HTML <-> DOM round-trip preserves every block type and inline span!
+    const root = document.createElement('div')
+    root.innerHTML = blocksToEditorHtml(blocks)
+    const roundTripped = domEditorToBlocks(root, blocks)
+    expect(toMarkdown(roundTripped)).toBe(md)
+
+    // 2. Select All + Backspace clears the ENTIRE document (including divider and code block) to empty!
+    const cleared = deleteAcrossSelection(blocks, {
+      startBlock: 0,
+      startOffset: 0,
+      endBlock: blocks.length - 1,
+      endOffset: blockPlainText(blocks[blocks.length - 1]).length,
+    })
+    expect(toMarkdown(cleared.blocks)).toBe('')
+    expect(cleared.caretBlock).toBe(0)
+    expect(cleared.caretOffset).toBe(0)
+
+    // 3. Partial cross-block delete: from middle of H1 ("Weekly ") across Bullet 0 into Bullet 1 ("Call " -> leaves "mom")
+    const partial = deleteAcrossSelection(blocks, {
+      startBlock: 0,
+      startOffset: 7,
+      endBlock: 2,
+      endOffset: 5,
+    })
+    expect(partial.caretBlock).toBe(0)
+    expect(partial.caretOffset).toBe(7)
+    expect(toMarkdown(partial.blocks)).toMatch(/^# Weekly mom\n- \[ ] File taxes\n> Stay focused/)
+
+    // 4. Cross-block replacement with typed character
+    const replaced = deleteAcrossSelection(blocks, {
+      startBlock: 1,
+      startOffset: 4,
+      endBlock: 2,
+      endOffset: 8,
+    }, 'fresh fruit')
+    expect(toMarkdown(replaced.blocks)).toContain('- **Buy** fresh fruit\n- [ ] File taxes')
+
+    // 5. Multi-block Bold, Bullet conversion, Indent, Clear formatting, and selected plain text extraction
+    const range = { startBlock: 2, startOffset: 0, endBlock: 3, endOffset: 10 }
+    expect(extractSelectedPlainText(blocks, range)).toBe('Call mom\nFile taxes')
+    const bolded = toggleMarkAcrossSelection(blocks, range, 'BOLD')
+    expect(toMarkdown(bolded)).toContain('- **Call mom**\n- [ ] **File taxes**')
+    expect(marksAcrossSelection(bolded, range)).toEqual(['BOLD'])
+    const unbolded = toggleMarkAcrossSelection(bolded, range, 'BOLD')
+    expect(toMarkdown(unbolded)).not.toContain('**Call mom**')
+
+    const bulleted = toggleBlockTypeAcrossSelection(blocks, range, 'BULLET')
+    expect(bulleted[2].type).toBe('BULLET')
+    expect(bulleted[3].type).toBe('BULLET')
+    const indented = indentAcrossSelection(bulleted, range, 1)
+    expect(indented[2].indent).toBe(1)
+    expect(indented[3].indent).toBe(1)
+    const clearedFmt = clearFormattingAcrossSelection(bolded, range)
+    expect(clearedFmt[2].type).toBe('PARAGRAPH')
+    expect(clearedFmt[3].type).toBe('PARAGRAPH')
+    expect(toMarkdown(clearedFmt)).not.toContain('**Call mom**')
   })
 })

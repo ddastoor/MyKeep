@@ -209,6 +209,8 @@ fun NoteInsightsPanel(
     externalOpenRequest: Int = 0,
     /** ✨ Deeper insights, shown first when the panel is open (only with an AI key). */
     deepInsights: (@Composable () -> Unit)? = null,
+    /** Additional photo/content insight cards (e.g. reconstructed QR codes from photos). */
+    extraInsights: (@Composable () -> Unit)? = null,
 ) {
     var open by rememberSaveable(details.note.id) { mutableStateOf(false) }
     var handledOpenReq by remember(details.note.id) { mutableIntStateOf(0) }
@@ -246,6 +248,7 @@ fun NoteInsightsPanel(
                 return@Column
             }
             deepInsights?.invoke()
+            extraInsights?.invoke()
             val me = remember(details) { INote.from(details) }
             val inotes = remember(allNotes) { allNotes.map(INote::from) }
             val related = remember(me, inotes, tags) { Insights.related(me, inotes, tags) }

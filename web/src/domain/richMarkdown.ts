@@ -840,3 +840,461 @@ export function htmlToMarkdown(html: string): string {
   const blocks = htmlToBlocks(html)
   return blocks.length ? toMarkdown(blocks) : ''
 }
+
+// ------------------------------------------------------------------ Unified Multi-Block Selection Engine (1:1 with Android)
+
+export interface RichDocRange {
+  startBlock: number
+  startOffset: number
+  endBlock: number
+  endOffset: number
+}
+
+export function normalizeDocRange(blocks: RichBlock[], range: RichDocRange): RichDocRange {
+  if (!blocks.length) return { startBlock: 0, startOffset: 0, endBlock: 0, endOffset: 0 }
+  const maxB = blocks.length - 1
+  let sb = Math.max(0, Math.min(range.startBlock, maxB))
+  let eb = Math.max(0, Math.min(range.endBlock, maxB))
+  let so = Math.max(0, Math.min(range.startOffset, blockPlainText(blocks[sb]).length))
+  let eo = Math.max(0, Math.min(range.endOffset, blockPlainText(blocks[eb]).length))
+  if (sb > eb || (sb === eb && so > eo)) {
+    ;[sb, eb] = [eb, sb]
+    ;[so, eo] = [eo, so]
+  }
+  return { startBlock: sb, startOffset: so, endBlock: eb, endOffset: eo }
+}
+
+const isInlineEditableBlock = (b: RichBlock) => b.type !== 'CODE' && b.type !== 'DIVIDER' && b.type !== 'TABLE'
+
+export function isCollapsedRange(r: RichDocRange): boolean {
+  return r.startBlock === r.endBlock && r.startOffset === r.endOffset
+}
+
+export function extractSelectedPlainText(blocks: RichBlock[], raw: RichDocRange): string {
+  const r = normalizeDocRange(blocks, raw)
+  if (isCollapsedRange(r)) return ''
+  if (r.startBlock === r.endBlock) {
+    return blockPlainText(blocks[r.startBlock]).slice(r.startOffset, r.endOffset)
+  }
+  const parts: string[] = []
+  for (let i = r.startBlock; i <= r.endBlock; i++) {
+    const plain = blockPlainText(blocks[i])
+    if (i === r.startBlock) parts.push(plain.slice(r.startOffset))
+    else if (i === r.endBlock) parts.push(plain.slice(0, r.endOffset))
+    else parts.push(plain)
+  }
+  return parts.join('\n')
+}
+
+export function marksAcrossSelection(blocks: RichBlock[], raw: RichDocRange): InlineMark[] {
+  const r = normalizeDocRange(blocks, raw)
+  const first = blocks[r.startBlock]
+  if (!first) return []
+  if (isCollapsedRange(r)) {
+    return isInlineEditableBlock(first) ? marksAt(first.spans, r.startOffset, r.startOffset) : []
+  }
+  let acc: Set<InlineMark> | null = null
+  for (let i = r.startBlock; i <= r.endBlock; i++) {
+    const b = blocks[i]
+    if (!isInlineEditableBlock(b)) continue
+    const len = blockPlainText(b).length
+    const s = i === r.startBlock ? r.startOffset : 0
+    const e = i === r.endBlock ? r.endOffset : len
+    if (e <= s) continue
+    const cur = new Set<InlineMark>(marksAt(b.spans, s, e))
+    if (acc === null) {
+      acc = cur
+    } else {
+      const next = new Set<InlineMark>()
+      for (const m of acc) if (cur.has(m)) next.add(m)
+      acc = next
+    }
+  }
+  return acc ? sortMarks(acc) : []
+}
+
+export function toggleMarkAcrossSelection(blocks: RichBlock[], raw: RichDocRange, mark: InlineMark): RichBlock[] {
+  const r = normalizeDocRange(blocks, raw)
+  if (isCollapsedRange(r)) return blocks
+  let hasSelected = false
+  let allMarked = true
+  for (let i = r.startBlock; i <= r.endBlock; i++) {
+    const b = blocks[i]
+    if (!isInlineEditableBlock(b)) continue
+    const len = blockPlainText(b).length
+    const s = i === r.startBlock ? r.startOffset : 0
+    const e = i === r.endBlock ? r.endOffset : len
+    if (e <= s) continue
+    const slice = sliceSpans(b.spans, s, e)
+    if (slice.length) {
+      hasSelected = true
+      if (!slice.every((sp) => sp.marks.includes(mark))) allMarked = false
+    }
+  }
+  if (!hasSelected) return blocks
+  return blocks.map((b, i) => {
+    if (i < r.startBlock || i > r.endBlock || !isInlineEditableBlock(b)) return b
+    const len = blockPlainText(b).length
+    const s = i === r.startBlock ? r.startOffset : 0
+    const e = i === r.endBlock ? r.endOffset : len
+    if (e <= s) return b
+    const updated = sliceSpans(b.spans, s, e).map((sp) => ({
+      ...sp,
+      marks: allMarked ? sp.marks.filter((m) => m !== mark) : sortMarks([...sp.marks, mark]),
+    }))
+    return { ...b, spans: normalizeSpans([...sliceSpans(b.spans, 0, s), ...updated, ...sliceSpans(b.spans, e, len)]) }
+  })
+}
+
+export function toggleBlockTypeAcrossSelection(blocks: RichBlock[], raw: RichDocRange, target: BlockType): RichBlock[] {
+  const r = normalizeDocRange(blocks, raw)
+  const editableIndices: number[] = []
+  for (let i = r.startBlock; i <= r.endBlock; i++) {
+    if (isInlineEditableBlock(blocks[i])) editableIndices.push(i)
+  }
+  if (!editableIndices.length) return blocks
+  const allMatch = editableIndices.every((i) => blocks[i].type === target)
+  const desired: BlockType = allMatch ? 'PARAGRAPH' : target
+  return blocks.map((b, i) => {
+    if (!editableIndices.includes(i)) return b
+    return {
+      ...b,
+      type: desired,
+      indent: isListLike(desired) ? Math.min(MAX_INDENT, Math.max(0, b.indent)) : 0,
+    }
+  })
+}
+
+export function indentAcrossSelection(blocks: RichBlock[], raw: RichDocRange, delta: number): RichBlock[] {
+  const r = normalizeDocRange(blocks, raw)
+  return blocks.map((b, i) => {
+    if (i < r.startBlock || i > r.endBlock || !isInlineEditableBlock(b)) return b
+    const nextType: BlockType = isListLike(b.type) ? b.type : delta > 0 ? 'BULLET' : b.type
+    const nextIndent = Math.max(0, Math.min(MAX_INDENT, b.indent + delta))
+    return { ...b, type: nextType, indent: nextIndent }
+  })
+}
+
+export function clearFormattingAcrossSelection(blocks: RichBlock[], raw: RichDocRange): RichBlock[] {
+  const r = normalizeDocRange(blocks, raw)
+  const collapsed = isCollapsedRange(r)
+  return blocks.map((b, i) => {
+    if (i < r.startBlock || i > r.endBlock || !isInlineEditableBlock(b)) return b
+    const len = blockPlainText(b).length
+    const s = i === r.startBlock ? r.startOffset : 0
+    const e = i === r.endBlock ? r.endOffset : len
+    const nextSpans = collapsed ? clearFormatting(b.spans, 0, 0) : clearFormatting(b.spans, s, e)
+    return collapsed || r.startBlock !== r.endBlock
+      ? { ...b, type: 'PARAGRAPH', indent: 0, spans: nextSpans }
+      : { ...b, spans: nextSpans }
+  })
+}
+
+export function deleteAcrossSelection(
+  blocks: RichBlock[],
+  raw: RichDocRange,
+  insertText = '',
+  activeMarks: InlineMark[] | null = null,
+): { blocks: RichBlock[]; caretBlock: number; caretOffset: number } {
+  if (!blocks.length) {
+    const fresh = makeBlock({ type: 'PARAGRAPH', spans: insertText ? [{ text: insertText, marks: activeMarks ?? [] }] : [] })
+    return { blocks: [fresh], caretBlock: 0, caretOffset: insertText.length }
+  }
+  const r = normalizeDocRange(blocks, raw)
+  const lastIdx = blocks.length - 1
+  const lastLen = blockPlainText(blocks[lastIdx]).length
+
+  // Full-document selection (e.g. Ctrl+A -> Backspace/Delete/type) clears everything including tables/dividers/code.
+  const coversAll =
+    r.startBlock === 0 &&
+    r.startOffset === 0 &&
+    r.endBlock === lastIdx &&
+    r.endOffset >= lastLen &&
+    (blocks.length > 1 || blocks[0].type !== 'PARAGRAPH' || !isCollapsedRange(r))
+  if (coversAll) {
+    const fresh = makeBlock({
+      type: 'PARAGRAPH',
+      spans: insertText ? [{ text: insertText, marks: activeMarks ?? [] }] : [],
+    })
+    return { blocks: [fresh], caretBlock: 0, caretOffset: insertText.length }
+  }
+
+  // Single-block selection
+  if (r.startBlock === r.endBlock) {
+    const b = blocks[r.startBlock]
+    if (b.type === 'DIVIDER' || b.type === 'TABLE') {
+      const next = [...blocks]
+      const repl = insertText ? [makeBlock({ type: 'PARAGRAPH', spans: [{ text: insertText, marks: [] }] })] : []
+      next.splice(r.startBlock, 1, ...repl)
+      if (!next.length) {
+        const fresh = makeBlock({ type: 'PARAGRAPH' })
+        return { blocks: [fresh], caretBlock: 0, caretOffset: 0 }
+      }
+      const ci = Math.min(r.startBlock, next.length - 1)
+      return { blocks: next, caretBlock: ci, caretOffset: insertText ? insertText.length : blockPlainText(next[ci]).length }
+    }
+    if (b.type === 'CODE') {
+      const plain = blockPlainText(b)
+      const nextPlain = plain.slice(0, r.startOffset) + insertText + plain.slice(r.endOffset)
+      const next = blocks.map((x, idx) => (idx === r.startBlock ? { ...x, spans: nextPlain ? [{ text: nextPlain, marks: [] }] : [] } : x))
+      return { blocks: next, caretBlock: r.startBlock, caretOffset: r.startOffset + insertText.length }
+    }
+    const len = blockPlainText(b).length
+    const before = sliceSpans(b.spans, 0, r.startOffset)
+    const after = sliceSpans(b.spans, r.endOffset, len)
+    const inherited = spanAtCursor(b.spans, r.startOffset)
+    const mid: RichSpan[] = insertText
+      ? [{ text: insertText, marks: activeMarks ?? inherited?.marks ?? [], linkUrl: inherited?.linkUrl ?? null, noteLink: null }]
+      : []
+    const next = blocks.map((x, idx) => (idx === r.startBlock ? { ...x, spans: normalizeSpans([...before, ...mid, ...after]) } : x))
+    return { blocks: next, caretBlock: r.startBlock, caretOffset: r.startOffset + insertText.length }
+  }
+
+  // Cross-block selection (startBlock < endBlock)
+  const startB = blocks[r.startBlock]
+  const endB = blocks[r.endBlock]
+  const next = [...blocks]
+
+  if (startB.type === 'DIVIDER' || startB.type === 'TABLE') {
+    if (endB.type === 'DIVIDER' || endB.type === 'TABLE') {
+      const repl = insertText ? [makeBlock({ type: 'PARAGRAPH', spans: [{ text: insertText, marks: [] }] })] : []
+      next.splice(r.startBlock, r.endBlock - r.startBlock + 1, ...repl)
+      if (!next.length) {
+        const fresh = makeBlock({ type: 'PARAGRAPH' })
+        return { blocks: [fresh], caretBlock: 0, caretOffset: 0 }
+      }
+      const ci = Math.min(r.startBlock, next.length - 1)
+      return { blocks: next, caretBlock: ci, caretOffset: insertText.length }
+    }
+    const suffix = sliceSpans(endB.spans, r.endOffset, blockPlainText(endB).length)
+    const mid: RichSpan[] = insertText ? [{ text: insertText, marks: activeMarks ?? [] }] : []
+    const merged: RichBlock = { ...endB, spans: normalizeSpans([...mid, ...suffix]) }
+    next.splice(r.startBlock, r.endBlock - r.startBlock + 1, merged)
+    return { blocks: next, caretBlock: r.startBlock, caretOffset: insertText.length }
+  }
+
+  if (startB.type === 'CODE') {
+    const pre = blockPlainText(startB).slice(0, r.startOffset)
+    const suf = endB.type === 'DIVIDER' || endB.type === 'TABLE' ? '' : blockPlainText(endB).slice(r.endOffset)
+    const combined = pre + insertText + suf
+    const merged: RichBlock = { ...startB, spans: combined ? [{ text: combined, marks: [] }] : [] }
+    next.splice(r.startBlock, r.endBlock - r.startBlock + 1, merged)
+    return { blocks: next, caretBlock: r.startBlock, caretOffset: pre.length + insertText.length }
+  }
+
+  // Standard text-editable startBlock merged with remaining suffix of endBlock
+  const prefix = sliceSpans(startB.spans, 0, r.startOffset)
+  const suffix = isInlineEditableBlock(endB)
+    ? sliceSpans(endB.spans, r.endOffset, blockPlainText(endB).length)
+    : endB.type === 'CODE'
+      ? [{ text: blockPlainText(endB).slice(r.endOffset), marks: [] }].filter((s) => s.text.length > 0)
+      : []
+  const inherited = spanAtCursor(startB.spans, r.startOffset)
+  const mid: RichSpan[] = insertText
+    ? [{ text: insertText, marks: activeMarks ?? inherited?.marks ?? [], linkUrl: inherited?.linkUrl ?? null, noteLink: null }]
+    : []
+  const adoptEndType = r.startOffset === 0 && !insertText && suffix.length > 0 && isInlineEditableBlock(endB)
+  const merged: RichBlock = adoptEndType
+    ? { ...endB, id: startB.id, spans: normalizeSpans(suffix) }
+    : { ...startB, spans: normalizeSpans([...prefix, ...mid, ...suffix]) }
+  next.splice(r.startBlock, r.endBlock - r.startBlock + 1, merged)
+  return { blocks: next, caretBlock: r.startBlock, caretOffset: r.startOffset + insertText.length }
+}
+
+// ------------------------------------------------------------------ Unified contentEditable DOM <-> RichBlocks
+
+function renderTableBlockHtml(b: RichBlock, idx: number): string {
+  const headCells = (b.rows[0] ?? []).map((c) => `<th>${spansToHtml(parseInlineSpans(c))}</th>`).join('')
+  const bodyRows = b.rows
+    .slice(1)
+    .map((row) => `<tr>${row.map((c) => `<td>${spansToHtml(parseInlineSpans(c))}</td>`).join('')}</tr>`)
+    .join('')
+  return (
+    `<div class="rich-block rich-table-card" data-block-id="${escHtml(b.id)}" data-block-type="TABLE" data-testid="rich-block-${idx}" contenteditable="false">` +
+    `<div class="rich-table-head">` +
+    `<span class="small muted">Table</span>` +
+    `<div class="row" style="gap:4px">` +
+    `<button type="button" class="btn text sm" data-rich-action="edit-table" data-block-id="${escHtml(b.id)}" data-testid="rich-edit-table-${idx}">Edit table</button>` +
+    `<button type="button" class="icon-btn sm" data-rich-action="remove-block" data-block-id="${escHtml(b.id)}" aria-label="Remove table">×</button>` +
+    `</div></div>` +
+    `<div class="md-table-wrap" data-testid="md-table"><table class="md-table"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>` +
+    `</div>`
+  )
+}
+
+export function blockToEditorHtml(b: RichBlock, idx: number, blocks: RichBlock[]): string {
+  const id = escHtml(b.id)
+  if (b.type === 'DIVIDER') {
+    return (
+      `<div class="rich-block rich-divider-row" data-block-id="${id}" data-block-type="DIVIDER" data-testid="rich-block-${idx}" contenteditable="false">` +
+      `<hr />` +
+      `<button type="button" class="icon-btn sm" data-rich-action="remove-block" data-block-id="${id}" aria-label="Remove divider">×</button>` +
+      `</div>`
+    )
+  }
+  if (b.type === 'TABLE') {
+    return renderTableBlockHtml(b, idx)
+  }
+  if (b.type === 'CODE') {
+    const code = blockPlainText(b)
+    return (
+      `<div class="rich-block rich-code-card" data-block-id="${id}" data-block-type="CODE" data-lang="${escHtml(b.language)}" data-testid="rich-block-${idx}">` +
+      `<div class="rich-code-head" contenteditable="false">` +
+      `<input class="rich-code-lang" data-rich-action="code-lang" data-block-id="${id}" value="${escHtml(b.language)}" placeholder="language (optional)" aria-label="Code language" />` +
+      `<button type="button" class="icon-btn sm" data-rich-action="remove-block" data-block-id="${id}" aria-label="Remove code block">×</button>` +
+      `</div>` +
+      `<pre class="rich-code-pre">${code ? escHtml(code) : '<br>'}</pre>` +
+      `</div>`
+    )
+  }
+  const inner = spansToHtml(b.spans) || '<br>'
+  if (isTask(b.type)) {
+    const done = b.type === 'TASK_DONE'
+    return (
+      `<div class="rich-block rich-list-row rich-task-row" data-block-id="${id}" data-block-type="${b.type}" data-indent="${b.indent}" data-testid="rich-block-${idx}" style="--indent-px:${b.indent * 22}px">` +
+      `<span class="rich-task-box" contenteditable="false">` +
+      `<input type="checkbox" class="rich-task-cb" data-rich-action="toggle-task" data-block-id="${id}" data-testid="rich-task-check-${idx}" aria-label="${done ? 'Mark task open' : 'Mark task done'}"${done ? ' checked' : ''} />` +
+      `</span>` +
+      `<span class="rich-line${done ? ' rich-task-done' : ''}">${inner}</span>` +
+      `</div>`
+    )
+  }
+  if (b.type === 'BULLET') {
+    return `<div class="rich-block rich-list-row rich-bullet rich-line" data-block-id="${id}" data-block-type="BULLET" data-indent="${b.indent}" data-testid="rich-block-${idx}" style="--indent-px:${b.indent * 22}px">${inner}</div>`
+  }
+  if (b.type === 'NUMBERED') {
+    const num = displayNumberAt(blocks, idx)
+    return `<div class="rich-block rich-list-row rich-numbered rich-line" data-block-id="${id}" data-block-type="NUMBERED" data-indent="${b.indent}" data-num="${num}" data-testid="rich-block-${idx}" style="--indent-px:${b.indent * 22}px">${inner}</div>`
+  }
+  if (b.type === 'QUOTE') {
+    return `<div class="rich-block rich-quote rich-quote-text rich-line" data-block-id="${id}" data-block-type="QUOTE" data-testid="rich-block-${idx}">${inner}</div>`
+  }
+  if (isHeading(b.type)) {
+    const level = b.type.slice(1)
+    return `<div class="rich-block rich-para-row rich-line rich-h rich-h${level}" data-block-id="${id}" data-block-type="${b.type}" data-testid="rich-block-${idx}">${inner}</div>`
+  }
+  return `<div class="rich-block rich-para-row rich-line" data-block-id="${id}" data-block-type="PARAGRAPH" data-testid="rich-block-${idx}">${inner}</div>`
+}
+
+export function blocksToEditorHtml(blocks: RichBlock[]): string {
+  const safe = blocks.length ? blocks : [makeBlock({ type: 'PARAGRAPH' })]
+  return safe.map((b, idx) => blockToEditorHtml(b, idx, safe)).join('')
+}
+
+function extractPreCodeText(el: HTMLElement): string {
+  const parts: string[] = []
+  const walk = (n: Node) => {
+    if (n.nodeType === 3) {
+      parts.push((n.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, ''))
+    } else if (n.nodeType === 1) {
+      const tag = (n as HTMLElement).tagName.toLowerCase()
+      if (tag === 'br') parts.push('\n')
+      else {
+        if ((tag === 'div' || tag === 'p') && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
+        for (const c of Array.from(n.childNodes)) walk(c)
+      }
+    }
+  }
+  for (const c of Array.from(el.childNodes)) walk(c)
+  let out = parts.join('')
+  if (out === '\n' && el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') return ''
+  return out
+}
+
+const VALID_BLOCK_TYPES = new Set<BlockType>([
+  'PARAGRAPH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BULLET', 'NUMBERED', 'TASK_OPEN', 'TASK_DONE', 'QUOTE', 'CODE', 'DIVIDER', 'TABLE',
+])
+
+/** Reconstructs canonical RichBlock[] cleanly from any live unified contentEditable root DOM. */
+export function domEditorToBlocks(root: HTMLElement, prevBlocks: RichBlock[]): RichBlock[] {
+  const prevById = new Map(prevBlocks.map((b) => [b.id, b]))
+  const out: RichBlock[] = []
+
+  // If Playwright .fill() or Ctrl+A+typing replaced all block divs with raw text/breaks, parse via fromMarkdown.
+  const hasStructuredBlock = Array.from(root.children).some((c) => c.hasAttribute('data-block-type'))
+  if (!hasStructuredBlock) {
+    const raw = extractPreCodeText(root)
+    return fromMarkdown(raw)
+  }
+
+  for (const child of Array.from(root.childNodes)) {
+    if (child.nodeType === 3) {
+      const txt = (child.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, '')
+      if (txt) out.push(...fromMarkdown(txt))
+      continue
+    }
+    if (child.nodeType !== 1) continue
+    const el = child as HTMLElement
+    const rawType = (el.getAttribute('data-block-type') ?? '') as BlockType
+    const id = el.getAttribute('data-block-id') ?? ''
+    const prev = id ? prevById.get(id) : undefined
+
+    if (!VALID_BLOCK_TYPES.has(rawType)) {
+      // Browser-created <div>/<p>/<br> outside our block attributes
+      const tag = el.tagName.toLowerCase()
+      if (tag === 'br') {
+        out.push(makeBlock({ type: 'PARAGRAPH' }))
+      } else {
+        out.push(makeBlock({ type: 'PARAGRAPH', spans: domInlineToSpans(el) }))
+      }
+      continue
+    }
+
+    if (rawType === 'DIVIDER') {
+      out.push(prev ? { ...prev } : makeBlock({ type: 'DIVIDER' }))
+      continue
+    }
+    if (rawType === 'TABLE') {
+      if (prev && prev.type === 'TABLE') {
+        out.push({ ...prev })
+      } else {
+        const parsed = htmlToBlocks(el.outerHTML).find((b) => b.type === 'TABLE')
+        if (parsed) out.push(parsed)
+      }
+      continue
+    }
+    if (rawType === 'CODE') {
+      const langInput = el.querySelector(':scope > .rich-code-head > .rich-code-lang') as HTMLInputElement | null
+      const pre = el.querySelector(':scope > .rich-code-pre') as HTMLElement | null
+      const lang = (langInput?.value ?? el.getAttribute('data-lang') ?? prev?.language ?? '').replace(/\n/g, '').slice(0, 24)
+      const code = pre ? extractPreCodeText(pre) : ''
+      out.push({
+        id: prev?.id ?? makeBlock({ type: 'CODE' }).id,
+        type: 'CODE',
+        indent: 0,
+        language: lang,
+        rows: [],
+        spans: code ? [{ text: code, marks: [] }] : [],
+      })
+      continue
+    }
+
+    const indent = Math.max(0, Math.min(MAX_INDENT, Number(el.getAttribute('data-indent') ?? '0') || 0))
+    if (rawType === 'TASK_OPEN' || rawType === 'TASK_DONE') {
+      const cb = el.querySelector(':scope > .rich-task-box > input[type="checkbox"]') as HTMLInputElement | null
+      const line = (el.querySelector(':scope > .rich-line') as HTMLElement | null) ?? el
+      const done = cb ? cb.checked : rawType === 'TASK_DONE'
+      out.push({
+        id: prev?.id ?? makeBlock({ type: done ? 'TASK_DONE' : 'TASK_OPEN' }).id,
+        type: done ? 'TASK_DONE' : 'TASK_OPEN',
+        indent,
+        language: '',
+        rows: [],
+        spans: domInlineToSpans(line),
+      })
+      continue
+    }
+
+    // Standard editable inline block (PARAGRAPH, H1..H6, BULLET, NUMBERED, QUOTE)
+    out.push({
+      id: prev?.id ?? makeBlock({ type: rawType }).id,
+      type: rawType,
+      indent: isListLike(rawType) ? indent : 0,
+      language: '',
+      rows: [],
+      spans: domInlineToSpans(el),
+    })
+  }
+
+  return out.length ? out : [makeBlock({ type: 'PARAGRAPH' })]
+}

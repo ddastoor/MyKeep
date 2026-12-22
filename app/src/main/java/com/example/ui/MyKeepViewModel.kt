@@ -1040,6 +1040,39 @@ class MyKeepViewModel(
             }.getOrNull()
         }
 
+    /** Generates a crisp square 1024x1024 QR PNG for [payload] and attaches it to [noteId]. */
+    suspend fun insertReconstructedQr(noteId: String, payload: String): AttachmentEntity? =
+        withContext(Dispatchers.IO) {
+            val clean = payload.trim()
+            if (clean.isEmpty()) return@withContext null
+            val existing = repository.getNoteOnce(noteId)?.attachments.orEmpty()
+            if (com.example.capture.QrPhotoTools.hasMatchingCleanQr(existing, clean)) {
+                emitMessage("Clean square QR is already in this note")
+                return@withContext null
+            }
+            val summary = com.example.capture.QrPhotoTools.describePayload(clean)
+            val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }
+            val file = File(dir, "qr_${UUID.randomUUID().toString().take(8)}.png")
+            val ok = runCatching {
+                com.example.capture.QrPhotoTools.writeCleanSquareQrPng(clean, file, sizePx = 1024)
+            }.getOrDefault(false)
+            if (!ok || !file.exists()) {
+                emitMessage("Couldn't generate clean QR image")
+                return@withContext null
+            }
+            val att = AttachmentEntity(
+                noteId = noteId,
+                type = AttachmentType.IMAGE,
+                localPath = file.absolutePath,
+                caption = summary.caption,
+                mimeType = "image/png",
+                transcript = clean,
+            )
+            repository.addAttachment(att)
+            emitMessage("Clean square QR added to note")
+            att
+        }
+
     /** A file in the attachments folder for the camera to write a new photo into. */
     fun newCameraPhotoFile(): File {
         val dir = File(appContext.filesDir, "attachments").apply { mkdirs() }

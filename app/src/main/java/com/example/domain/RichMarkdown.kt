@@ -783,4 +783,383 @@ object RichMarkdown {
         val indent = if (target.isListLike) block.indent.coerceIn(0, MAX_INDENT) else 0
         return block.copy(type = target, indent = indent)
     }
+
+    // ------------------------------------------------------------------ Unified Multi-Block Document Engine
+
+    data class BlockPlainRange(val blockIndex: Int, val start: Int, val end: Int)
+
+    data class UnifiedEditResult(
+        val blocks: List<RichBlock>,
+        val cursorOffset: Int,
+        val consumedPendingMarks: Boolean,
+    )
+
+    data class TaskPrefixHit(val blockIndex: Int, val transStart: Int, val transEnd: Int)
+
+    data class UnifiedVisualMap(
+        val prefixes: List<String>,
+        val origToTrans: IntArray,
+        val transToOrig: IntArray,
+        val taskPrefixHits: List<TaskPrefixHit>,
+        val transformedLength: Int,
+    )
+
+    /** Joins contiguous non-table blocks into one clean plain-text string (no raw Markdown). */
+    fun unifiedPlainText(blocks: List<RichBlock>): String =
+        blocks.joinToString("\n") { if (it.type == BlockType.DIVIDER) "" else it.plainText }
+
+    /** Computes exact `[start, end]` plain-text offsets for each block in [unifiedPlainText]. */
+    fun unifiedBlockRanges(blocks: List<RichBlock>): List<BlockPlainRange> {
+        val out = ArrayList<BlockPlainRange>(blocks.size)
+        var pos = 0
+        blocks.forEachIndexed { idx, b ->
+            val len = if (b.type == BlockType.DIVIDER) 0 else b.plainText.length
+            out += BlockPlainRange(idx, pos, pos + len)
+            pos += len + 1
+        }
+        return out
+    }
+
+    /** Maps a unified plain-text offset into `(blockIndex, localOffsetWithinBlock)`. */
+    fun resolveUnifiedOffset(ranges: List<BlockPlainRange>, offset: Int): Pair<Int, Int> {
+        if (ranges.isEmpty()) return 0 to 0
+        val clamped = offset.coerceIn(0, ranges.last().end)
+        for (r in ranges) {
+            if (clamped <= r.end) return r.blockIndex to (clamped - r.start).coerceAtLeast(0)
+        }
+        val last = ranges.last()
+        return last.blockIndex to (last.end - last.start)
+    }
+
+    /** Visual prefix rendered before each block inside the unified rich text field. */
+    fun visualPrefixFor(blocks: List<RichBlock>, index: Int): String {
+        val b = blocks[index]
+        val pad = if (b.type.isListLike && b.indent > 0) "  ".repeat(b.indent) else ""
+        return when (b.type) {
+            BlockType.BULLET -> "$pad• "
+            BlockType.NUMBERED -> "$pad${displayNumberAt(blocks, index)}. "
+            BlockType.TASK_OPEN -> "$pad☐ "
+            BlockType.TASK_DONE -> "$pad☑ "
+            BlockType.QUOTE -> "┃ "
+            BlockType.DIVIDER -> "──────────────"
+            else -> ""
+        }
+    }
+
+    /** Builds strictly monotonic, bounds-safe `OffsetMapping` tables for a unified rich segment. */
+    fun buildUnifiedVisualMap(blocks: List<RichBlock>): UnifiedVisualMap {
+        val plain = unifiedPlainText(blocks)
+        val prefixes = blocks.indices.map { visualPrefixFor(blocks, it) }
+        val origToTrans = IntArray(plain.length + 1)
+        val transToOrigList = ArrayList<Int>(plain.length + 64)
+        val taskHits = mutableListOf<TaskPrefixHit>()
+
+        var oPos = 0
+        var tPos = 0
+        blocks.forEachIndexed { idx, b ->
+            val prefix = prefixes[idx]
+            val pStart = tPos
+            repeat(prefix.length) {
+                transToOrigList.add(oPos)
+                tPos++
+            }
+            if (b.type.isTask && prefix.isNotEmpty()) {
+                taskHits += TaskPrefixHit(idx, pStart, tPos)
+            }
+            val textLen = if (b.type == BlockType.DIVIDER) 0 else b.plainText.length
+            for (k in 0 until textLen) {
+                origToTrans[oPos] = tPos
+                transToOrigList.add(oPos)
+                oPos++
+                tPos++
+            }
+            // End-of-block caret sits right after block's last character (or after divider/prefix if empty).
+            origToTrans[oPos] = tPos
+            if (idx < blocks.lastIndex) {
+                // Separator '\n' at oPos -> tPos
+                transToOrigList.add(oPos)
+                oPos++
+                tPos++
+            }
+        }
+        transToOrigList.add(plain.length)
+
+        return UnifiedVisualMap(
+            prefixes = prefixes,
+            origToTrans = origToTrans,
+            transToOrig = transToOrigList.toIntArray(),
+            taskPrefixHits = taskHits,
+            transformedLength = tPos,
+        )
+    }
+
+    /**
+     * Applies any single-block or multi-block text edit (including Select All + Delete, partial
+     * cross-block selection delete/replace, Enter list continuation, Backspace block merge,
+     * live Markdown shortcuts, and multi-line paste) onto [blocks].
+     */
+    fun applyUnifiedEdit(
+        blocks: List<RichBlock>,
+        newPlain: String,
+        newCursor: Int,
+        pendingMarks: Set<InlineMark>? = null,
+    ): UnifiedEditResult {
+        val safeBlocks = if (blocks.isEmpty()) listOf(RichBlock()) else blocks
+        val oldPlain = unifiedPlainText(safeBlocks)
+        val clampedCursor = newCursor.coerceIn(0, newPlain.length)
+        if (oldPlain == newPlain) {
+            return UnifiedEditResult(safeBlocks, clampedCursor, consumedPendingMarks = false)
+        }
+        // Select All + Delete / Backspace clears the entire segment cleanly!
+        if (newPlain.isEmpty()) {
+            return UnifiedEditResult(listOf(RichBlock(type = BlockType.PARAGRAPH)), 0, consumedPendingMarks = true)
+        }
+
+        // Compute minimal diff anchored around cursor so identical trailing substrings don't steal the edit site.
+        val minLen = minOf(oldPlain.length, newPlain.length)
+        var prefix = 0
+        while (prefix < minLen && prefix < clampedCursor && oldPlain[prefix] == newPlain[prefix]) prefix++
+        var suffix = 0
+        val maxSuffix = minOf(minLen - prefix, (newPlain.length - clampedCursor).coerceAtLeast(0))
+        while (suffix < maxSuffix && oldPlain[oldPlain.length - 1 - suffix] == newPlain[newPlain.length - 1 - suffix]) {
+            suffix++
+        }
+        val delStart = prefix
+        val delEnd = oldPlain.length - suffix
+        val inserted = newPlain.substring(prefix, newPlain.length - suffix)
+
+        val ranges = unifiedBlockRanges(safeBlocks)
+        val (firstIdx, localStart) = resolveUnifiedOffset(ranges, delStart)
+        val (lastIdx, localEnd) = resolveUnifiedOffset(ranges, delEnd)
+
+        // Case 1: Single-block edit without newline
+        if (firstIdx == lastIdx && '\n' !in inserted) {
+            val block = safeBlocks[firstIdx]
+            val oldBlockPlain = if (block.type == BlockType.DIVIDER) "" else block.plainText
+            val newBlockPlain = oldBlockPlain.substring(0, localStart) + inserted + oldBlockPlain.substring(localEnd)
+
+            // Live Markdown typing shortcut at the start of a paragraph (e.g. "## ", "- ", "1. ", "[] ", "> ", "---").
+            if (block.type == BlockType.PARAGRAPH && inserted.isNotEmpty()) {
+                val shortcut = detectBlockShortcut(newBlockPlain)
+                if (shortcut != null) {
+                    val next = safeBlocks.toMutableList()
+                    if (shortcut.first == BlockType.DIVIDER) {
+                        val para = RichBlock(type = BlockType.PARAGRAPH)
+                        next[firstIdx] = block.copy(type = BlockType.DIVIDER, spans = emptyList(), indent = 0)
+                        next.add(firstIdx + 1, para)
+                        val newRanges = unifiedBlockRanges(next)
+                        return UnifiedEditResult(next, newRanges[firstIdx + 1].start, consumedPendingMarks = true)
+                    } else {
+                        val restSpans = parseInlineSpans(shortcut.second)
+                        val updated = block.copy(type = shortcut.first, spans = restSpans, indent = 0)
+                        next[firstIdx] = updated
+                        val newRanges = unifiedBlockRanges(next)
+                        val pos = newRanges[firstIdx].start + updated.plainText.length
+                        return UnifiedEditResult(next, pos, consumedPendingMarks = true)
+                    }
+                }
+            }
+
+            val updatedSpans = if (block.type == BlockType.CODE) {
+                if (newBlockPlain.isEmpty()) emptyList() else listOf(RichSpan(newBlockPlain))
+            } else {
+                applyPlainTextDiff(block.spans, oldBlockPlain, newBlockPlain, pendingMarks)
+            }
+            val next = safeBlocks.toMutableList()
+            next[firstIdx] = if (block.type == BlockType.DIVIDER && newBlockPlain.isNotEmpty()) {
+                block.copy(type = BlockType.PARAGRAPH, spans = updatedSpans)
+            } else {
+                block.copy(spans = updatedSpans)
+            }
+            return UnifiedEditResult(next, (delStart + inserted.length).coerceIn(0, newPlain.length), consumedPendingMarks = pendingMarks != null)
+        }
+
+        // Case 2: Pressing Enter inside a single block (no other characters inserted)
+        if (firstIdx == lastIdx && inserted == "\n") {
+            val block = safeBlocks[firstIdx]
+            val next = safeBlocks.toMutableList()
+            if (block.type == BlockType.CODE) {
+                val oldBlockPlain = block.plainText
+                val updated = oldBlockPlain.substring(0, localStart) + "\n" + oldBlockPlain.substring(localEnd)
+                next[firstIdx] = block.copy(spans = listOf(RichSpan(updated)))
+                return UnifiedEditResult(next, delStart + 1, consumedPendingMarks = false)
+            }
+            val trimmedBlock = if (localStart != localEnd) {
+                val before = sliceSpans(block.spans, 0, localStart)
+                val after = sliceSpans(block.spans, localEnd, block.plainText.length)
+                block.copy(spans = normalizeSpans(before + after))
+            } else {
+                block
+            }
+            val split = splitBlock(trimmedBlock, localStart)
+            next.removeAt(firstIdx)
+            next.addAll(firstIdx, split)
+            val newRanges = unifiedBlockRanges(next)
+            val targetIdx = (firstIdx + split.lastIndex).coerceAtMost(newRanges.lastIndex)
+            return UnifiedEditResult(next, newRanges[targetIdx].start, consumedPendingMarks = true)
+        }
+
+        // Case 3: Cross-block delete/replace (e.g. multi-select across headings/bullets + Delete, or Backspace merge)
+        val firstBlock = safeBlocks[firstIdx]
+        val lastBlock = safeBlocks[lastIdx]
+        val beforeSpans = if (firstBlock.type == BlockType.DIVIDER) emptyList() else sliceSpans(firstBlock.spans, 0, localStart)
+        val afterSpans = if (lastBlock.type == BlockType.DIVIDER) emptyList() else sliceSpans(lastBlock.spans, localEnd, lastBlock.plainText.length)
+        val next = safeBlocks.toMutableList()
+
+        // Remove blocks firstIdx..lastIdx
+        for (i in lastIdx downTo firstIdx) next.removeAt(i)
+
+        if ('\n' !in inserted) {
+            val insertedSpans = if (inserted.isEmpty()) emptyList() else listOf(RichSpan(inserted, marks = pendingMarks ?: emptySet()))
+            val mergedSpans = normalizeSpans(beforeSpans + insertedSpans + afterSpans)
+            val keptType = when {
+                firstBlock.type == BlockType.DIVIDER && mergedSpans.isEmpty() -> BlockType.PARAGRAPH
+                firstBlock.type == BlockType.DIVIDER -> lastBlock.type.takeIf { it != BlockType.DIVIDER } ?: BlockType.PARAGRAPH
+                localStart == 0 && beforeSpans.isEmpty() && inserted.isEmpty() && afterSpans.isEmpty() -> BlockType.PARAGRAPH
+                else -> firstBlock.type
+            }
+            val keptIndent = if (keptType.isListLike) firstBlock.indent else 0
+            val mergedBlock = firstBlock.copy(type = keptType, spans = mergedSpans, indent = keptIndent)
+            next.add(firstIdx, mergedBlock)
+            val newRanges = unifiedBlockRanges(next)
+            val caret = (newRanges[firstIdx].start + localStart + inserted.length).coerceIn(0, unifiedPlainText(next).length)
+            return UnifiedEditResult(next, caret, consumedPendingMarks = pendingMarks != null)
+        }
+
+        // Case 4: Multi-line paste / insertion (possibly replacing a multi-block selection)
+        val parsed = fromMarkdown(inserted)
+        val spliced = mutableListOf<RichBlock>()
+        val firstParsed = parsed.first()
+        if (beforeSpans.isNotEmpty() && firstParsed.type == BlockType.PARAGRAPH && firstBlock.type != BlockType.DIVIDER) {
+            spliced += firstBlock.copy(spans = normalizeSpans(beforeSpans + firstParsed.spans))
+            spliced.addAll(parsed.drop(1))
+        } else {
+            if (beforeSpans.isNotEmpty() && firstBlock.type != BlockType.DIVIDER) {
+                spliced += firstBlock.copy(spans = beforeSpans)
+            }
+            spliced.addAll(parsed)
+        }
+        val caretBlockIdxOffset = spliced.lastIndex
+        val caretLocalInLast = spliced.last().plainText.length
+        if (afterSpans.isNotEmpty()) {
+            val tail = spliced.last()
+            if (tail.type == BlockType.PARAGRAPH || tail.type.isEditableText) {
+                spliced[spliced.lastIndex] = tail.copy(spans = normalizeSpans(tail.spans + afterSpans))
+            } else {
+                spliced += RichBlock(type = BlockType.PARAGRAPH, spans = afterSpans)
+            }
+        }
+        next.addAll(firstIdx, spliced)
+        val newRanges = unifiedBlockRanges(next)
+        val targetBlock = (firstIdx + caretBlockIdxOffset).coerceIn(0, newRanges.lastIndex)
+        val caret = (newRanges[targetBlock].start + caretLocalInLast).coerceIn(0, unifiedPlainText(next).length)
+        return UnifiedEditResult(next, caret, consumedPendingMarks = true)
+    }
+
+    /** Toggles an inline [mark] across a single- or multi-block selection `[selStart, selEnd)`. */
+    fun toggleMarkAcrossSelection(
+        blocks: List<RichBlock>,
+        selStart: Int,
+        selEnd: Int,
+        mark: InlineMark,
+    ): List<RichBlock> {
+        val lo = minOf(selStart, selEnd)
+        val hi = maxOf(selStart, selEnd)
+        if (lo >= hi || blocks.isEmpty()) return blocks
+        val ranges = unifiedBlockRanges(blocks)
+        val (firstIdx, _) = resolveUnifiedOffset(ranges, lo)
+        val (lastIdx, _) = resolveUnifiedOffset(ranges, hi)
+
+        // Check whether every non-empty selected editable subrange already carries `mark`.
+        var anyNonEmpty = false
+        var allHaveMark = true
+        for (i in firstIdx..lastIdx) {
+            val b = blocks[i]
+            if (!b.type.isEditableText || b.type == BlockType.CODE) continue
+            val r = ranges[i]
+            val bLo = (lo - r.start).coerceIn(0, b.plainText.length)
+            val bHi = (hi - r.start).coerceIn(0, b.plainText.length)
+            if (bHi > bLo) {
+                anyNonEmpty = true
+                if (mark !in marksAt(b.spans, bLo, bHi)) allHaveMark = false
+            }
+        }
+        if (!anyNonEmpty) return blocks
+
+        return blocks.mapIndexed { i, b ->
+            if (i !in firstIdx..lastIdx || !b.type.isEditableText || b.type == BlockType.CODE) return@mapIndexed b
+            val r = ranges[i]
+            val bLo = (lo - r.start).coerceIn(0, b.plainText.length)
+            val bHi = (hi - r.start).coerceIn(0, b.plainText.length)
+            if (bHi <= bLo) return@mapIndexed b
+            val before = sliceSpans(b.spans, 0, bLo)
+            val middle = sliceSpans(b.spans, bLo, bHi).map { s ->
+                s.copy(marks = if (allHaveMark) s.marks - mark else s.marks + mark)
+            }
+            val after = sliceSpans(b.spans, bHi, b.plainText.length)
+            b.copy(spans = normalizeSpans(before + middle + after))
+        }
+    }
+
+    /** Toggles block type across every block in a selection `[selStart, selEnd]`. */
+    fun toggleBlockTypeAcrossSelection(
+        blocks: List<RichBlock>,
+        selStart: Int,
+        selEnd: Int,
+        target: BlockType,
+    ): List<RichBlock> {
+        if (blocks.isEmpty()) return blocks
+        val ranges = unifiedBlockRanges(blocks)
+        val (firstIdx, _) = resolveUnifiedOffset(ranges, minOf(selStart, selEnd))
+        val (lastIdx, _) = resolveUnifiedOffset(ranges, maxOf(selStart, selEnd))
+        val allAlreadyTarget = (firstIdx..lastIdx).all { blocks[it].type == target }
+        return blocks.mapIndexed { i, b ->
+            if (i !in firstIdx..lastIdx || !b.type.isEditableText) return@mapIndexed b
+            if (allAlreadyTarget) b.copy(type = BlockType.PARAGRAPH, indent = 0)
+            else b.copy(type = target, indent = if (target.isListLike) b.indent.coerceIn(0, MAX_INDENT) else 0)
+        }
+    }
+
+    /** Indents or outdents every block in a selection `[selStart, selEnd]`. */
+    fun indentAcrossSelection(
+        blocks: List<RichBlock>,
+        selStart: Int,
+        selEnd: Int,
+        delta: Int,
+    ): List<RichBlock> {
+        if (blocks.isEmpty()) return blocks
+        val ranges = unifiedBlockRanges(blocks)
+        val (firstIdx, _) = resolveUnifiedOffset(ranges, minOf(selStart, selEnd))
+        val (lastIdx, _) = resolveUnifiedOffset(ranges, maxOf(selStart, selEnd))
+        return blocks.mapIndexed { i, b ->
+            if (i !in firstIdx..lastIdx || !b.type.isEditableText || b.type == BlockType.CODE) return@mapIndexed b
+            val nextType = if (b.type.isListLike) b.type else if (delta > 0) BlockType.BULLET else b.type
+            val nextIndent = (b.indent + delta).coerceIn(0, MAX_INDENT)
+            b.copy(type = nextType, indent = nextIndent)
+        }
+    }
+
+    /** Clears inline formatting (and block formatting on full/collapsed blocks) across `[selStart, selEnd]`. */
+    fun clearFormattingAcrossSelection(
+        blocks: List<RichBlock>,
+        selStart: Int,
+        selEnd: Int,
+    ): List<RichBlock> {
+        if (blocks.isEmpty()) return blocks
+        val lo = minOf(selStart, selEnd)
+        val hi = maxOf(selStart, selEnd)
+        val ranges = unifiedBlockRanges(blocks)
+        val (firstIdx, _) = resolveUnifiedOffset(ranges, lo)
+        val (lastIdx, _) = resolveUnifiedOffset(ranges, hi)
+        return blocks.mapIndexed { i, b ->
+            if (i !in firstIdx..lastIdx || !b.type.isEditableText) return@mapIndexed b
+            val r = ranges[i]
+            val bLo = (lo - r.start).coerceIn(0, b.plainText.length)
+            val bHi = (hi - r.start).coerceIn(0, b.plainText.length)
+            val clearedSpans = clearFormatting(b.spans, bLo, bHi)
+            val resetBlock = lo == hi || (bLo == 0 && bHi == b.plainText.length)
+            if (resetBlock) b.copy(type = BlockType.PARAGRAPH, indent = 0, spans = clearedSpans)
+            else b.copy(spans = clearedSpans)
+        }
+    }
 }

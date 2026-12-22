@@ -1,8 +1,10 @@
-// WYSIWYG Rich-Text Markdown Editor for Web, mirrored 1:1 with Android's RichMarkdownEditor.kt.
-// Every edit automatically serializes to clean canonical Markdown in Note.body.
+// Unified WYSIWYG Rich-Text Markdown Editor for Web, mirrored 1:1 with Android's RichMarkdownEditor.kt.
+// Uses a SINGLE contentEditable document surface so native drag-selection, Select All (Ctrl/Cmd+A),
+// cross-block Delete/Backspace/Cut/Paste, and multi-block formatting work seamlessly across all blocks,
+// while automatically serializing to clean canonical Markdown in Note.body.
 import {
   forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
-  type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent,
+  type ClipboardEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
 } from 'react'
 import * as store from '../store'
 import { type Note } from '../model'
@@ -10,15 +12,15 @@ import { activeLinkQuery, linkedTitleKeys, linkSuggestions, normalizeTitle, note
 import { applySlash, formatDay, matchSlash, slashQuery, type SlashCommand } from '../domain/capture'
 import { blankTable } from '../domain/editing'
 import {
-  applyLink, applyPlainTextDiff, blockPlainText, clearFormatting, detectBlockShortcut, displayNumberAt,
-  domInlineToSpans, fromMarkdown, htmlToBlocks, insertNoteLink, isHeading, isListLike, isSafeLinkUrl,
-  isTask, linkUrlAt, makeBlock, marksAt, MAX_INDENT, mergeBlocks, normalizeSpans, parseInlineSpans,
-  sliceSpans, spansToHtml, splitBlock, toggleBlockType, toggleMark, toMarkdown,
-  type BlockType, type InlineMark, type RichBlock,
+  applyLink, applyPlainTextDiff, blockPlainText, blocksToEditorHtml, clearFormattingAcrossSelection,
+  deleteAcrossSelection, detectBlockShortcut, domEditorToBlocks, extractSelectedPlainText, fromMarkdown,
+  htmlToBlocks, indentAcrossSelection, insertNoteLink, isCollapsedRange, isListLike, isSafeLinkUrl,
+  linkUrlAt, makeBlock, marksAcrossSelection, mergeBlocks, normalizeDocRange, normalizeSpans,
+  parseInlineSpans, sliceSpans, splitBlock, toggleBlockTypeAcrossSelection, toggleMarkAcrossSelection,
+  toMarkdown, type BlockType, type InlineMark, type RichBlock, type RichDocRange,
 } from '../domain/richMarkdown'
 import { Dialog } from './common'
 import { Icon } from './Icon'
-import { Inline } from './Markdown'
 import { SlashSnippetDialog } from './knowledgeTools'
 
 export interface RichToolbarState {
@@ -42,170 +44,195 @@ export interface RichEditorHandle {
   getSelectionInfo: () => { start: number; end: number; text: string } | null
 }
 
-// ------------------------------------------------------------------ DOM plain-text selection helpers
+// ------------------------------------------------------------------ Unified DOM selection helpers
 
-function extractEditableText(el: HTMLElement): string {
-  const parts: string[] = []
+function getBlockElements(docEl: HTMLElement): HTMLElement[] {
+  return Array.from(docEl.children).filter((c): c is HTMLElement => c instanceof HTMLElement && c.hasAttribute('data-block-type'))
+}
+
+function getBlockEditableRoot(blockEl: HTMLElement): HTMLElement | null {
+  const t = blockEl.getAttribute('data-block-type')
+  if (t === 'DIVIDER' || t === 'TABLE') return null
+  if (t === 'TASK_OPEN' || t === 'TASK_DONE') {
+    return (blockEl.querySelector(':scope > .rich-line') as HTMLElement | null) ?? blockEl
+  }
+  if (t === 'CODE') {
+    return (blockEl.querySelector(':scope > .rich-code-pre') as HTMLElement | null) ?? blockEl
+  }
+  return blockEl
+}
+
+function measureOffsetInRoot(editRoot: HTMLElement, container: Node, offset: number, isCode: boolean): number {
+  if (!editRoot.contains(container)) return 0
+  let total = 0
+  let done = false
+
   const walk = (node: Node) => {
+    if (done) return
+    if (node === container) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const raw = (node.textContent ?? '').slice(0, offset).replace(/\u00a0/g, ' ').replace(/\u200b/g, '')
+        total += raw.length
+        done = true
+        return
+      }
+      const children = Array.from(node.childNodes)
+      for (let i = 0; i < Math.min(offset, children.length); i++) {
+        walk(children[i])
+        if (done) return
+      }
+      done = true
+      return
+    }
     if (node.nodeType === Node.TEXT_NODE) {
-      parts.push((node.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, ''))
+      total += (node.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, '').length
       return
     }
-    if (node.nodeType !== Node.ELEMENT_NODE) return
-    const tag = (node as HTMLElement).tagName.toLowerCase()
-    if (tag === 'br') {
-      parts.push('\n')
-      return
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement
+      const tag = el.tagName.toLowerCase()
+      if (tag === 'br') {
+        if (isCode && !(el.parentNode === editRoot && editRoot.childNodes.length === 1)) total += 1
+        return
+      }
+      for (const child of Array.from(node.childNodes)) {
+        walk(child)
+        if (done) return
+      }
     }
-    const isBlock = tag === 'div' || tag === 'p' || tag === 'li'
-    if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
-      parts.push('\n')
-    }
-    const beforeLen = parts.length
-    for (const child of Array.from(node.childNodes)) walk(child)
-    if (isBlock && parts.length === beforeLen) parts.push('\n')
   }
-  for (const child of Array.from(el.childNodes)) walk(child)
-  const out = parts.join('')
-  if (out === '\n' && el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') return ''
-  return out
+
+  walk(editRoot)
+  return total
 }
 
-function getBlockSelection(el: HTMLElement): { start: number; end: number } | null {
+function getDocSelection(docEl: HTMLElement, blocks: RichBlock[]): RichDocRange | null {
   const sel = window.getSelection()
-  if (!sel || sel.rangeCount === 0) return null
+  if (!sel || sel.rangeCount === 0 || !blocks.length) return null
   const range = sel.getRangeAt(0)
-  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return null
-  const rStart = document.createRange()
-  rStart.selectNodeContents(el)
-  rStart.setEnd(range.startContainer, range.startOffset)
-  const rEnd = document.createRange()
-  rEnd.selectNodeContents(el)
-  rEnd.setEnd(range.endContainer, range.endOffset)
-  const start = rStart.toString().length
-  const end = rEnd.toString().length
-  return { start: Math.min(start, end), end: Math.max(start, end) }
+  if (!docEl.contains(range.startContainer) || !docEl.contains(range.endContainer)) return null
+
+  const blockEls = getBlockElements(docEl)
+  if (!blockEls.length) {
+    // Unstructured DOM (e.g. immediately after Playwright .fill())
+    const len = blockPlainText(blocks[blocks.length - 1]).length
+    return { startBlock: blocks.length - 1, startOffset: len, endBlock: blocks.length - 1, endOffset: len }
+  }
+
+  const resolvePoint = (container: Node, offset: number, isEnd: boolean): { block: number; offset: number } => {
+    if (container === docEl) {
+      if (offset <= 0) return { block: 0, offset: 0 }
+      if (offset >= docEl.childNodes.length) {
+        const lastIdx = Math.min(blocks.length - 1, blockEls.length - 1)
+        return { block: lastIdx, offset: blockPlainText(blocks[lastIdx]).length }
+      }
+      const targetNode = docEl.childNodes[offset]
+      const bi = blockEls.indexOf(targetNode as HTMLElement)
+      if (bi >= 0 && bi < blocks.length) return { block: bi, offset: 0 }
+      const lastIdx = Math.min(blocks.length - 1, Math.max(0, offset - 1))
+      return { block: lastIdx, offset: blockPlainText(blocks[lastIdx]).length }
+    }
+
+    let cur: Node | null = container
+    while (cur && cur.parentNode !== docEl) cur = cur.parentNode
+    const bi = cur ? blockEls.indexOf(cur as HTMLElement) : -1
+    if (bi < 0 || bi >= blocks.length) {
+      return isEnd
+        ? { block: blocks.length - 1, offset: blockPlainText(blocks[blocks.length - 1]).length }
+        : { block: 0, offset: 0 }
+    }
+
+    const bEl = blockEls[bi]
+    const b = blocks[bi]
+    const plainLen = blockPlainText(b).length
+    const editRoot = getBlockEditableRoot(bEl)
+    if (!editRoot) {
+      return { block: bi, offset: isEnd ? plainLen : 0 }
+    }
+    if (editRoot.contains(container)) {
+      const m = measureOffsetInRoot(editRoot, container, offset, b.type === 'CODE')
+      return { block: bi, offset: Math.max(0, Math.min(m, plainLen)) }
+    }
+    // Container is inside blockEl outside editRoot (e.g. task box or code head)
+    const cmp = editRoot.compareDocumentPosition(container)
+    if (cmp & Node.DOCUMENT_POSITION_PRECEDING) return { block: bi, offset: 0 }
+    return { block: bi, offset: plainLen }
+  }
+
+  const s = resolvePoint(range.startContainer, range.startOffset, false)
+  const e = resolvePoint(range.endContainer, range.endOffset, true)
+  return normalizeDocRange(blocks, { startBlock: s.block, startOffset: s.offset, endBlock: e.block, endOffset: e.offset })
 }
 
-function setBlockSelection(el: HTMLElement, start: number, end = start) {
-  const sel = window.getSelection()
-  if (!sel) return
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-  let node: Node | null = walker.nextNode()
+function locateOffsetInRoot(editRoot: HTMLElement, target: number, isCode: boolean): { node: Node; offset: number } {
   let pos = 0
-  let startNode: Node = el
-  let startOff = 0
-  let endNode: Node = el
-  let endOff = el.childNodes.length
-  let foundStart = false
-  let foundEnd = false
+  let result: { node: Node; offset: number } | null = null
+  let lastText: { node: Text; len: number } | null = null
 
-  while (node) {
-    const len = node.textContent?.length ?? 0
-    if (!foundStart && start <= pos + len) {
-      startNode = node
-      startOff = Math.max(0, start - pos)
-      foundStart = true
+  const walk = (node: Node) => {
+    if (result) return
+    if (node.nodeType === Node.TEXT_NODE) {
+      const len = (node.textContent ?? '').length
+      lastText = { node: node as Text, len }
+      if (target <= pos + len) {
+        result = { node, offset: Math.max(0, target - pos) }
+        return
+      }
+      pos += len
+      return
     }
-    if (!foundEnd && end <= pos + len) {
-      endNode = node
-      endOff = Math.max(0, end - pos)
-      foundEnd = true
-      break
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = (node as HTMLElement).tagName.toLowerCase()
+      if (tag === 'br') {
+        if (isCode) {
+          if (target <= pos) {
+            const idx = Array.from(node.parentNode?.childNodes ?? []).indexOf(node as ChildNode)
+            result = { node: node.parentNode ?? editRoot, offset: Math.max(0, idx) }
+            return
+          }
+          pos += 1
+        }
+        return
+      }
+      for (const child of Array.from(node.childNodes)) {
+        walk(child)
+        if (result) return
+      }
     }
-    pos += len
-    node = walker.nextNode()
   }
-  if (!foundStart) {
-    startNode = el
-    startOff = el.childNodes.length
-  }
-  if (!foundEnd) {
-    endNode = el
-    endOff = el.childNodes.length
-  }
-  const range = document.createRange()
-  try {
-    range.setStart(startNode, startOff)
-    range.setEnd(endNode, endOff)
-    sel.removeAllRanges()
-    sel.addRange(range)
-  } catch { /* element may not be mounted yet */ }
+
+  walk(editRoot)
+  if (result) return result
+  if (lastText) return { node: (lastText as { node: Text; len: number }).node, offset: (lastText as { node: Text; len: number }).len }
+  return { node: editRoot, offset: 0 }
 }
 
-// ------------------------------------------------------------------ Editable Inline Block
+function setDocSelection(docEl: HTMLElement, blocks: RichBlock[], raw: RichDocRange) {
+  const sel = window.getSelection()
+  if (!sel || !blocks.length) return
+  const r = normalizeDocRange(blocks, raw)
+  const blockEls = getBlockElements(docEl)
+  if (!blockEls.length) return
 
-function RichEditableLine({
-  block,
-  placeholder,
-  isPrimary,
-  spellCheck,
-  autoCapitalize,
-  blockIndex,
-  onRegisterEl,
-  onFocus,
-  onInput,
-  onSelectChange,
-  onKeyDown,
-  onPaste,
-}: {
-  block: RichBlock
-  placeholder: string
-  isPrimary: boolean
-  spellCheck: boolean
-  autoCapitalize: string
-  blockIndex: number
-  onRegisterEl: (id: string, el: HTMLElement | null) => void
-  onFocus: () => void
-  onInput: (el: HTMLElement) => void
-  onSelectChange: (el: HTMLElement) => void
-  onKeyDown: (e: ReactKeyboardEvent<HTMLElement>, el: HTMLElement) => void
-  onPaste: (e: ClipboardEvent<HTMLElement>, el: HTMLElement) => void
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const html = useMemo(() => spansToHtml(block.spans), [block.spans])
+  const sEl = blockEls[Math.min(r.startBlock, blockEls.length - 1)]
+  const eEl = blockEls[Math.min(r.endBlock, blockEls.length - 1)]
+  const sRoot = getBlockEditableRoot(sEl)
+  const eRoot = getBlockEditableRoot(eEl)
 
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    onRegisterEl(block.id, el)
-    if (el.dataset.lastHtml !== html) {
-      const prevSel = document.activeElement === el ? getBlockSelection(el) : null
-      el.innerHTML = html
-      el.dataset.lastHtml = html
-      if (prevSel) setBlockSelection(el, prevSel.start, prevSel.end)
-    }
-    return () => onRegisterEl(block.id, null)
-  }, [block.id, html, onRegisterEl])
+  const startPt = sRoot
+    ? locateOffsetInRoot(sRoot, r.startOffset, blocks[r.startBlock]?.type === 'CODE')
+    : { node: docEl, offset: Math.min(r.startBlock, docEl.childNodes.length) }
+  const endPt = eRoot
+    ? locateOffsetInRoot(eRoot, r.endOffset, blocks[r.endBlock]?.type === 'CODE')
+    : { node: docEl, offset: Math.min(r.endBlock + 1, docEl.childNodes.length) }
 
-  const cls = [
-    'rich-line',
-    isHeading(block.type) ? `rich-h rich-h${block.type.slice(1)}` : '',
-    block.type === 'QUOTE' ? 'rich-quote-text' : '',
-    block.type === 'TASK_DONE' ? 'rich-task-done' : '',
-  ].filter(Boolean).join(' ')
-
-  return (
-    <div
-      ref={ref}
-      contentEditable
-      suppressContentEditableWarning
-      role="textbox"
-      aria-multiline="true"
-      aria-label={isPrimary ? 'Note text' : `Paragraph ${blockIndex + 1}`}
-      spellCheck={spellCheck}
-      autoCapitalize={autoCapitalize}
-      data-placeholder={placeholder}
-      data-testid={isPrimary ? 'editor-body' : `rich-input-${blockIndex}`}
-      className={cls}
-      onFocus={onFocus}
-      onInput={(e) => onInput(e.currentTarget)}
-      onKeyUp={(e) => onSelectChange(e.currentTarget)}
-      onMouseUp={(e) => onSelectChange(e.currentTarget)}
-      onKeyDown={(e) => onKeyDown(e, e.currentTarget)}
-      onPaste={(e) => onPaste(e, e.currentTarget)}
-    />
-  )
+  const domRange = document.createRange()
+  try {
+    domRange.setStart(startPt.node, startPt.offset)
+    domRange.setEnd(endPt.node, endPt.offset)
+    sel.removeAllRanges()
+    sel.addRange(domRange)
+  } catch { /* element may be detached during unmount */ }
 }
 
 // ------------------------------------------------------------------ RichMarkdownEditor
@@ -224,29 +251,54 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
   ref,
 ) {
   const [blocks, setBlocks] = useState<RichBlock[]>(() => fromMarkdown(value))
-  const [focusedId, setFocusedId] = useState<string>(() => blocks[0]?.id ?? '')
+  const [docRange, setDocRange] = useState<RichDocRange>({ startBlock: 0, startOffset: 0, endBlock: 0, endOffset: 0 })
   const [pendingMarks, setPendingMarks] = useState<InlineMark[] | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissedAt, setSlashDismissedAt] = useState(-1)
   const [showTemplates, setShowTemplates] = useState(false)
   const [showSnippets, setShowSnippets] = useState(false)
-  const [cursorInfo, setCursorInfo] = useState<{ blockId: string; start: number; end: number }>({ blockId: '', start: 0, end: 0 })
 
+  const docRef = useRef<HTMLDivElement>(null)
   const blocksRef = useRef(blocks)
   blocksRef.current = blocks
-  const focusedIdRef = useRef(focusedId)
-  focusedIdRef.current = focusedId
+  const rangeRef = useRef<RichDocRange>(docRange)
+  rangeRef.current = docRange
   const pendingMarksRef = useRef(pendingMarks)
   pendingMarksRef.current = pendingMarks
   const emittedQueueRef = useRef<string[]>([value])
-  const elMapRef = useRef<Map<string, HTMLElement>>(new Map())
-  const pendingFocusRef = useRef<{ id: string; start: number; end?: number } | null>(null)
+  const lastHtmlRef = useRef<string>('')
 
   const templates = store.useStore((s) => s.templates)
 
-  // Re-parse only when truly external edits mutate value (undo/redo, AI, Quick Math, Focus log, Text Cleanup).
-  // Keeping a short queue of emitted values prevents fast concurrent keystrokes from mistaking our own
-  // slightly-earlier emitted Markdown for an external edit and unmounting the focused block.
+  const applyDomSync = useCallback((nextBlocks: RichBlock[], nextRange?: RichDocRange | null, focusDoc = false) => {
+    const el = docRef.current
+    if (!el) return
+    const html = blocksToEditorHtml(nextBlocks)
+    if (el.innerHTML !== html) {
+      el.innerHTML = html
+    }
+    lastHtmlRef.current = html
+    if (focusDoc && document.activeElement !== el) {
+      el.focus()
+    }
+    if (nextRange && (focusDoc || document.activeElement === el)) {
+      setDocSelection(el, nextBlocks, nextRange)
+    }
+  }, [])
+
+  // Initial mount DOM hydration
+  useLayoutEffect(() => {
+    const el = docRef.current
+    if (!el) return
+    const html = blocksToEditorHtml(blocksRef.current)
+    if (lastHtmlRef.current !== html) {
+      el.innerHTML = html
+      lastHtmlRef.current = html
+    }
+  }, [])
+
+  // Re-parse only when truly external edits mutate `value` (undo/redo, AI, Quick Math, Focus log, Text Cleanup).
+  // Bounded queue of recently emitted values prevents rapid concurrent keystrokes from triggering spurious resets.
   useEffect(() => {
     const hit = emittedQueueRef.current.lastIndexOf(value)
     if (hit >= 0) {
@@ -255,171 +307,184 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
     }
     emittedQueueRef.current = [value]
     const parsed = fromMarkdown(value)
+    blocksRef.current = parsed
     setBlocks(parsed)
-    if (!parsed.some((b) => b.id === focusedIdRef.current)) {
-      setFocusedId(parsed[0]?.id ?? '')
+    const lastIdx = parsed.length - 1
+    const endRange: RichDocRange = {
+      startBlock: lastIdx,
+      startOffset: blockPlainText(parsed[lastIdx]).length,
+      endBlock: lastIdx,
+      endOffset: blockPlainText(parsed[lastIdx]).length,
     }
+    rangeRef.current = endRange
+    setDocRange(endRange)
     setPendingMarks(null)
-  }, [value])
+    applyDomSync(parsed, endRange, false)
+  }, [value, applyDomSync])
 
-  const registerEl = useCallback((id: string, el: HTMLElement | null) => {
-    if (el) elMapRef.current.set(id, el)
-    else elMapRef.current.delete(id)
-  }, [])
-
-  // Honor pending focus/selection restoration after React renders block changes.
-  useLayoutEffect(() => {
-    const req = pendingFocusRef.current
-    if (!req) return
-    const el = elMapRef.current.get(req.id)
-    if (!el) return
-    pendingFocusRef.current = null
-    el.focus()
-    if (el instanceof HTMLTextAreaElement) {
-      el.setSelectionRange(req.start, req.end ?? req.start)
-    } else {
-      setBlockSelection(el, req.start, req.end ?? req.start)
-    }
-    setCursorInfo({ blockId: req.id, start: req.start, end: req.end ?? req.start })
-  }, [blocks, focusedId])
-
-  const commitBlocks = useCallback((next: RichBlock[], focus?: { id: string; start: number; end?: number }, group = true) => {
+  const commitBlocks = useCallback((
+    next: RichBlock[],
+    nextRange?: RichDocRange | null,
+    group = true,
+    forceDomSync = true,
+    focusDoc = true,
+  ) => {
     const safe = next.length ? next : [makeBlock({ type: 'PARAGRAPH' })]
+    const normRange = nextRange
+      ? normalizeDocRange(safe, nextRange)
+      : normalizeDocRange(safe, rangeRef.current)
     blocksRef.current = safe
+    rangeRef.current = normRange
     setBlocks(safe)
-    if (focus) {
-      focusedIdRef.current = focus.id
-      setFocusedId(focus.id)
-      pendingFocusRef.current = focus
-      setCursorInfo({ blockId: focus.id, start: focus.start, end: focus.end ?? focus.start })
-    } else if (!safe.some((b) => b.id === focusedIdRef.current)) {
-      focusedIdRef.current = safe[0].id
-      setFocusedId(safe[0].id)
+    setDocRange(normRange)
+    if (forceDomSync) {
+      applyDomSync(safe, normRange, focusDoc)
+    } else {
+      lastHtmlRef.current = blocksToEditorHtml(safe)
     }
     const md = toMarkdown(safe)
     emittedQueueRef.current.push(md)
     if (emittedQueueRef.current.length > 32) emittedQueueRef.current.shift()
     onChange(md, group)
-  }, [onChange])
+  }, [applyDomSync, onChange])
 
-  const activeBlockIndex = useCallback(() => {
-    const idx = blocksRef.current.findIndex((b) => b.id === focusedIdRef.current)
-    return idx >= 0 ? idx : 0
+  const readCurrentRange = useCallback((): RichDocRange => {
+    const el = docRef.current
+    if (el) {
+      const live = getDocSelection(el, blocksRef.current)
+      if (live) {
+        rangeRef.current = live
+        return live
+      }
+    }
+    return normalizeDocRange(blocksRef.current, rangeRef.current)
   }, [])
 
-  const readActiveSelection = useCallback(() => {
-    const idx = activeBlockIndex()
-    const block = blocksRef.current[idx]
-    if (!block) return { idx: 0, block: makeBlock(), start: 0, end: 0, el: null as HTMLElement | null }
-    const el = elMapRef.current.get(block.id) ?? null
-    const plainLen = blockPlainText(block).length
-    let sel = el && !(el instanceof HTMLTextAreaElement) ? getBlockSelection(el) : null
-    if (!sel && el instanceof HTMLTextAreaElement) {
-      sel = { start: el.selectionStart, end: el.selectionEnd }
-    }
-    if (!sel) {
-      sel = cursorInfo.blockId === block.id
-        ? { start: Math.min(cursorInfo.start, plainLen), end: Math.min(cursorInfo.end, plainLen) }
-        : { start: plainLen, end: plainLen }
-    }
-    return { idx, block, start: Math.min(sel.start, plainLen), end: Math.min(sel.end, plainLen), el }
-  }, [activeBlockIndex, cursorInfo])
-
-  // Notify parent toolbar of active block type & inline marks.
+  // Attach native `change` listener on docRef so checkboxes injected via innerHTML always notify React reliably.
   useEffect(() => {
-    const idx = blocks.findIndex((b) => b.id === focusedId)
-    const b = blocks[idx >= 0 ? idx : 0] ?? makeBlock()
-    const isCodeOrSpecial = b.type === 'CODE' || b.type === 'DIVIDER' || b.type === 'TABLE'
-    const start = cursorInfo.blockId === b.id ? cursorInfo.start : blockPlainText(b).length
-    const end = cursorInfo.blockId === b.id ? cursorInfo.end : start
-    const activeMarks = isCodeOrSpecial ? [] : (pendingMarks ?? marksAt(b.spans, start, end))
-    const activeLinkUrl = isCodeOrSpecial ? null : linkUrlAt(b.spans, start, end)
-    const plain = blockPlainText(b)
-    const selectedText = end > start ? plain.slice(start, end) : ''
-    onToolbarState({ activeType: b.type, activeMarks, activeLinkUrl, selectedText })
-  }, [blocks, focusedId, cursorInfo, pendingMarks, onToolbarState])
+    const el = docRef.current
+    if (!el) return
+    const onNativeChange = (ev: Event) => {
+      const target = ev.target as HTMLElement | null
+      if (!target || target.getAttribute('data-rich-action') !== 'toggle-task') return
+      const blockId = target.getAttribute('data-block-id')
+      const checked = (target as HTMLInputElement).checked
+      const nextType: BlockType = checked ? 'TASK_DONE' : 'TASK_OPEN'
+      const next = blocksRef.current.map((b) => (b.id === blockId ? { ...b, type: nextType } : b))
+      commitBlocks(next, undefined, false, true, false)
+    }
+    el.addEventListener('change', onNativeChange)
+    return () => el.removeEventListener('change', onNativeChange)
+  }, [commitBlocks])
 
-  // Track browser selection changes cleanly inside rich blocks.
+  // Track browser selection changes anywhere inside the unified contentEditable document.
   useEffect(() => {
     const onSelChange = () => {
-      const b = blocksRef.current[activeBlockIndex()]
-      if (!b) return
-      const el = elMapRef.current.get(b.id)
-      if (!el || el instanceof HTMLTextAreaElement || document.activeElement !== el) return
-      const sel = getBlockSelection(el)
-      if (sel) {
-        setCursorInfo((prev) => (prev.blockId === b.id && prev.start === sel.start && prev.end === sel.end ? prev : { blockId: b.id, start: sel.start, end: sel.end }))
+      const el = docRef.current
+      if (!el) return
+      const live = getDocSelection(el, blocksRef.current)
+      if (!live) return
+      const prev = rangeRef.current
+      if (
+        prev.startBlock !== live.startBlock ||
+        prev.startOffset !== live.startOffset ||
+        prev.endBlock !== live.endBlock ||
+        prev.endOffset !== live.endOffset
+      ) {
+        rangeRef.current = live
+        setDocRange(live)
       }
     }
     document.addEventListener('selectionchange', onSelChange)
     return () => document.removeEventListener('selectionchange', onSelChange)
-  }, [activeBlockIndex])
+  }, [])
 
-  // Actions exposed to RichFormattingBar & NoteEditor
+  // Notify parent toolbar of active block type, marks, link, and selected text.
+  useEffect(() => {
+    const r = normalizeDocRange(blocks, docRange)
+    const b = blocks[r.startBlock] ?? makeBlock()
+    const isCodeOrSpecial = b.type === 'CODE' || b.type === 'DIVIDER' || b.type === 'TABLE'
+    const activeMarks = isCollapsedRange(r) && pendingMarks !== null
+      ? pendingMarks
+      : marksAcrossSelection(blocks, r)
+    const activeLinkUrl = !isCodeOrSpecial && r.startBlock === r.endBlock
+      ? linkUrlAt(b.spans, r.startOffset, r.endOffset)
+      : null
+    const selectedText = extractSelectedPlainText(blocks, r)
+    onToolbarState({ activeType: b.type, activeMarks, activeLinkUrl, selectedText })
+  }, [blocks, docRange, pendingMarks, onToolbarState])
+
+  // ------------------------------------------------------------------ Formatting & Toolbar actions
+
   const handleToggleMark = useCallback((mark: InlineMark) => {
-    const { idx, block, start, end } = readActiveSelection()
-    if (block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
-    if (start === end) {
-      const cur = pendingMarksRef.current ?? marksAt(block.spans, start, end)
+    const r = readCurrentRange()
+    if (isCollapsedRange(r)) {
+      const b = blocksRef.current[r.startBlock]
+      if (!b || b.type === 'CODE' || b.type === 'DIVIDER' || b.type === 'TABLE') return
+      const cur = pendingMarksRef.current ?? marksAcrossSelection(blocksRef.current, r)
       const nextPending = cur.includes(mark) ? cur.filter((m) => m !== mark) : [...cur, mark]
+      pendingMarksRef.current = nextPending
       setPendingMarks(nextPending)
-      return
-    }
-    setPendingMarks(null)
-    const nextSpans = toggleMark(block.spans, start, end, mark)
-    const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: nextSpans } : b))
-    commitBlocks(next, { id: block.id, start, end }, false)
-  }, [commitBlocks, readActiveSelection])
-
-  const handleToggleBlock = useCallback((target: BlockType) => {
-    const { idx, block, start, end } = readActiveSelection()
-    if (target === 'DIVIDER') {
-      const divider = makeBlock({ type: 'DIVIDER' })
-      const para = makeBlock({ type: 'PARAGRAPH' })
-      const next = [...blocksRef.current]
-      next.splice(idx + 1, 0, divider, para)
-      commitBlocks(next, { id: para.id, start: 0 }, false)
-      return
-    }
-    if (target === 'CODE') {
-      const next = [...blocksRef.current]
-      if (block.type === 'CODE') {
-        const plain = blockPlainText(block)
-        const para = { ...block, type: 'PARAGRAPH' as BlockType, language: '', spans: plain ? [{ text: plain, marks: [] }] : [] }
-        next[idx] = para
-        commitBlocks(next, { id: para.id, start: plain.length }, false)
-      } else if (block.type === 'PARAGRAPH') {
-        const plain = blockPlainText(block)
-        const codeBlock = { ...block, type: 'CODE' as BlockType, language: '', spans: plain ? [{ text: plain, marks: [] }] : [] }
-        next[idx] = codeBlock
-        commitBlocks(next, { id: codeBlock.id, start: plain.length }, false)
-      } else {
-        const codeBlock = makeBlock({ type: 'CODE' })
-        next.splice(idx + 1, 0, codeBlock)
-        commitBlocks(next, { id: codeBlock.id, start: 0 }, false)
+      const el = docRef.current
+      if (el) {
+        el.focus()
+        setDocSelection(el, blocksRef.current, r)
       }
       return
     }
-    if (block.type === 'DIVIDER' || block.type === 'TABLE' || block.type === 'CODE') {
-      const created = makeBlock({ type: target })
-      const next = [...blocksRef.current]
-      next.splice(idx + 1, 0, created)
-      commitBlocks(next, { id: created.id, start: 0 }, false)
+    pendingMarksRef.current = null
+    setPendingMarks(null)
+    const next = toggleMarkAcrossSelection(blocksRef.current, r, mark)
+    commitBlocks(next, r, false, true, true)
+  }, [commitBlocks, readCurrentRange])
+
+  const handleToggleBlock = useCallback((target: BlockType) => {
+    const r = readCurrentRange()
+    const cur = blocksRef.current
+    const idx = r.startBlock
+    const block = cur[idx] ?? makeBlock()
+
+    if (target === 'DIVIDER') {
+      const divider = makeBlock({ type: 'DIVIDER' })
+      const para = makeBlock({ type: 'PARAGRAPH' })
+      const next = [...cur]
+      next.splice(idx + 1, 0, divider, para)
+      commitBlocks(next, { startBlock: idx + 2, startOffset: 0, endBlock: idx + 2, endOffset: 0 }, false, true, true)
       return
     }
-    const updated = toggleBlockType(block, target)
-    const next = blocksRef.current.map((b, i) => (i === idx ? updated : b))
-    commitBlocks(next, { id: updated.id, start, end }, false)
-  }, [commitBlocks, readActiveSelection])
+    if (target === 'CODE') {
+      const next = [...cur]
+      if (block.type === 'CODE') {
+        const plain = blockPlainText(block)
+        next[idx] = { ...block, type: 'PARAGRAPH', language: '', spans: plain ? [{ text: plain, marks: [] }] : [] }
+        commitBlocks(next, { startBlock: idx, startOffset: plain.length, endBlock: idx, endOffset: plain.length }, false, true, true)
+      } else if (block.type === 'PARAGRAPH') {
+        const plain = blockPlainText(block)
+        next[idx] = { ...block, type: 'CODE', language: '', spans: plain ? [{ text: plain, marks: [] }] : [] }
+        commitBlocks(next, { startBlock: idx, startOffset: plain.length, endBlock: idx, endOffset: plain.length }, false, true, true)
+      } else {
+        const codeBlock = makeBlock({ type: 'CODE' })
+        next.splice(idx + 1, 0, codeBlock)
+        commitBlocks(next, { startBlock: idx + 1, startOffset: 0, endBlock: idx + 1, endOffset: 0 }, false, true, true)
+      }
+      return
+    }
+    if (r.startBlock === r.endBlock && (block.type === 'DIVIDER' || block.type === 'TABLE' || block.type === 'CODE')) {
+      const created = makeBlock({ type: target })
+      const next = [...cur]
+      next.splice(idx + 1, 0, created)
+      commitBlocks(next, { startBlock: idx + 1, startOffset: 0, endBlock: idx + 1, endOffset: 0 }, false, true, true)
+      return
+    }
+    const next = toggleBlockTypeAcrossSelection(cur, r, target)
+    commitBlocks(next, r, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const handleIndent = useCallback((delta: number) => {
-    const { idx, block, start, end } = readActiveSelection()
-    if (block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
-    const nextType: BlockType = isListLike(block.type) ? block.type : delta > 0 ? 'BULLET' : block.type
-    const nextIndent = Math.max(0, Math.min(MAX_INDENT, block.indent + delta))
-    const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, type: nextType, indent: nextIndent } : b))
-    commitBlocks(next, { id: block.id, start, end }, false)
-  }, [commitBlocks, readActiveSelection])
+    const r = readCurrentRange()
+    const next = indentAcrossSelection(blocksRef.current, r, delta)
+    commitBlocks(next, r, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const handleInsertTable = useCallback((rows: string[][], blockId?: string | null) => {
     const next = [...blocksRef.current]
@@ -427,65 +492,122 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       const pos = next.findIndex((b) => b.id === blockId)
       if (pos >= 0) {
         next[pos] = { ...next[pos], rows }
-        commitBlocks(next, undefined, false)
+        commitBlocks(next, undefined, false, true, false)
         return
       }
     }
-    const idx = activeBlockIndex()
+    const r = readCurrentRange()
+    const idx = r.endBlock
     const tableBlock = makeBlock({ type: 'TABLE', rows })
     const para = makeBlock({ type: 'PARAGRAPH' })
     next.splice(idx + 1, 0, tableBlock, para)
-    commitBlocks(next, { id: para.id, start: 0 }, false)
-  }, [activeBlockIndex, commitBlocks])
+    commitBlocks(next, { startBlock: idx + 2, startOffset: 0, endBlock: idx + 2, endOffset: 0 }, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const handleApplyLink = useCallback((url: string | null, label?: string) => {
-    const { idx, block, start, end } = readActiveSelection()
-    if (block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
-    const res = applyLink(block.spans, start, end, url, label)
-    const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: res.spans } : b))
-    commitBlocks(next, { id: block.id, start: res.caret }, false)
-  }, [commitBlocks, readActiveSelection])
+    const r = readCurrentRange()
+    let working = blocksRef.current
+    let bi = r.startBlock
+    let s = r.startOffset
+    let e = r.endOffset
+    if (r.startBlock !== r.endBlock) {
+      const plainSel = extractSelectedPlainText(working, r)
+      const del = deleteAcrossSelection(working, r, '')
+      working = del.blocks
+      bi = del.caretBlock
+      s = del.caretOffset
+      e = del.caretOffset
+      const block = working[bi]
+      if (!block || block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
+      const res = applyLink(block.spans, s, e, url, label?.trim() || plainSel)
+      const next = working.map((b, i) => (i === bi ? { ...b, spans: res.spans } : b))
+      commitBlocks(next, { startBlock: bi, startOffset: res.caret, endBlock: bi, endOffset: res.caret }, false, true, true)
+      return
+    }
+    const block = working[bi]
+    if (!block || block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
+    const res = applyLink(block.spans, s, e, url, label)
+    const next = working.map((b, i) => (i === bi ? { ...b, spans: res.spans } : b))
+    commitBlocks(next, { startBlock: bi, startOffset: res.caret, endBlock: bi, endOffset: res.caret }, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const handleInsertNoteLink = useCallback((title: string) => {
-    const { idx, block, start, end } = readActiveSelection()
-    if (block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
-    const res = insertNoteLink(block.spans, start, end, title)
-    const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: res.spans } : b))
-    commitBlocks(next, { id: block.id, start: res.caret }, false)
-  }, [commitBlocks, readActiveSelection])
+    const r = readCurrentRange()
+    let working = blocksRef.current
+    let bi = r.startBlock
+    let s = r.startOffset
+    let e = r.endOffset
+    if (r.startBlock !== r.endBlock) {
+      const del = deleteAcrossSelection(working, r, '')
+      working = del.blocks
+      bi = del.caretBlock
+      s = del.caretOffset
+      e = del.caretOffset
+    }
+    const block = working[bi]
+    if (!block || block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
+    const res = insertNoteLink(block.spans, s, e, title)
+    const next = working.map((b, i) => (i === bi ? { ...b, spans: res.spans } : b))
+    commitBlocks(next, { startBlock: bi, startOffset: res.caret, endBlock: bi, endOffset: res.caret }, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const handleClearFormatting = useCallback(() => {
-    const { idx, block, start, end } = readActiveSelection()
+    const r = readCurrentRange()
+    pendingMarksRef.current = null
     setPendingMarks(null)
-    if (block.type === 'CODE' || block.type === 'DIVIDER' || block.type === 'TABLE') return
-    const nextSpans = clearFormatting(block.spans, start, end)
-    const updated: RichBlock = start === end
-      ? { ...block, type: 'PARAGRAPH', indent: 0, spans: nextSpans }
-      : { ...block, spans: nextSpans }
-    const next = blocksRef.current.map((b, i) => (i === idx ? updated : b))
-    commitBlocks(next, { id: updated.id, start, end }, false)
-  }, [commitBlocks, readActiveSelection])
+    const next = clearFormattingAcrossSelection(blocksRef.current, r)
+    commitBlocks(next, r, false, true, true)
+  }, [commitBlocks, readCurrentRange])
 
   const insertMarkdownAtCursor = useCallback((mdBlock: string) => {
-    const { idx, block, start, end } = readActiveSelection()
+    const r = readCurrentRange()
+    let working = blocksRef.current
+    let idx = r.startBlock
+    let start = r.startOffset
+    let end = r.endOffset
+    if (!isCollapsedRange(r)) {
+      const del = deleteAcrossSelection(working, r, '')
+      working = del.blocks
+      idx = del.caretBlock
+      start = del.caretOffset
+      end = del.caretOffset
+    }
+    const block = working[idx] ?? makeBlock()
     const parsed = fromMarkdown(mdBlock)
-    const next = [...blocksRef.current]
+    const next = [...working]
     if (block.type === 'PARAGRAPH' && !blockPlainText(block)) {
       next.splice(idx, 1, ...parsed)
-      const last = parsed[parsed.length - 1]
-      commitBlocks(next, { id: last.id, start: blockPlainText(last).length }, false)
+      const lastIdx = idx + parsed.length - 1
+      const lastLen = blockPlainText(next[lastIdx]).length
+      commitBlocks(next, { startBlock: lastIdx, startOffset: lastLen, endBlock: lastIdx, endOffset: lastLen }, false, true, true)
     } else if (parsed.length === 1 && parsed[0].type === 'PARAGRAPH' && block.type !== 'CODE' && block.type !== 'DIVIDER' && block.type !== 'TABLE') {
       const before = sliceSpans(block.spans, 0, start)
       const after = sliceSpans(block.spans, end, blockPlainText(block).length)
       const merged = normalizeSpans([...before, ...parsed[0].spans, ...after])
       next[idx] = { ...block, spans: merged }
-      commitBlocks(next, { id: block.id, start: start + blockPlainText(parsed[0]).length }, false)
+      const caret = start + blockPlainText(parsed[0]).length
+      commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
     } else {
       next.splice(idx + 1, 0, ...parsed)
-      const last = parsed[parsed.length - 1]
-      commitBlocks(next, { id: last.id, start: blockPlainText(last).length }, false)
+      const lastIdx = idx + parsed.length
+      const lastLen = blockPlainText(next[lastIdx]).length
+      commitBlocks(next, { startBlock: lastIdx, startOffset: lastLen, endBlock: lastIdx, endOffset: lastLen }, false, true, true)
     }
-  }, [commitBlocks, readActiveSelection])
+  }, [commitBlocks, readCurrentRange])
+
+  const removeBlock = useCallback((blockId: string) => {
+    const idx = blocksRef.current.findIndex((b) => b.id === blockId)
+    if (idx < 0) return
+    const next = blocksRef.current.filter((b) => b.id !== blockId)
+    if (!next.length) {
+      const fresh = makeBlock({ type: 'PARAGRAPH' })
+      commitBlocks([fresh], { startBlock: 0, startOffset: 0, endBlock: 0, endOffset: 0 }, false, true, true)
+    } else {
+      const ti = Math.max(0, idx - 1)
+      const tl = blockPlainText(next[ti]).length
+      commitBlocks(next, { startBlock: ti, startOffset: tl, endBlock: ti, endOffset: tl }, false, true, true)
+    }
+  }, [commitBlocks])
 
   useImperativeHandle(ref, () => ({
     toggleMark: handleToggleMark,
@@ -498,23 +620,27 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
     insertNoteLink: handleInsertNoteLink,
     clearFormatting: handleClearFormatting,
     focus: () => {
-      const b = blocksRef.current[activeBlockIndex()]
-      if (b) elMapRef.current.get(b.id)?.focus()
+      const el = docRef.current
+      if (!el) return
+      el.focus()
+      setDocSelection(el, blocksRef.current, rangeRef.current)
     },
     getSelectionInfo: () => {
-      const { block, start, end } = readActiveSelection()
-      if (end <= start) return null
-      const text = blockPlainText(block).slice(start, end)
+      const r = readCurrentRange()
+      const text = extractSelectedPlainText(blocksRef.current, r)
+      if (!text) return null
       const pos = value.indexOf(text)
       return pos >= 0 ? { start: pos, end: pos + text.length, text } : null
     },
-  }), [handleApplyLink, handleClearFormatting, handleIndent, handleInsertNoteLink, handleInsertTable, handleToggleBlock, handleToggleMark, activeBlockIndex, readActiveSelection, value])
+  }), [handleApplyLink, handleClearFormatting, handleIndent, handleInsertNoteLink, handleInsertTable, handleToggleBlock, handleToggleMark, readCurrentRange, value])
 
-  // Active block queries for `[[` links and `/` slash commands
-  const activeIdx = blocks.findIndex((b) => b.id === focusedId)
-  const activeBlock = blocks[activeIdx >= 0 ? activeIdx : 0]
+  // ------------------------------------------------------------------ Active block queries (`[[` links & `/` slash commands)
+
+  const normDocRange = useMemo(() => normalizeDocRange(blocks, docRange), [blocks, docRange])
+  const activeIdx = normDocRange.startBlock
+  const activeBlock = blocks[activeIdx]
   const activePlain = activeBlock ? blockPlainText(activeBlock) : ''
-  const activeCaret = activeBlock && cursorInfo.blockId === activeBlock.id && cursorInfo.start === cursorInfo.end ? cursorInfo.start : null
+  const activeCaret = activeBlock && isCollapsedRange(normDocRange) ? normDocRange.startOffset : null
 
   const lq = useMemo(() => (activeBlock && activeBlock.type !== 'CODE' && activeCaret != null ? activeLinkQuery(activePlain, activeCaret) : null), [activeBlock, activePlain, activeCaret])
   const linkedKeys = useMemo(() => linkedTitleKeys(draft), [draft])
@@ -536,20 +662,19 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
   const completeLink = (title: string) => {
     if (!activeBlock || !lq || activeCaret == null) return
     if (noteAlreadyLinks(draft, title)) return
-    const idx = blocksRef.current.findIndex((b) => b.id === activeBlock.id)
-    if (idx < 0) return
+    const idx = activeIdx
     const before = sliceSpans(activeBlock.spans, 0, lq.start)
     const after = sliceSpans(activeBlock.spans, activeCaret, activePlain.length)
     const clean = title.trim()
     const merged = normalizeSpans([...before, { text: clean, marks: [], linkUrl: null, noteLink: clean }, ...after])
     const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: merged } : b))
-    commitBlocks(next, { id: activeBlock.id, start: lq.start + clean.length }, false)
+    const caret = lq.start + clean.length
+    commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
   }
 
   const runSlash = (cmd: SlashCommand) => {
     if (!activeBlock || !sq || activeCaret == null) return
-    const idx = blocksRef.current.findIndex((b) => b.id === activeBlock.id)
-    if (idx < 0) return
+    const idx = activeIdx
     const before = sliceSpans(activeBlock.spans, 0, sq.start)
     const after = sliceSpans(activeBlock.spans, activeCaret, activePlain.length)
     const stripped = normalizeSpans([...before, ...after])
@@ -562,100 +687,149 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
         next[idx] = { ...next[idx], spans: normalizeSpans(before) }
         const created = makeBlock({ type: targetType, spans: normalizeSpans(after) })
         next.splice(idx + 1, 0, created)
-        commitBlocks(next, { id: created.id, start: 0 }, false)
+        commitBlocks(next, { startBlock: idx + 1, startOffset: 0, endBlock: idx + 1, endOffset: 0 }, false, true, true)
       } else {
         next[idx] = { ...next[idx], type: targetType, indent: 0 }
-        commitBlocks(next, { id: activeBlock.id, start: sq.start }, false)
+        commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       }
     } else if (cmd.id === 'divider') {
-      commitBlocks(next, undefined, false)
+      commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       handleToggleBlock('DIVIDER')
     } else if (cmd.id === 'code') {
-      commitBlocks(next, undefined, false)
+      commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       handleToggleBlock('CODE')
     } else if (cmd.id === 'table') {
-      commitBlocks(next, undefined, false)
+      commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       handleInsertTable(blankTable(2, 3))
     } else if (cmd.id === 'template') {
-      commitBlocks(next, { id: activeBlock.id, start: sq.start }, false)
+      commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       setShowTemplates(true)
     } else if (cmd.id === 'snippet') {
-      commitBlocks(next, { id: activeBlock.id, start: sq.start }, false)
+      commitBlocks(next, { startBlock: idx, startOffset: sq.start, endBlock: idx, endOffset: sq.start }, false, true, true)
       setShowSnippets(true)
     } else {
       const r = applySlash(cmd.id, activePlain, sq.start, activeCaret)
       const inserted = r.text.slice(sq.start, r.cursor)
       const merged = normalizeSpans([...before, { text: inserted, marks: [], linkUrl: null, noteLink: null }, ...after])
       next[idx] = { ...next[idx], spans: merged }
-      commitBlocks(next, { id: activeBlock.id, start: sq.start + inserted.length }, false)
+      const caret = sq.start + inserted.length
+      commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
     }
   }
 
-  // Handle typing / input inside a contentEditable block
-  const handleLineInput = (idx: number, block: RichBlock, el: HTMLElement) => {
-    const current = blocksRef.current[idx] ?? block
-    const rawText = extractEditableText(el)
-    const sel = getBlockSelection(el)
-    const caret = sel?.end ?? rawText.length
+  // ------------------------------------------------------------------ Unified DOM event handlers
 
-    // Multi-line programmatic input (e.g., Playwright .fill("line1\nline2") or Markdown paste).
-    if (rawText.includes('\n')) {
-      const parsed = fromMarkdown(rawText)
-      const next = [...blocksRef.current]
-      next.splice(idx, 1, ...parsed)
-      const last = parsed[parsed.length - 1]
+  const handleDocInput = (e: FormEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    // Language input inside a CODE block header updates block.language without re-rendering the doc HTML
+    if (target && target.getAttribute('data-rich-action') === 'code-lang') {
+      const blockId = target.getAttribute('data-block-id')
+      const lang = (target as HTMLInputElement).value.replace(/\n/g, '').slice(0, 24)
+      const next = blocksRef.current.map((b) => (b.id === blockId ? { ...b, language: lang } : b))
+      target.closest('[data-block-type="CODE"]')?.setAttribute('data-lang', lang)
+      commitBlocks(next, undefined, true, false, false)
+      return
+    }
+    if (target && target.getAttribute('data-rich-action') === 'toggle-task') return
+
+    const el = docRef.current
+    if (!el) return
+
+    const prevBlocks = blocksRef.current
+    const hadStructuredBlocks = getBlockElements(el).length > 0
+    const parsed = domEditorToBlocks(el, prevBlocks)
+
+    // Unstructured DOM replacement (e.g. Playwright .fill("line1\nline2") or Ctrl+A followed by IME input)
+    if (!hadStructuredBlocks) {
+      const lastIdx = parsed.length - 1
+      const lastLen = blockPlainText(parsed[lastIdx]).length
+      pendingMarksRef.current = null
       setPendingMarks(null)
-      commitBlocks(next, { id: last.id, start: blockPlainText(last).length }, true)
+      commitBlocks(parsed, { startBlock: lastIdx, startOffset: lastLen, endBlock: lastIdx, endOffset: lastLen }, true, true, true)
       return
     }
 
-    // Live Markdown shortcut at the start of a paragraph (e.g., "## ", "- ", "1. ", "[] ", "> ", "---").
-    if (current.type === 'PARAGRAPH') {
+    const liveSel = getDocSelection(el, parsed)
+    const activeI = liveSel?.startBlock ?? Math.min(rangeRef.current.startBlock, parsed.length - 1)
+    const activeB = parsed[activeI]
+
+    // Live Markdown shortcuts at the start of a paragraph (e.g. "# ", "- ", "1. ", "[] ", "> ", "---")
+    if (activeB && activeB.type === 'PARAGRAPH') {
+      const rawText = blockPlainText(activeB)
       const shortcut = detectBlockShortcut(rawText)
       if (shortcut) {
-        const next = [...blocksRef.current]
+        const next = [...parsed]
         if (shortcut.type === 'DIVIDER') {
           const para = makeBlock({ type: 'PARAGRAPH' })
-          next[idx] = { ...current, type: 'DIVIDER', spans: [] }
-          next.splice(idx + 1, 0, para)
+          next[activeI] = { ...activeB, type: 'DIVIDER', spans: [] }
+          next.splice(activeI + 1, 0, para)
+          pendingMarksRef.current = null
           setPendingMarks(null)
-          commitBlocks(next, { id: para.id, start: 0 }, false)
+          commitBlocks(next, { startBlock: activeI + 1, startOffset: 0, endBlock: activeI + 1, endOffset: 0 }, false, true, true)
         } else {
           const restSpans = parseInlineSpans(shortcut.rest)
-          const restHtml = spansToHtml(restSpans)
           const restLen = restSpans.map((s) => s.text).join('').length
-          // Update DOM synchronously so rapid follow-up keystrokes never see the shortcut prefix.
-          el.innerHTML = restHtml
-          el.dataset.lastHtml = restHtml
-          setBlockSelection(el, restLen, restLen)
-          const updated: RichBlock = { ...current, type: shortcut.type, spans: restSpans }
-          next[idx] = updated
+          next[activeI] = { ...activeB, type: shortcut.type, spans: restSpans }
+          pendingMarksRef.current = null
           setPendingMarks(null)
-          pendingFocusRef.current = null
-          setCursorInfo({ blockId: updated.id, start: restLen, end: restLen })
-          commitBlocks(next, undefined, false)
+          commitBlocks(next, { startBlock: activeI, startOffset: restLen, endBlock: activeI, endOffset: restLen }, false, true, true)
         }
         return
       }
     }
 
-    let nextSpans = domInlineToSpans(el)
-    if (pendingMarksRef.current !== null) {
-      nextSpans = applyPlainTextDiff(current.spans, blockPlainText(current), rawText, pendingMarksRef.current)
-      setPendingMarks(null)
-      const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: nextSpans } : b))
-      commitBlocks(next, { id: current.id, start: caret }, true)
-      return
+    // Apply pending marks toggled on a collapsed cursor before typing
+    if (pendingMarksRef.current !== null && activeB && activeB.type !== 'CODE' && activeB.type !== 'DIVIDER' && activeB.type !== 'TABLE') {
+      const prevB = prevBlocks.find((b) => b.id === activeB.id) ?? prevBlocks[activeI]
+      if (prevB) {
+        const nextSpans = applyPlainTextDiff(prevB.spans, blockPlainText(prevB), blockPlainText(activeB), pendingMarksRef.current)
+        const next = parsed.map((b, i) => (i === activeI ? { ...b, spans: nextSpans } : b))
+        const caret = liveSel?.endOffset ?? blockPlainText(activeB).length
+        pendingMarksRef.current = null
+        setPendingMarks(null)
+        commitBlocks(next, { startBlock: activeI, startOffset: caret, endBlock: activeI, endOffset: caret }, true, true, true)
+        return
+      }
     }
 
-    el.dataset.lastHtml = spansToHtml(nextSpans)
-    setCursorInfo({ blockId: current.id, start: sel?.start ?? caret, end: caret })
-    const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: nextSpans } : b))
-    commitBlocks(next, undefined, true)
+    // Check if the browser created non-canonical wrapper nodes or stray bare text nodes at root; if so, normalize DOM cleanly.
+    const hasUnwrappedRoot = Array.from(el.childNodes).some((c) => {
+      if (c.nodeType === Node.TEXT_NODE) return Boolean((c.textContent ?? '').trim())
+      if (c.nodeType === Node.ELEMENT_NODE) return !(c as HTMLElement).hasAttribute('data-block-type')
+      return false
+    })
+    commitBlocks(parsed, liveSel, true, hasUnwrappedRoot, hasUnwrappedRoot)
   }
 
-  const handleLineKeyDown = (idx: number, block: RichBlock, e: ReactKeyboardEvent<HTMLElement>, el: HTMLElement) => {
-    const current = blocksRef.current[idx] ?? block
+  const handleDocClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    const actionEl = target?.closest('[data-rich-action]') as HTMLElement | null
+    if (!actionEl) return
+    const action = actionEl.getAttribute('data-rich-action')
+    const blockId = actionEl.getAttribute('data-block-id') ?? ''
+    if (action === 'edit-table') {
+      e.preventDefault()
+      const b = blocksRef.current.find((x) => x.id === blockId)
+      if (b) onEditTable(b.id, b.rows)
+    } else if (action === 'remove-block') {
+      e.preventDefault()
+      removeBlock(blockId)
+    }
+  }
+
+  const handleDocKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    if (target && target.getAttribute('data-rich-action') === 'code-lang') return
+
+    const el = docRef.current
+    if (!el) return
+    const curBlocks = blocksRef.current
+    const r = readCurrentRange()
+    const idx = r.startBlock
+    const current = curBlocks[idx] ?? makeBlock()
+    const collapsed = isCollapsedRange(r)
+    const mod = e.ctrlKey || e.metaKey
+
     // 1. Slash menu navigation
     if (slashList.length && sq) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashList.length); return }
@@ -663,14 +837,37 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); runSlash(slashList[Math.min(slashIndex, slashList.length - 1)]); return }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setSlashDismissedAt(sq.start); return }
     }
+
     // 2. Link autocomplete navigation
     if (linkSugs.length && lq && (e.key === 'Tab' || e.key === 'Enter')) {
       e.preventDefault()
       completeLink(linkSugs[0].title)
       return
     }
-    // 3. Rich text keyboard shortcuts
-    const mod = e.ctrlKey || e.metaKey
+
+    // 3. Select All (Ctrl/Cmd+A) selects EVERY block cleanly including tables, dividers & code blocks
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      const sel = window.getSelection()
+      if (sel) {
+        const domRange = document.createRange()
+        domRange.selectNodeContents(el)
+        sel.removeAllRanges()
+        sel.addRange(domRange)
+      }
+      const lastIdx = curBlocks.length - 1
+      const fullRange: RichDocRange = {
+        startBlock: 0,
+        startOffset: 0,
+        endBlock: lastIdx,
+        endOffset: blockPlainText(curBlocks[lastIdx]).length,
+      }
+      rangeRef.current = fullRange
+      setDocRange(fullRange)
+      return
+    }
+
+    // 4. Rich text keyboard shortcuts (work across single-block AND multi-block selections!)
     if (mod && !e.altKey) {
       const k = e.key.toLowerCase()
       if (k === 'b' && !e.shiftKey) { e.preventDefault(); handleToggleMark('BOLD'); return }
@@ -680,113 +877,187 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       if (k === 'x' && e.shiftKey) { e.preventDefault(); handleToggleMark('STRIKE'); return }
       if (k === 'h' && e.shiftKey) { e.preventDefault(); handleToggleMark('HIGHLIGHT'); return }
     }
-    // 4. Tab / Shift+Tab indents lists
-    if (e.key === 'Tab' && isListLike(current.type)) {
-      e.preventDefault()
-      handleIndent(e.shiftKey ? -1 : 1)
-      return
+
+    // 5. Cross-block or full-doc deletion / replacement via Backspace, Delete, or typing
+    if (!collapsed) {
+      const isCrossOrFull =
+        r.startBlock !== r.endBlock ||
+        (r.startBlock === 0 && r.startOffset === 0 && r.endBlock === curBlocks.length - 1 && r.endOffset >= blockPlainText(curBlocks[curBlocks.length - 1]).length) ||
+        current.type === 'DIVIDER' ||
+        current.type === 'TABLE'
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        if (isCrossOrFull) {
+          e.preventDefault()
+          const res = deleteAcrossSelection(curBlocks, r, '')
+          pendingMarksRef.current = null
+          setPendingMarks(null)
+          commitBlocks(res.blocks, { startBlock: res.caretBlock, startOffset: res.caretOffset, endBlock: res.caretBlock, endOffset: res.caretOffset }, false, true, true)
+          return
+        }
+      } else if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        const del = deleteAcrossSelection(curBlocks, r, '')
+        const b = del.blocks[del.caretBlock]
+        if (b.type === 'CODE') {
+          const plain = blockPlainText(b)
+          const updated = plain.slice(0, del.caretOffset) + '\n' + plain.slice(del.caretOffset)
+          const next = del.blocks.map((x, i) => (i === del.caretBlock ? { ...x, spans: [{ text: updated, marks: [] }] } : x))
+          commitBlocks(next, { startBlock: del.caretBlock, startOffset: del.caretOffset + 1, endBlock: del.caretBlock, endOffset: del.caretOffset + 1 }, false, true, true)
+        } else {
+          const split = splitBlock(b, del.caretOffset)
+          const next = [...del.blocks]
+          next.splice(del.caretBlock, 1, ...split)
+          const targetIdx = del.caretBlock + split.length - 1
+          commitBlocks(next, { startBlock: targetIdx, startOffset: 0, endBlock: targetIdx, endOffset: 0 }, false, true, true)
+        }
+        return
+      } else if (isCrossOrFull && e.key.length === 1 && !mod && !e.altKey) {
+        e.preventDefault()
+        const res = deleteAcrossSelection(curBlocks, r, e.key, pendingMarksRef.current)
+        pendingMarksRef.current = null
+        setPendingMarks(null)
+        commitBlocks(res.blocks, { startBlock: res.caretBlock, startOffset: res.caretOffset, endBlock: res.caretBlock, endOffset: res.caretOffset }, true, true, true)
+        return
+      }
     }
-    // 5. Enter splits block cleanly (or exits empty list/quote/heading)
-    if (e.key === 'Enter' && !e.shiftKey) {
+
+    // 6. Tab / Shift+Tab indents lists (works for single or multi-block selection)
+    if (e.key === 'Tab') {
+      const touchesList = curBlocks.slice(r.startBlock, r.endBlock + 1).some((b) => isListLike(b.type))
+      if (touchesList) {
+        e.preventDefault()
+        handleIndent(e.shiftKey ? -1 : 1)
+        return
+      }
+    }
+
+    // 7. Enter splits block cleanly (or adds newline inside CODE block)
+    if (e.key === 'Enter' && !e.shiftKey && collapsed) {
       e.preventDefault()
-      const sel = getBlockSelection(el)
-      const at = sel?.start ?? blockPlainText(current).length
-      // Sync any uncommitted inline edits before splitting
-      const currentBlock: RichBlock = { ...current, spans: domInlineToSpans(el) }
-      const split = splitBlock(currentBlock, at)
-      const next = [...blocksRef.current]
+      // Sync live DOM spans first in case an input event hasn't flushed
+      const synced = domEditorToBlocks(el, curBlocks)
+      const blockNow = synced[idx] ?? current
+      if (blockNow.type === 'CODE') {
+        const plain = blockPlainText(blockNow)
+        const at = Math.min(r.startOffset, plain.length)
+        // Pressing Enter on a trailing empty line at the end of a code block exits to a new paragraph
+        if (at === plain.length && plain.endsWith('\n')) {
+          const trimmed = plain.slice(0, -1)
+          const para = makeBlock({ type: 'PARAGRAPH' })
+          const next = [...synced]
+          next[idx] = { ...blockNow, spans: trimmed ? [{ text: trimmed, marks: [] }] : [] }
+          next.splice(idx + 1, 0, para)
+          commitBlocks(next, { startBlock: idx + 1, startOffset: 0, endBlock: idx + 1, endOffset: 0 }, false, true, true)
+          return
+        }
+        const nextCode = plain.slice(0, at) + '\n' + plain.slice(at)
+        const next = synced.map((b, i) => (i === idx ? { ...b, spans: [{ text: nextCode, marks: [] }] } : b))
+        commitBlocks(next, { startBlock: idx, startOffset: at + 1, endBlock: idx, endOffset: at + 1 }, false, true, true)
+        return
+      }
+      const split = splitBlock(blockNow, r.startOffset)
+      const next = [...synced]
       next.splice(idx, 1, ...split)
-      const target = split[split.length - 1]
+      const targetIdx = idx + split.length - 1
+      pendingMarksRef.current = null
       setPendingMarks(null)
-      commitBlocks(next, { id: target.id, start: 0 }, false)
+      commitBlocks(next, { startBlock: targetIdx, startOffset: 0, endBlock: targetIdx, endOffset: 0 }, false, true, true)
       return
     }
-    // 6. Backspace at offset 0 outdents, converts to paragraph, or merges with previous block
-    if (e.key === 'Backspace') {
-      const sel = getBlockSelection(el)
-      if (sel && sel.start === 0 && sel.end === 0) {
-        if (current.indent > 0) {
-          e.preventDefault()
-          handleIndent(-1)
-          return
+
+    // 8. Backspace at offset 0 outdents, converts to paragraph, or merges with previous block
+    if (e.key === 'Backspace' && collapsed && r.startOffset === 0) {
+      if (current.indent > 0) {
+        e.preventDefault()
+        handleIndent(-1)
+        return
+      }
+      if (current.type !== 'PARAGRAPH') {
+        e.preventDefault()
+        const synced = domEditorToBlocks(el, curBlocks)
+        const next = synced.map((b, i) => (i === idx ? { ...b, type: 'PARAGRAPH' as BlockType, indent: 0, language: '' } : b))
+        commitBlocks(next, { startBlock: idx, startOffset: 0, endBlock: idx, endOffset: 0 }, false, true, true)
+        return
+      }
+      if (idx > 0) {
+        e.preventDefault()
+        const synced = domEditorToBlocks(el, curBlocks)
+        const prev = synced[idx - 1]
+        const curBlock = synced[idx]
+        const next = [...synced]
+        if (prev.type !== 'CODE' && prev.type !== 'DIVIDER' && prev.type !== 'TABLE') {
+          const { block: merged, caret } = mergeBlocks(prev, curBlock)
+          next.splice(idx - 1, 2, merged)
+          commitBlocks(next, { startBlock: idx - 1, startOffset: caret, endBlock: idx - 1, endOffset: caret }, false, true, true)
+        } else {
+          next.splice(idx - 1, 1)
+          commitBlocks(next, { startBlock: idx - 1, startOffset: 0, endBlock: idx - 1, endOffset: 0 }, false, true, true)
         }
-        if (current.type !== 'PARAGRAPH') {
-          e.preventDefault()
-          const next = blocksRef.current.map((b, i) => (i === idx ? { ...b, type: 'PARAGRAPH' as BlockType, indent: 0 } : b))
-          commitBlocks(next, { id: current.id, start: 0 }, false)
-          return
-        }
-        if (idx > 0) {
-          e.preventDefault()
-          const prev = blocksRef.current[idx - 1]
-          const next = [...blocksRef.current]
-          if (prev.type !== 'CODE' && prev.type !== 'DIVIDER' && prev.type !== 'TABLE') {
-            const currentBlock: RichBlock = { ...current, spans: domInlineToSpans(el) }
-            const { block: merged, caret } = mergeBlocks(prev, currentBlock)
-            next.splice(idx - 1, 2, merged)
-            commitBlocks(next, { id: merged.id, start: caret }, false)
-          } else {
-            next.splice(idx - 1, 1)
-            commitBlocks(next, { id: current.id, start: 0 }, false)
-          }
-          return
-        }
+        return
       }
     }
-    // 7. ArrowUp / ArrowDown across blocks
-    if (e.key === 'ArrowUp' && idx > 0) {
-      const sel = getBlockSelection(el)
-      if (sel && sel.start === 0 && sel.end === 0) {
-        e.preventDefault()
-        for (let p = idx - 1; p >= 0; p--) {
-          const prev = blocksRef.current[p]
-          if (prev.type !== 'DIVIDER' && prev.type !== 'TABLE') {
-            focusedIdRef.current = prev.id
-            setFocusedId(prev.id)
-            const prevEl = elMapRef.current.get(prev.id)
-            if (prevEl) {
-              prevEl.focus()
-              const len = blockPlainText(prev).length
-              if (prevEl instanceof HTMLTextAreaElement) prevEl.setSelectionRange(len, len)
-              else setBlockSelection(prevEl, len)
-            }
-            break
-          }
-        }
-      }
-    } else if (e.key === 'ArrowDown' && idx < blocksRef.current.length - 1) {
-      const sel = getBlockSelection(el)
-      const len = blockPlainText(current).length
-      if (sel && sel.start === len && sel.end === len) {
-        e.preventDefault()
-        for (let n = idx + 1; n < blocksRef.current.length; n++) {
-          const nxt = blocksRef.current[n]
-          if (nxt.type !== 'DIVIDER' && nxt.type !== 'TABLE') {
-            focusedIdRef.current = nxt.id
-            setFocusedId(nxt.id)
-            const nextEl = elMapRef.current.get(nxt.id)
-            if (nextEl) {
-              nextEl.focus()
-              if (nextEl instanceof HTMLTextAreaElement) nextEl.setSelectionRange(0, 0)
-              else setBlockSelection(nextEl, 0)
-            }
-            break
-          }
-        }
+
+    // 9. Delete at the very end of a block merges cleanly with the next block
+    if (e.key === 'Delete' && collapsed && r.startOffset >= blockPlainText(current).length && idx < curBlocks.length - 1) {
+      e.preventDefault()
+      const synced = domEditorToBlocks(el, curBlocks)
+      const curBlock = synced[idx]
+      const nxt = synced[idx + 1]
+      const next = [...synced]
+      if (curBlock.type !== 'CODE' && curBlock.type !== 'DIVIDER' && curBlock.type !== 'TABLE' && nxt.type !== 'CODE' && nxt.type !== 'DIVIDER' && nxt.type !== 'TABLE') {
+        const { block: merged, caret } = mergeBlocks(curBlock, nxt)
+        next.splice(idx, 2, merged)
+        commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
+      } else {
+        next.splice(idx + 1, 1)
+        commitBlocks(next, { startBlock: idx, startOffset: r.startOffset, endBlock: idx, endOffset: r.startOffset }, false, true, true)
       }
     }
   }
 
-  // Rich HTML + Markdown paste handler
-  const handleLinePaste = (idx: number, block: RichBlock, e: ClipboardEvent<HTMLElement>, el: HTMLElement) => {
-    const current = blocksRef.current[idx] ?? block
+  const handleDocCut = (e: ClipboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    if (target && target.getAttribute('data-rich-action') === 'code-lang') return
+    const r = readCurrentRange()
+    if (isCollapsedRange(r)) return
+    e.preventDefault()
+    const plain = extractSelectedPlainText(blocksRef.current, r)
+    e.clipboardData.setData('text/plain', plain)
+    const res = deleteAcrossSelection(blocksRef.current, r, '')
+    pendingMarksRef.current = null
+    setPendingMarks(null)
+    commitBlocks(res.blocks, { startBlock: res.caretBlock, startOffset: res.caretOffset, endBlock: res.caretBlock, endOffset: res.caretOffset }, false, true, true)
+  }
+
+  const handleDocPaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    if (target && target.getAttribute('data-rich-action') === 'code-lang') return
     const html = e.clipboardData.getData('text/html')
     const plain = e.clipboardData.getData('text/plain')
     if (!html && !plain) return
     e.preventDefault()
-    const sel = getBlockSelection(el)
-    const start = sel?.start ?? blockPlainText(current).length
-    const end = sel?.end ?? start
+
+    const r = readCurrentRange()
+    let working = blocksRef.current
+    let idx = r.startBlock
+    let start = r.startOffset
+    if (!isCollapsedRange(r)) {
+      const del = deleteAcrossSelection(working, r, '')
+      working = del.blocks
+      idx = del.caretBlock
+      start = del.caretOffset
+    }
+
+    const current = working[idx] ?? makeBlock()
+    if (current.type === 'CODE') {
+      const code = blockPlainText(current)
+      const inserted = plain.replace(/\r\n/g, '\n')
+      const combined = code.slice(0, start) + inserted + code.slice(start)
+      const next = working.map((b, i) => (i === idx ? { ...b, spans: combined ? [{ text: combined, marks: [] }] : [] } : b))
+      const caret = start + inserted.length
+      commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
+      return
+    }
 
     let pastedBlocks: RichBlock[] = []
     if (html && /<(h[1-6]|strong|b|em|i|u|del|s|mark|code|pre|a|ul|ol|blockquote|table|hr)\b/i.test(html)) {
@@ -797,20 +1068,22 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
     }
     if (!pastedBlocks.length) return
 
-    const next = [...blocksRef.current]
+    const next = [...working]
     if (pastedBlocks.length === 1 && pastedBlocks[0].type === 'PARAGRAPH') {
       const before = sliceSpans(current.spans, 0, start)
-      const after = sliceSpans(current.spans, end, blockPlainText(current).length)
+      const after = sliceSpans(current.spans, start, blockPlainText(current).length)
       const merged = normalizeSpans([...before, ...pastedBlocks[0].spans, ...after])
       next[idx] = { ...current, spans: merged }
-      commitBlocks(next, { id: current.id, start: start + blockPlainText(pastedBlocks[0]).length }, false)
+      const caret = start + blockPlainText(pastedBlocks[0]).length
+      commitBlocks(next, { startBlock: idx, startOffset: caret, endBlock: idx, endOffset: caret }, false, true, true)
     } else if (current.type === 'PARAGRAPH' && !blockPlainText(current)) {
       next.splice(idx, 1, ...pastedBlocks)
-      const last = pastedBlocks[pastedBlocks.length - 1]
-      commitBlocks(next, { id: last.id, start: blockPlainText(last).length }, false)
+      const lastIdx = idx + pastedBlocks.length - 1
+      const lastLen = blockPlainText(next[lastIdx]).length
+      commitBlocks(next, { startBlock: lastIdx, startOffset: lastLen, endBlock: lastIdx, endOffset: lastLen }, false, true, true)
     } else {
       const before = sliceSpans(current.spans, 0, start)
-      const after = sliceSpans(current.spans, end, blockPlainText(current).length)
+      const after = sliceSpans(current.spans, start, blockPlainText(current).length)
       const first = pastedBlocks[0]
       const tail = pastedBlocks[pastedBlocks.length - 1]
       const spliced: RichBlock[] = []
@@ -823,180 +1096,78 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       }
       if (after.length) {
         if (tail.type === 'PARAGRAPH') {
-          spliced[spliced.length - 1] = { ...spliced[spliced.length - 1], spans: normalizeSpans([...spliced[spliced.length - 1].spans, ...after]) }
+          spliced[spliced.length - 1] = {
+            ...spliced[spliced.length - 1],
+            spans: normalizeSpans([...spliced[spliced.length - 1].spans, ...after]),
+          }
         } else {
           spliced.push(makeBlock({ type: 'PARAGRAPH', spans: after }))
         }
       }
       next.splice(idx, 1, ...spliced)
-      const last = spliced[spliced.length - 1]
-      commitBlocks(next, { id: last.id, start: blockPlainText(last).length }, false)
+      const lastIdx = idx + spliced.length - 1
+      const lastLen = blockPlainText(next[lastIdx]).length
+      commitBlocks(next, { startBlock: lastIdx, startOffset: lastLen, endBlock: lastIdx, endOffset: lastLen }, false, true, true)
     }
   }
 
-  const removeBlock = (blockId: string) => {
-    const idx = blocksRef.current.findIndex((b) => b.id === blockId)
-    if (idx < 0) return
-    const next = blocksRef.current.filter((b) => b.id !== blockId)
-    if (!next.length) {
-      const fresh = makeBlock({ type: 'PARAGRAPH' })
-      commitBlocks([fresh], { id: fresh.id, start: 0 }, false)
-    } else {
-      const target = next[Math.max(0, idx - 1)]
-      commitBlocks(next, { id: target.id, start: blockPlainText(target).length }, false)
-    }
-  }
+  const isEmptyDoc = blocks.length === 1 && blocks[0].type === 'PARAGRAPH' && !blockPlainText(blocks[0])
 
   return (
     <div className="rich-editor" data-testid="rich-editor">
-      {blocks.map((block, idx) => {
-        const isPrimary = block.id === focusedId || (!blocks.some((b) => b.id === focusedId) && idx === 0)
-        if (block.type === 'DIVIDER') {
-          return (
-            <div key={block.id} className="rich-divider-row" data-testid={`rich-block-${idx}`}>
-              <hr />
-              <button type="button" className="icon-btn sm" aria-label="Remove divider" onClick={() => removeBlock(block.id)}>
-                <Icon name="close" size={16} />
-              </button>
-            </div>
-          )
-        }
-        if (block.type === 'TABLE') {
-          return (
-            <div key={block.id} className="rich-table-card" data-testid={`rich-block-${idx}`}>
-              <div className="rich-table-head">
-                <span className="small muted">Table</span>
-                <div className="row" style={{ gap: 4 }}>
-                  <button type="button" className="btn text sm" data-testid={`rich-edit-table-${idx}`} onClick={() => onEditTable(block.id, block.rows)}>
-                    <Icon name="edit" size={15} /><span>Edit table</span>
-                  </button>
-                  <button type="button" className="icon-btn sm" aria-label="Remove table" onClick={() => removeBlock(block.id)}>
-                    <Icon name="close" size={16} />
-                  </button>
-                </div>
-              </div>
-              <div className="md-table-wrap" data-testid="md-table">
-                <table className="md-table">
-                  <thead><tr>{(block.rows[0] ?? []).map((c, j) => <th key={j}><Inline text={c} plain /></th>)}</tr></thead>
-                  <tbody>{block.rows.slice(1).map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}><Inline text={c} plain /></td>)}</tr>)}</tbody>
-                </table>
-              </div>
-            </div>
-          )
-        }
-        if (block.type === 'CODE') {
-          const code = blockPlainText(block)
-          return (
-            <div key={block.id} className="rich-code-card" data-testid={`rich-block-${idx}`}>
-              <div className="rich-code-head">
-                <input
-                  className="rich-code-lang"
-                  value={block.language}
-                  placeholder="language (optional)"
-                  aria-label="Code language"
-                  onChange={(e) => {
-                    const lang = e.target.value.replace(/\n/g, '').slice(0, 24)
-                    commitBlocks(blocksRef.current.map((b, i) => (i === idx ? { ...b, language: lang } : b)), undefined, true)
-                  }}
-                />
-                <button type="button" className="icon-btn sm" aria-label="Remove code block" onClick={() => removeBlock(block.id)}>
-                  <Icon name="close" size={16} />
-                </button>
-              </div>
-              <textarea
-                ref={(el) => registerEl(block.id, el)}
-                className="rich-code-textarea"
-                rows={Math.max(2, code.split('\n').length)}
-                value={code}
-                placeholder="Write or paste code…"
-                aria-label="Code block"
-                data-testid={isPrimary ? 'editor-body' : `rich-input-${idx}`}
-                onFocus={() => setFocusedId(block.id)}
-                onChange={(e) => {
-                  const v = e.target.value
-                  commitBlocks(blocksRef.current.map((b, i) => (i === idx ? { ...b, spans: v ? [{ text: v, marks: [] }] : [] } : b)), undefined, true)
-                }}
-              />
-            </div>
-          )
-        }
+      <div
+        ref={docRef}
+        contentEditable
+        suppressContentEditableWarning
+        role="region"
+        aria-label="Note text"
+        spellCheck={spellCheck}
+        autoCapitalize={autoCapitalize ? 'sentences' : 'off'}
+        data-empty={isEmptyDoc ? 'true' : undefined}
+        data-placeholder="Start writing…  ·  [[ to link a note, / for tools"
+        data-testid="editor-body"
+        className="rich-editor-doc"
+        onInput={handleDocInput}
+        onClick={handleDocClick}
+        onKeyDown={handleDocKeyDown}
+        onCut={handleDocCut}
+        onPaste={handleDocPaste}
+        onMouseUp={() => {
+          const el = docRef.current
+          if (!el) return
+          const live = getDocSelection(el, blocksRef.current)
+          if (live) { rangeRef.current = live; setDocRange(live) }
+        }}
+        onKeyUp={() => {
+          const el = docRef.current
+          if (!el) return
+          const live = getDocSelection(el, blocksRef.current)
+          if (live) { rangeRef.current = live; setDocRange(live) }
+        }}
+      />
 
-        const placeholder = idx === 0 && blocks.length === 1 && !blockPlainText(block)
-          ? 'Start writing…  ·  [[ to link a note, / for tools'
-          : isHeading(block.type)
-            ? `Heading ${block.type.slice(1)}`
-            : block.type === 'QUOTE'
-              ? 'Quote'
-              : isTask(block.type)
-                ? 'Task'
-                : isListLike(block.type)
-                  ? 'List item'
-                  : ''
-
-        const rowClass = block.type === 'QUOTE'
-          ? 'rich-quote'
-          : (block.type === 'BULLET' || block.type === 'NUMBERED')
-            ? 'rich-list-row'
-            : isTask(block.type)
-              ? 'rich-list-row rich-task-row'
-              : 'rich-para-row'
-        const rowStyle = (block.type === 'BULLET' || block.type === 'NUMBERED' || isTask(block.type))
-          ? { paddingInlineStart: `${block.indent * 22}px` }
-          : undefined
-
-        // Unified wrapper + keyed RichEditableLine keeps the DOM contentEditable mounted across
-        // live block conversions (e.g. typing "- " or "## "), preventing focus/keystroke drops.
-        return (
-          <div key={block.id} className={rowClass} style={rowStyle} data-testid={`rich-block-${idx}`}>
-            {block.type === 'BULLET' && <span key="marker" className="rich-marker" aria-hidden="true">•</span>}
-            {block.type === 'NUMBERED' && <span key="marker" className="rich-marker" aria-hidden="true">{displayNumberAt(blocks, idx)}.</span>}
-            {isTask(block.type) && (
-              <input
-                key="check"
-                type="checkbox"
-                checked={block.type === 'TASK_DONE'}
-                aria-label={block.type === 'TASK_DONE' ? 'Mark task open' : 'Mark task done'}
-                data-testid={`rich-task-check-${idx}`}
-                onChange={(e) => {
-                  const nextType: BlockType = e.target.checked ? 'TASK_DONE' : 'TASK_OPEN'
-                  commitBlocks(blocksRef.current.map((b, i) => (i === idx ? { ...b, type: nextType } : b)), undefined, false)
-                }}
-              />
-            )}
-            <RichEditableLine
-              key="edit"
-              block={block}
-              placeholder={placeholder}
-              isPrimary={isPrimary}
-              spellCheck={spellCheck}
-              autoCapitalize={autoCapitalize ? 'sentences' : 'off'}
-              blockIndex={idx}
-              onRegisterEl={registerEl}
-              onFocus={() => { setFocusedId(block.id); setPendingMarks(null) }}
-              onInput={(el) => handleLineInput(idx, block, el)}
-              onSelectChange={(el) => {
-                const sel = getBlockSelection(el)
-                if (sel) setCursorInfo({ blockId: block.id, start: sel.start, end: sel.end })
-              }}
-              onKeyDown={(e, el) => handleLineKeyDown(idx, block, e, el)}
-              onPaste={(e, el) => handleLinePaste(idx, block, e, el)}
-            />
-          </div>
-        )
-      })}
-
-      {/* Clicking blank space below focuses or appends a trailing paragraph */}
+      {/* Clicking blank space below focuses the end of the document (or appends a blank paragraph) */}
       <div
         className="rich-tail-pad"
         onClick={() => {
-          const last = blocksRef.current[blocksRef.current.length - 1]
+          const cur = blocksRef.current
+          const lastIdx = cur.length - 1
+          const last = cur[lastIdx]
           if (last && last.type === 'PARAGRAPH') {
-            setFocusedId(last.id)
-            const el = elMapRef.current.get(last.id)
-            if (el) { el.focus(); setBlockSelection(el, blockPlainText(last).length) }
+            const r: RichDocRange = {
+              startBlock: lastIdx,
+              startOffset: blockPlainText(last).length,
+              endBlock: lastIdx,
+              endOffset: blockPlainText(last).length,
+            }
+            rangeRef.current = r
+            setDocRange(r)
+            const el = docRef.current
+            if (el) { el.focus(); setDocSelection(el, cur, r) }
           } else {
             const para = makeBlock({ type: 'PARAGRAPH' })
-            commitBlocks([...blocksRef.current, para], { id: para.id, start: 0 }, false)
+            const next = [...cur, para]
+            commitBlocks(next, { startBlock: next.length - 1, startOffset: 0, endBlock: next.length - 1, endOffset: 0 }, false, true, true)
           }
         }}
       />

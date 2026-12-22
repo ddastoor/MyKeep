@@ -16,11 +16,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextRange
 import androidx.test.core.app.ApplicationProvider
 import com.example.domain.RichMarkdown
 import com.example.ui.components.MarkdownEntityReader
+import com.example.ui.components.RichEditorState
 import com.example.ui.components.RichFormattingBar
 import com.example.ui.components.RichLinkDialog
 import com.example.ui.components.RichMarkdownEditor
@@ -185,13 +187,112 @@ class RichMarkdownTest {
     }
 
     @Test
-    fun `UI RichMarkdownEditor hides raw Markdown syntax, converts rich actions cleanly, and passes LayoutLint`() {
+    fun `unified visual map is strictly monotonic across all block types and ranges`() {
+        val md = listOf(
+            "# Heading One",
+            "## Sub Heading",
+            "- Bullet A",
+            "  - Nested Bullet",
+            "1. First item",
+            "2. Second item",
+            "- [ ] Open task",
+            "- [x] Done task",
+            "> Quoted wisdom",
+            "---",
+            "```kotlin\nval x = 1\n```",
+            "Plain **bold** *italic* `code`",
+            "",
+        ).joinToString("\n")
+        val blocks = RichMarkdown.fromMarkdown(md)
+        val plain = RichMarkdown.unifiedPlainText(blocks)
+        val map = RichMarkdown.buildUnifiedVisualMap(blocks)
+
+        assertEquals(plain.length + 1, map.origToTrans.size)
+        assertEquals(map.transformedLength + 1, map.transToOrig.size)
+
+        // Strictly monotonic non-decreasing in both directions & strictly within bounds!
+        for (i in 0 until map.origToTrans.lastIndex) {
+            assertTrue("origToTrans[$i] > origToTrans[${i + 1}]", map.origToTrans[i] <= map.origToTrans[i + 1])
+            assertTrue("origToTrans[$i] out of bounds", map.origToTrans[i] in 0..map.transformedLength)
+        }
+        assertEquals(map.transformedLength, map.origToTrans.last())
+        for (j in 0 until map.transToOrig.lastIndex) {
+            assertTrue("transToOrig[$j] > transToOrig[${j + 1}]", map.transToOrig[j] <= map.transToOrig[j + 1])
+            assertTrue("transToOrig[$j] out of bounds", map.transToOrig[j] in 0..plain.length)
+        }
+        assertEquals(plain.length, map.transToOrig.last())
+        // Task hitboxes recorded for both open and done tasks
+        assertEquals(2, map.taskPrefixHits.size)
+    }
+
+    @Test
+    fun `unified multi-select supports Select All delete, cross-block partial delete, replacement, and multi-block formatting`() {
+        val md = "# Weekly Plan\n- **Buy** groceries\n- Call mom\n- [ ] File taxes\n> Stay focused"
+        val blocks = RichMarkdown.fromMarkdown(md)
+        val plain = RichMarkdown.unifiedPlainText(blocks)
+
+        // 1. Select All + Backspace -> empties entire note cleanly to 1 blank paragraph
+        val cleared = RichMarkdown.applyUnifiedEdit(
+            blocks = blocks,
+            newPlain = "",
+            newCursor = 0,
+        )
+        assertEquals("", RichMarkdown.toMarkdown(cleared.blocks))
+        assertEquals(0, cleared.cursorOffset)
+
+        // 2. Partial cross-block delete: from middle of "Weekly Plan" ("Weekly ") through "Buy groceries" into "Call mom" (" mom")
+        val startIdx = plain.indexOf("Plan")
+        val endIdx = plain.indexOf("mom")
+        val afterPartialDelete = plain.removeRange(startIdx, endIdx)
+        val partial = RichMarkdown.applyUnifiedEdit(
+            blocks = blocks,
+            newPlain = afterPartialDelete,
+            newCursor = startIdx,
+        )
+        assertEquals(startIdx, partial.cursorOffset)
+        val partialMd = RichMarkdown.toMarkdown(partial.blocks)
+        assertEquals("# Weekly mom\n- [ ] File taxes\n> Stay focused", partialMd)
+
+        // 3. Cross-block replacement (select middle of block 1 through block 2 and type "Read book")
+        val rStart = plain.indexOf("groceries")
+        val rEnd = plain.indexOf("mom") + 3
+        val replacedPlain = plain.replaceRange(rStart, rEnd, "Read book")
+        val replaced = RichMarkdown.applyUnifiedEdit(
+            blocks = blocks,
+            newPlain = replacedPlain,
+            newCursor = rStart + "Read book".length,
+        )
+        assertEquals("# Weekly Plan\n- **Buy** Read book\n- [ ] File taxes\n> Stay focused", RichMarkdown.toMarkdown(replaced.blocks))
+
+        // 4. Multi-block Bold formatting across Call mom + File taxes
+        val fStart = plain.indexOf("Call")
+        val fEnd = plain.indexOf("taxes") + 5
+        val bolded = RichMarkdown.toggleMarkAcrossSelection(blocks, fStart, fEnd, RichMarkdown.InlineMark.BOLD)
+        val boldMd = RichMarkdown.toMarkdown(bolded)
+        assertTrue("Expected bold Call mom: $boldMd", boldMd.contains("- **Call mom**"))
+        assertTrue("Expected bold File taxes: $boldMd", boldMd.contains("- [ ] **File taxes**"))
+
+        // 5. Multi-block type toggle + indent + clear formatting
+        val asBullets = RichMarkdown.toggleBlockTypeAcrossSelection(blocks, fStart, fEnd, RichMarkdown.BlockType.BULLET)
+        assertEquals(RichMarkdown.BlockType.BULLET, asBullets[2].type)
+        assertEquals(RichMarkdown.BlockType.BULLET, asBullets[3].type)
+        val indented = RichMarkdown.indentAcrossSelection(asBullets, fStart, fEnd, +1)
+        assertEquals(1, indented[2].indent)
+        assertEquals(1, indented[3].indent)
+        val clearedFmt = RichMarkdown.clearFormattingAcrossSelection(bolded, fStart, fEnd)
+        assertFalse(RichMarkdown.toMarkdown(clearedFmt).contains("**Call mom**"))
+    }
+
+    @Test
+    fun `UI RichMarkdownEditor hides raw Markdown syntax, supports unified multi-select delete, and passes LayoutLint`() {
         var md by mutableStateOf("## From the web\n- **Firm Name:** Patidar Financial Freedom\n- [ ] Review ARN")
         var rawMode by mutableStateOf(false)
+        lateinit var editorState: RichEditorState
 
         composeRule.setContent {
             MyKeepTheme {
                 val state = rememberRichEditorState(md)
+                editorState = state
                 Column(Modifier.fillMaxWidth()) {
                     RichMarkdownEditor(
                         state = state,
@@ -218,19 +319,25 @@ class RichMarkdownTest {
             }
         }
 
-        // Rich editor renders cleanly with ZERO raw Markdown tokens visible!
+        // Rich editor renders all text blocks inside ONE unified BasicTextField with ZERO raw Markdown tokens!
         composeRule.onNodeWithTag("rich_markdown_editor").assertIsDisplayed()
-        composeRule.onNodeWithText("From the web").assertIsDisplayed()
-        composeRule.onNodeWithText("Firm Name: Patidar Financial Freedom").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_body_input").assertIsDisplayed()
+        composeRule.onNodeWithText("From the web", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Firm Name: Patidar Financial Freedom", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("☐ Review ARN", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("## From the web", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("**Firm Name:**", substring = true).assertDoesNotExist()
 
-        // Ticking interactive task checkbox updates underlying Markdown automatically!
-        composeRule.onNodeWithTag("rich_task_check_2").performClick()
+        // Toggling interactive task updates underlying Markdown automatically!
+        composeRule.runOnIdle { editorState.toggleTaskAt(2) }
         composeRule.waitForIdle()
         assertTrue("Expected checked task in Markdown: $md", md.contains("- [x] Review ARN"))
+        composeRule.onNodeWithText("☑ Review ARN", substring = true).assertIsDisplayed()
 
-        // Scroll H1 chip into view in the horizontal toolbar and tap it -> converts heading block to H1 in Markdown!
+        // Move selection to block 0 ("From the web") and tap H1 chip -> converts heading block to H1 in Markdown!
+        composeRule.runOnIdle {
+            editorState.segmentSelections[editorState.activeSegmentKey] = TextRange(0)
+        }
         composeRule.onNodeWithTag("format_h1").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue("Expected H1 in Markdown: $md", md.startsWith("# From the web"))
@@ -238,6 +345,11 @@ class RichMarkdownTest {
         // LayoutLint passes with zero clipping/squeeze/overlap violations!
         val issues = LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
         assertTrue("RichMarkdownEditor LayoutLint: $issues", issues.isEmpty())
+
+        // Unified Select All + Delete via single field clears the entire multi-block document cleanly!
+        composeRule.onNodeWithTag("note_body_input").performTextClearance()
+        composeRule.waitForIdle()
+        assertEquals("", md)
     }
 
     @Test
