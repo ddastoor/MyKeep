@@ -5,7 +5,7 @@ import { actionPresets } from './actions'
 import { TOOLS, emptyEffects, localIso, runTool, type Confirm, type NotesPort, type TurnEffects } from './tools'
 
 /** At most this many model calls per user message, so a confused model can't loop forever. */
-export const MAX_ROUNDS = 12
+export const MAX_ROUNDS = 20
 
 export function systemPrompt(now = Date.now(), context?: { noteId: string; title: string }, selected: { noteId: string; title: string }[] = []): string {
   const d = new Date(now)
@@ -28,6 +28,7 @@ export function systemPrompt(now = Date.now(), context?: { noteId: string; title
     '- To read many notes at once (for example to reflect on, summarise or compare them), call search_notes with full_text: true instead of get_note on each one. Daily journal entries: search_notes with journal: true; "the past week" is days: 7.',
     '- Search smartly, in as few steps as you can: put related words and synonyms in one search_notes query joined by OR (for "doctors" try "doctor OR dr OR physician OR clinic OR hospital OR dentist", plus any specialist words), and use filters such as has_phone: true for phone numbers. If words find nothing, list the candidates with filters only and full_text: true and judge them yourself. Then call show_notes with every match and answer.',
     '- If nothing matches, say so plainly (for example "You have no journal entries from the past week"), and suggest what the user could do.',
+    '- To find duplicate or near-duplicate notes (or notes that belong together), call organize_overview FIRST — it scans every note in one step and returns duplicate_groups and related_groups with snippets. Don\'t call get_note one by one across your notes; only call get_note if a snippet isn\'t enough. If both lists are empty, say plainly that no duplicates were found (and offer to open the Duplicates screen to lower the threshold).',
     '- Reorganising: tags nest as Parent/Child. Use tag_tools (create, rename, move, merge, delete) and tag_notes (add, remove, clear) for bulk changes; search_notes with untagged true finds notes without tags. To reorganise or suggest a reorganisation, call organize_overview, read what you need, then propose concrete steps with plan_steps (for example "Merge the tag Recipe into Cooking", "Put Work and Home under Life", "Tag 12 untagged notes with Travel", "Combine the 3 Paris notes"). The user can untick steps: do only do_now, then say briefly what changed.',
     '- Ask before moving more than 3 notes to the trash or replacing a note\'s whole text, unless the user clearly asked for exactly that.',
     '- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.',
@@ -70,7 +71,7 @@ export async function runTurn(
     const last = round === MAX_ROUNDS - 1
     // Images are only sent with the message they came with; later turns just keep the words.
     const convo = [...history.map(stripImages), ...added]
-    const reply = await callModel(cfg, last ? `${system}\n\n${WRAP_UP}` : system, convo, TOOLS, { signal: opts.signal })
+    const reply = await callModel(cfg, last ? `${system}\n\n${WRAP_UP}` : system, convo, TOOLS, { signal: opts.signal, allowTools: !last })
     if (reply.model && reply.model !== cfg.model) answeredBy = reply.model
     if (reply.usedBackupKey) usedBackupKey = true
     const text = reply.text.trim()
@@ -109,6 +110,7 @@ export function stepLabel(tool: string): string {
     case 'update_note': return 'Updating a note…'
     case 'tag_notes': return 'Tagging…'
     case 'set_reminder': return 'Setting a reminder…'
+    case 'organize_overview': return 'Scanning for duplicates and groups…'
     case 'organize_notes': return 'Organising…'
     case 'merge_notes': return 'Merging notes…'
     case 'split_note': return 'Splitting a note…'

@@ -374,15 +374,51 @@ describe('AI assistant loop', () => {
   const say = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] })
   it('answers from what it found when the tool steps run out', async () => {
     let calls = 0
+    const bodies: any[] = []
     setFetchForTests((async (_url: string, init: RequestInit) => {
       calls++
-      const wrap = JSON.stringify(JSON.parse(String(init.body)).systemInstruction).includes(WRAP_UP)
+      const parsed = JSON.parse(String(init.body))
+      bodies.push(parsed)
+      const wrap = JSON.stringify(parsed.systemInstruction).includes(WRAP_UP)
       return new Response(JSON.stringify(wrap ? say('A partial answer.') : toolCall), { status: 200 })
     }) as typeof fetch)
     const r = await runTurn(gemini, [], 'go', fakePort([]))
     expect(calls).toBe(MAX_ROUNDS)
     expect(r.reply).toBe('A partial answer.')
     expect(r.incomplete).toBeUndefined()
+    // Earlier rounds allow tool calls; the final wrap-up round hard-blocks tools via Gemini toolConfig NONE.
+    expect(bodies[0].toolConfig).toBeUndefined()
+    expect(bodies.at(-1).toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } })
+  })
+  it('enforces API-level tool blocking on wrap-up for Gemini, OpenAI, and Anthropic while preserving tool history', () => {
+    const msgs: AiMessage[] = [{ role: 'user', text: 'Find duplicates' }]
+    const gem = geminiRequest('sys', msgs, TOOLS, false, undefined, 'gemini-flash-latest', false)
+    expect(gem.tools).toBeDefined()
+    expect(gem.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } })
+
+    const oai = openaiRequest('gpt-5.4-mini', 'sys', msgs, TOOLS, false, undefined, false)
+    expect(oai.tools).toBeDefined()
+    expect(oai.tool_choice).toBe('none')
+
+    const ant = anthropicRequest('claude-sonnet-5-5', 'sys', msgs, TOOLS, false, undefined, false)
+    expect(ant.tools).toBeDefined()
+    expect(ant.tool_choice).toEqual({ type: 'none' })
+  })
+  it('organize_overview returns near-duplicate groups with similarity % and snippets in one call while skipping private/trashed/archived notes', () => {
+    const port = fakePort([
+      newNote({ id: 'd1', title: 'Groceries', body: 'Milk eggs bread apples coffee beans' }),
+      newNote({ id: 'd2', title: 'Groceries list', body: 'Milk eggs bread apples coffee beans butter' }),
+      newNote({ id: 'tr', title: 'Groceries', body: 'Milk eggs bread apples coffee beans', isTrashed: true }),
+      newNote({ id: 'lk', title: 'Groceries', body: 'Milk eggs bread apples coffee beans', isLocked: true }),
+      newNote({ id: 'ar', title: 'Groceries', body: 'Milk eggs bread apples coffee beans', isArchived: true }),
+      newNote({ id: 'u1', title: 'Dentist', body: 'Dr Rao Friday 4pm' }),
+    ])
+    const ov = organizeOverview(port)
+    expect(ov.duplicate_groups).toHaveLength(1)
+    expect(ov.duplicate_groups[0].ids.sort()).toEqual(['d1', 'd2'])
+    expect(ov.duplicate_groups[0].similarity_pct).toBeGreaterThanOrEqual(65)
+    expect(ov.duplicate_groups[0].snippets.every((s: string) => s.includes('Milk eggs bread'))).toBe(true)
+    expect(systemPrompt()).toContain('duplicate_groups')
   })
   it('says plainly when steps ran out or the reply was empty, so the app can offer Retry', async () => {
     setFetchForTests((async () => new Response(JSON.stringify(toolCall), { status: 200 })) as unknown as typeof fetch)

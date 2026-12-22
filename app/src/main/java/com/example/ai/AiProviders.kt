@@ -165,7 +165,7 @@ object AiProviders {
         return out
     }
 
-    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, thinkingKind: String? = null, thinking: String? = null, targetModel: String? = null): JSONObject {
+    fun geminiRequest(system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, thinkingKind: String? = null, thinking: String? = null, targetModel: String? = null, allowTools: Boolean = true): JSONObject {
         val contents = JSONArray()
         for (m in messages) when (m) {
             is AiMessage.User -> {
@@ -199,6 +199,9 @@ object AiProviders {
             val decls = JSONArray()
             tools.forEach { decls.put(JSONObject().put("name", it.name).put("description", it.description).put("parameters", geminiSchema(it.parameters))) }
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
+            if (!allowTools) {
+                body.put("toolConfig", JSONObject().put("functionCallingConfig", JSONObject().put("mode", "NONE")))
+            }
         }
         val gen = JSONObject()
         if (json) gen.put("responseMimeType", "application/json")
@@ -232,7 +235,7 @@ object AiProviders {
     }
 
     // ---------------- OpenAI ----------------
-    fun openaiRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null): JSONObject {
+    fun openaiRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null, allowTools: Boolean = true): JSONObject {
         val out = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for (m in messages) when (m) {
             is AiMessage.User -> if (m.images.isEmpty()) {
@@ -269,6 +272,7 @@ object AiProviders {
                     .put("function", JSONObject().put("name", it.name).put("description", it.description).put("parameters", it.parameters)))
             }
             body.put("tools", list)
+            if (!allowTools) body.put("tool_choice", "none")
         }
         if (json) body.put("response_format", JSONObject().put("type", "json_object"))
         if (effort != null) body.put("reasoning_effort", effort)
@@ -293,7 +297,7 @@ object AiProviders {
     }
 
     // ---------------- Anthropic ----------------
-    fun anthropicRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null): JSONObject {
+    fun anthropicRequest(model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, effort: String? = null, allowTools: Boolean = true): JSONObject {
         val out = JSONArray()
         fun push(role: String, blocks: JSONArray) {
             val last = if (out.length() > 0) out.getJSONObject(out.length() - 1) else null
@@ -331,6 +335,7 @@ object AiProviders {
             val list = JSONArray()
             tools.forEach { list.put(JSONObject().put("name", it.name).put("description", it.description).put("input_schema", it.parameters)) }
             body.put("tools", list)
+            if (!allowTools) body.put("tool_choice", JSONObject().put("type", "none"))
         }
         return body
     }
@@ -473,15 +478,15 @@ object AiProviders {
     fun resetBusyForTests() = busyUntil.clear()
     private fun isBusy(provider: AiProvider, model: String) = (busyUntil["${provider.id}:$model"] ?: 0L) > System.currentTimeMillis()
 
-    private suspend fun callOne(cfg: AiConfig, model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, retries: Int): ModelReply =
+    private suspend fun callOne(cfg: AiConfig, model: String, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, retries: Int, allowTools: Boolean = true): ModelReply =
         when (cfg.provider) {
             AiProvider.GEMINI -> {
                 val kind = AiEffort.staticEffort(AiProvider.GEMINI, model)?.kind
                     ?: if (cfg.effort?.matches(Regex("-?\\d+")) == true) "budget" else "level"
-                withEffort(cfg, model) { e -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, kind, e, model), retries)) }
+                withEffort(cfg, model) { e -> geminiReply(post(cfg, model, geminiRequest(system, messages, tools, json, kind, e, model, allowTools), retries)) }
             }
-            AiProvider.OPENAI -> withEffort(cfg, model) { e -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json, e), retries)) }
-            AiProvider.ANTHROPIC -> withEffort(cfg, model) { e -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), retries)) }
+            AiProvider.OPENAI -> withEffort(cfg, model) { e -> openaiReply(post(cfg, model, openaiRequest(model, system, messages, tools, json, e, allowTools), retries)) }
+            AiProvider.ANTHROPIC -> withEffort(cfg, model) { e -> anthropicReply(post(cfg, model, anthropicRequest(model, system, messages, tools, json, e, allowTools), retries)) }
         }
 
     /**
@@ -489,7 +494,7 @@ object AiProviders {
      * chosen model stays busy after its retries, tries the fallback models in turn (one retry each)
      * and says in the reply which model answered. A model that was busy is skipped for two minutes.
      */
-    private suspend fun callChain(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean): ModelReply {
+    private suspend fun callChain(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec>, json: Boolean, allowTools: Boolean = true): ModelReply {
         val chosen = cfg.model.ifBlank { cfg.provider.defaultModel }
         val all = listOf(chosen) + fallbackModels(cfg.provider, chosen)
         val order = all.filter { !isBusy(cfg.provider, it) }.ifEmpty { all }
@@ -499,7 +504,7 @@ object AiProviders {
             // The effort picked in settings is for the chosen model; a fallback uses its own default.
             val c = if (model == chosen) cfg else cfg.copy(model = model, effort = null)
             try {
-                return callOne(c, model, system, messages, tools, json, if (model == order.first()) 3 else 1).copy(model = model)
+                return callOne(c, model, system, messages, tools, json, if (model == order.first()) 3 else 1, allowTools).copy(model = model)
             } catch (e: AiException) {
                 if (e.status !in BUSY_STATUSES || (e.outOfCredits && cfg.backupKey != null)) throw e
                 busyUntil["${cfg.provider.id}:$model"] = System.currentTimeMillis() + BUSY_FOR_MS
@@ -523,15 +528,15 @@ object AiProviders {
      * of credits or quota and a backup key is saved, the backup key answers instead
      * ([ModelReply.usedBackupKey]), and keeps answering for ten minutes before the main key is tried again.
      */
-    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false): ModelReply {
+    suspend fun callModel(cfg: AiConfig, system: String, messages: List<AiMessage>, tools: List<ToolSpec> = emptyList(), json: Boolean = false, allowTools: Boolean = true): ModelReply {
         val backup = cfg.backupKey?.takeIf { it.isNotEmpty() && it != cfg.apiKey }?.let { cfg.copy(apiKey = it, backupKey = null) }
-        if (backup != null && mainKeyOutUntil > System.currentTimeMillis()) return callChain(backup, system, messages, tools, json).copy(usedBackupKey = true)
+        if (backup != null && mainKeyOutUntil > System.currentTimeMillis()) return callChain(backup, system, messages, tools, json, allowTools).copy(usedBackupKey = true)
         return try {
-            callChain(cfg, system, messages, tools, json)
+            callChain(cfg, system, messages, tools, json, allowTools)
         } catch (e: AiException) {
             if (backup == null || !e.outOfCredits) throw e
             mainKeyOutUntil = System.currentTimeMillis() + MAIN_KEY_OUT_FOR_MS
-            callChain(backup, system, messages, tools, json).copy(usedBackupKey = true)
+            callChain(backup, system, messages, tools, json, allowTools).copy(usedBackupKey = true)
         }
     }
 

@@ -6,6 +6,7 @@ import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.data.repository.ChecklistSnapshotItem
+import com.example.domain.DuplicateFinder
 import com.example.domain.INote
 import com.example.domain.MergeSuggestions
 import com.example.domain.Insights
@@ -257,7 +258,7 @@ object AiTools {
             ),
         ),
         ToolSpec("tag_notes", "Add and/or remove tags on notes. New tags are created.", obj("ids" to ids, "add" to strs("Tags to add, as Parent/Child paths"), "remove" to strs("Tags to remove"), "clear" to JSONObject().put("type", "boolean").put("description", "Remove every tag first"), required = listOf("ids"))),
-        ToolSpec("organize_overview", "An overview for reorganising: the tag tree with note counts, empty tags, tags with similar names, very big tags, untagged notes, and groups of notes that look like duplicates or belong together. Use it before suggesting a reorganisation.", obj()),
+        ToolSpec("organize_overview", "Scans every note in ONE call and returns duplicate_groups (exact and near-duplicate notes with similarity % and snippets), related_groups (notes that share an identifier, title word or small tag, with snippets), untagged notes, and the tag tree (empty, similar or very big tags). Always call this FIRST when asked to find duplicates, merge duplicates, or reorganise notes/tags.", obj()),
         ToolSpec("set_reminder", "Set a time reminder on notes, or clear it when at is left out.", obj("ids" to ids, "at" to str("Local time, YYYY-MM-DDTHH:MM"), required = listOf("ids"))),
         ToolSpec(
             "organize_notes", "Pin, unpin, archive, unarchive, move to trash, or restore from trash.",
@@ -976,8 +977,11 @@ object AiTools {
             val x = similarKey(tags[i].name); val y = similarKey(tags[j].name)
             if (x.isNotEmpty() && (x == y || (minOf(x.length, y.length) >= 5 && editDistance(x, y) <= 1))) similar += listOf(tagPath(tags[i].id, tags), tagPath(tags[j].id, tags))
         }
-        val untagged = notes.filter { !it.note.isArchived && it.tags.isEmpty() }
-        val groups = MergeSuggestions.suggest(notes.filter { !it.note.isArchived }).take(10)
+        val active = notes.filter { !it.note.isArchived }
+        val untagged = active.filter { it.tags.isEmpty() }
+        val dupes = DuplicateFinder.findDuplicates(active, 0.65).take(15)
+        val groups = MergeSuggestions.suggest(active).take(10)
+        fun noteSnippet(d: NoteWithDetails) = short(d.note.body.ifBlank { d.sortedChecklist.joinToString(", ") { it.text } }, 100)
         return JSONObject()
             .put("notes", notes.size)
             .put("tags", JSONArray(tree.map { JSONObject().put("tag", it.tag).put("notes", it.notes).put("with_subtags", it.withSub).put("subtags", it.subs) }))
@@ -987,7 +991,21 @@ object AiTools {
             .put("untagged", JSONObject().put("count", untagged.size).put("notes", JSONArray(untagged.take(40).map { d ->
                 JSONObject().put("id", d.note.id).put("title", title(d)).put("snippet", short(d.note.body.ifBlank { d.sortedChecklist.joinToString(", ") { it.text } }, 70))
             })))
-            .put("related_groups", JSONArray(groups.map { g -> JSONObject().put("why", g.reason).put("ids", JSONArray(g.notes.map { it.note.id })).put("titles", JSONArray(g.notes.map { title(it) })) }))
+            .put("duplicate_groups", JSONArray(dupes.map { g ->
+                val all = listOf(g.primary) + g.duplicates
+                JSONObject()
+                    .put("similarity_pct", kotlin.math.round(g.similarity * 100).toInt())
+                    .put("ids", JSONArray(all.map { it.note.id }))
+                    .put("titles", JSONArray(all.map { title(it) }))
+                    .put("snippets", JSONArray(all.map { noteSnippet(it) }))
+            }))
+            .put("related_groups", JSONArray(groups.map { g ->
+                JSONObject()
+                    .put("why", g.reason)
+                    .put("ids", JSONArray(g.notes.map { it.note.id }))
+                    .put("titles", JSONArray(g.notes.map { title(it) }))
+                    .put("snippets", JSONArray(g.notes.map { noteSnippet(it) }))
+            }))
     }
 
     private suspend fun trashTools(a: JSONObject, port: AiNotesPort, fx: TurnEffects, confirm: AiConfirm?): JSONObject {

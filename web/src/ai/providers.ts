@@ -128,7 +128,7 @@ function foreignParts(parts: unknown[], target: string): unknown[] {
   })
 }
 
-export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, thinking?: GeminiThinking, targetModel?: string) {
+export function geminiRequest(system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, thinking?: GeminiThinking, targetModel?: string, allowTools = true) {
   const contents: unknown[] = []
   for (const m of messages) {
     if (m.role === 'user') {
@@ -142,7 +142,10 @@ export function geminiRequest(system: string, messages: AiMessage[], tools: Tool
     }
   }
   const body: Record<string, unknown> = { systemInstruction: { parts: [{ text: system }] }, contents }
-  if (tools.length) body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }]
+  if (tools.length) {
+    body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }]
+    if (!allowTools) body.toolConfig = { functionCallingConfig: { mode: 'NONE' } }
+  }
   const gen: Record<string, unknown> = {}
   if (json) gen.responseMimeType = 'application/json'
   if (thinking) gen.thinkingConfig = thinking.kind === 'budget' ? { thinkingBudget: Number(thinking.value) } : { thinkingLevel: thinking.value }
@@ -168,7 +171,7 @@ export function geminiReply(data: any): ModelReply {
 }
 
 // ---------------- OpenAI ----------------
-export function openaiRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string) {
+export function openaiRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string, allowTools = true) {
   const out: unknown[] = [{ role: 'system', content: system }]
   for (const m of messages) {
     if (m.role === 'user') {
@@ -185,7 +188,10 @@ export function openaiRequest(model: string, system: string, messages: AiMessage
     }
   }
   const body: Record<string, unknown> = { model, messages: out }
-  if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
+  if (tools.length) {
+    body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
+    if (!allowTools) body.tool_choice = 'none'
+  }
   if (json) body.response_format = { type: 'json_object' }
   if (effort) body.reasoning_effort = effort
   return body
@@ -204,7 +210,7 @@ export function openaiReply(data: any): ModelReply {
 }
 
 // ---------------- Anthropic ----------------
-export function anthropicRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string) {
+export function anthropicRequest(model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, effort?: string, allowTools = true) {
   const out: { role: string; content: unknown }[] = []
   const push = (role: string, blocks: unknown[]) => {
     const last = out[out.length - 1]
@@ -228,7 +234,10 @@ export function anthropicRequest(model: string, system: string, messages: AiMess
     messages: out,
   }
   if (effort) body.output_config = { effort }
-  if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }))
+  if (tools.length) {
+    body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }))
+    if (!allowTools) body.tool_choice = { type: 'none' }
+  }
   return body
 }
 
@@ -396,14 +405,14 @@ const BUSY_FOR_MS = 2 * 60_000
 export function resetBusyForTests() { busyUntil.clear() }
 const isBusy = (provider: ProviderId, model: string) => (busyUntil.get(`${provider}:${model}`) ?? 0) > Date.now()
 
-async function callOne(cfg: AiConfig, model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, signal: AbortSignal | undefined, retries: number): Promise<ModelReply> {
+async function callOne(cfg: AiConfig, model: string, system: string, messages: AiMessage[], tools: ToolSpec[], json: boolean, signal: AbortSignal | undefined, retries: number, allowTools = true): Promise<ModelReply> {
   switch (cfg.provider) {
     case 'gemini': {
       const kind = staticEffort('gemini', model)?.kind ?? (cfg.effort && /^-?\d+$/.test(cfg.effort) ? 'budget' : 'level')
-      return withEffort(cfg, model, async (e) => geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, e ? { kind, value: e } : undefined, model), signal, retries)))
+      return withEffort(cfg, model, async (e) => geminiReply(await post(cfg, model, geminiRequest(system, messages, tools, json, e ? { kind, value: e } : undefined, model, allowTools), signal, retries)))
     }
-    case 'openai': return withEffort(cfg, model, async (e) => openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json, e), signal, retries)))
-    case 'anthropic': return withEffort(cfg, model, async (e) => anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json, e), signal, retries)))
+    case 'openai': return withEffort(cfg, model, async (e) => openaiReply(await post(cfg, model, openaiRequest(model, system, messages, tools, json, e, allowTools), signal, retries)))
+    case 'anthropic': return withEffort(cfg, model, async (e) => anthropicReply(await post(cfg, model, anthropicRequest(model, system, messages, tools, json, e, allowTools), signal, retries)))
   }
 }
 
@@ -412,9 +421,10 @@ async function callOne(cfg: AiConfig, model: string, system: string, messages: A
  * chosen model stays busy after its retries, tries the fallback models in turn (one retry each) and
  * says in the reply which model answered. A model that was busy is skipped for two minutes.
  */
-async function callChain(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[], opts: { json?: boolean; signal?: AbortSignal }): Promise<ModelReply> {
+async function callChain(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[], opts: { json?: boolean; signal?: AbortSignal; allowTools?: boolean }): Promise<ModelReply> {
   const chosen = cfg.model || providerInfo(cfg.provider).defaultModel
   const json = !!opts.json
+  const allowTools = opts.allowTools !== false
   const all = [chosen, ...fallbackModels(cfg.provider, chosen)]
   const ready = all.filter((m) => !isBusy(cfg.provider, m))
   const order = ready.length ? ready : all
@@ -424,7 +434,7 @@ async function callChain(cfg: AiConfig, system: string, messages: AiMessage[], t
     // The effort picked in settings is for the chosen model; a fallback uses its own default.
     const c = model === chosen ? cfg : { ...cfg, model, effort: undefined }
     try {
-      const reply = await callOne(c, model, system, messages, tools, json, opts.signal, model === order[0] ? 3 : 1)
+      const reply = await callOne(c, model, system, messages, tools, json, opts.signal, model === order[0] ? 3 : 1, allowTools)
       return { ...reply, model }
     } catch (e) {
       if (!(e instanceof AiError && BUSY_STATUSES.includes(e.status)) || (e.outOfCredits && cfg.backupKey)) throw e
@@ -448,7 +458,7 @@ export function resetBackupKeyForTests() { mainKeyOutUntil = 0 }
  * credits or quota and a backup key is saved, the backup key answers instead (usedBackupKey), and
  * keeps answering for ten minutes before the main key is tried again.
  */
-export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal } = {}): Promise<ModelReply> {
+export async function callModel(cfg: AiConfig, system: string, messages: AiMessage[], tools: ToolSpec[] = [], opts: { json?: boolean; signal?: AbortSignal; allowTools?: boolean } = {}): Promise<ModelReply> {
   const backup = cfg.backupKey && cfg.backupKey !== cfg.apiKey ? { ...cfg, apiKey: cfg.backupKey, backupKey: undefined } : null
   if (backup && mainKeyOutUntil > Date.now()) return { ...(await callChain(backup, system, messages, tools, opts)), usedBackupKey: true }
   try {

@@ -1634,16 +1634,59 @@ class AiAssistantTest {
     @Test
     fun `when tool steps run out the model answers from what it found, else the reply says why`() = runBlocking {
         val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
-        wrapUpModel("A partial answer.")
+        val seenBodies = mutableListOf<JSONObject>()
+        AiProviders.http = AiHttp { method, _, _, body ->
+            if (method == "GET") return@AiHttp HttpReply(200, "{}")
+            val json = JSONObject(body!!)
+            seenBodies += json
+            val wrap = json.optJSONObject("systemInstruction").toString().contains(AiAgent.WRAP_UP)
+            HttpReply(200, (if (wrap) geminiText("A partial answer.") else geminiCall("search_notes", JSONObject().put("query", "x"))).toString())
+        }
         val r = AiAgent.runTurn(cfg, emptyList(), "go", port)
         assertEquals("A partial answer.", r.reply)
         assertNull(r.incomplete)
+        assertEquals(AiAgent.MAX_ROUNDS, seenBodies.size)
+        assertNull(seenBodies.first().optJSONObject("toolConfig"))
+        assertEquals("NONE", seenBodies.last().optJSONObject("toolConfig")?.optJSONObject("functionCallingConfig")?.optString("mode"))
+
+        // Verify all three providers honor allowTools = false while keeping tool declarations for history.
+        val userOnly = listOf<AiMessage>(AiMessage.User("Find duplicates"))
+        val gemReq = AiProviders.geminiRequest("sys", userOnly, AiTools.TOOLS, json = false, allowTools = false)
+        assertEquals("NONE", gemReq.optJSONObject("toolConfig")?.optJSONObject("functionCallingConfig")?.optString("mode"))
+        assertTrue(gemReq.has("tools"))
+        val oaiReq = AiProviders.openaiRequest("gpt-5.4-mini", "sys", userOnly, AiTools.TOOLS, json = false, allowTools = false)
+        assertEquals("none", oaiReq.optString("tool_choice"))
+        assertTrue(oaiReq.has("tools"))
+        val antReq = AiProviders.anthropicRequest("claude-sonnet-5-5", "sys", userOnly, AiTools.TOOLS, json = false, allowTools = false)
+        assertEquals("none", antReq.optJSONObject("tool_choice")?.optString("type"))
+        assertTrue(antReq.has("tools"))
+
         wrapUpModel(null)
         val out = AiAgent.runTurn(cfg, emptyList(), "go", port)
         assertEquals(AiAgent.STEPS_RAN_OUT, out.reply)
         assertEquals(AiAgent.STEPS_RAN_OUT, out.incomplete)
         fakeHttp(geminiText(""))
         assertEquals(AiAgent.EMPTY_REPLY, AiAgent.runTurn(cfg, emptyList(), "go", port).incomplete)
+    }
+
+    @Test
+    fun `organize_overview returns near-duplicate groups with similarity pct and snippets in one call`() = runBlocking {
+        val id1 = repo.createNote(title = "Groceries", body = "Milk eggs bread apples coffee beans")
+        val id2 = repo.createNote(title = "Groceries list", body = "Milk eggs bread apples coffee beans butter")
+        repo.createNote(title = "Groceries", body = "Milk eggs bread apples coffee beans", isLocked = true)
+        repo.createNote(title = "Dentist", body = "Dr Rao Friday 4pm")
+
+        val ov = AiTools.organizeOverview(port)
+        val dupes = ov.getJSONArray("duplicate_groups")
+        assertEquals(1, dupes.length())
+        val g = dupes.getJSONObject(0)
+        assertTrue(g.getInt("similarity_pct") >= 65)
+        val ids = (0 until g.getJSONArray("ids").length()).map { g.getJSONArray("ids").getString(it) }.toSet()
+        assertEquals(setOf(id1, id2), ids)
+        val snippets = g.getJSONArray("snippets")
+        assertEquals(2, snippets.length())
+        assertTrue(snippets.getString(0).contains("Milk eggs bread"))
+        assertTrue(AiAgent.systemPrompt().contains("duplicate_groups"))
     }
 
     @Test

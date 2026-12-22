@@ -5,7 +5,7 @@
 // changeable here: the model doesn't even learn their titles. Every change is recorded so the
 // whole turn can be undone with one tap.
 import { isPrivate, newChecklistItem, noteColor, NOTE_COLORS, sortedChecklist, type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag } from '../model'
-import { encodeRecurrence, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
+import { encodeRecurrence, findDuplicates, nextResetAfter, uncheckMarkdownTasks, type Recurrence } from '../domain/notes'
 import { dayKey, fullText, habitDays, isJournal, habitStats, HABIT_FINGERPRINT, isHabit, toggleHabitDay, tokenize } from '../domain/insights'
 import { combine, suggest } from '../domain/mergeSuggestions'
 import { COVER_GRADIENTS } from '../domain/insights'
@@ -273,7 +273,7 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'organize_overview',
-    description: 'An overview for reorganising: the tag tree with note counts, empty tags, tags with similar names, very big tags, untagged notes, and groups of notes that look like duplicates or belong together. Use it before suggesting a reorganisation.',
+    description: 'Scans every note in ONE call and returns duplicate_groups (exact and near-duplicate notes with similarity % and snippets), related_groups (notes that share an identifier, title word or small tag, with snippets), untagged notes, and the tag tree (empty, similar or very big tags). Always call this FIRST when asked to find duplicates, merge duplicates, or reorganise notes/tags.',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -771,8 +771,11 @@ export function organizeOverview(port: NotesPort) {
     const x = SIMILAR(tags[i].name), y = SIMILAR(tags[j].name)
     if (x && (x === y || (Math.min(x.length, y.length) >= 5 && editDistance(x, y) <= 1))) similar.push([path(tags[i].id), path(tags[j].id)])
   }
-  const untagged = notes.filter((n) => !n.isArchived && n.tagIds.length === 0)
-  const groups = suggest(notes.filter((n) => !n.isArchived), tags).slice(0, 10)
+  const active = notes.filter((n) => !n.isArchived)
+  const untagged = active.filter((n) => n.tagIds.length === 0)
+  const dupes = findDuplicates(active, 0.65).slice(0, 15)
+  const groups = suggest(active, tags).slice(0, 10)
+  const noteSnippet = (n: Note) => short(n.body || n.checklist.map((c) => c.text).join(', '), 100)
   return {
     notes: notes.length,
     tags: tree,
@@ -780,7 +783,11 @@ export function organizeOverview(port: NotesPort) {
     similar_tags: similar.slice(0, 20),
     big_tags: tree.filter((t) => t.notes > 40).map((t) => t.tag),
     untagged: { count: untagged.length, notes: untagged.slice(0, 40).map((n) => ({ id: n.id, title: title(n), snippet: short(n.body || n.checklist.map((c) => c.text).join(', '), 70) })) },
-    related_groups: groups.map((g) => ({ why: g.reason, ids: g.notes.map((n) => n.id), titles: g.notes.map(title) })),
+    duplicate_groups: dupes.map((g) => {
+      const all = [g.primary, ...g.duplicates]
+      return { similarity_pct: Math.round(g.similarity * 100), ids: all.map((n) => n.id), titles: all.map(title), snippets: all.map(noteSnippet) }
+    }),
+    related_groups: groups.map((g) => ({ why: g.reason, ids: g.notes.map((n) => n.id), titles: g.notes.map(title), snippets: g.notes.map(noteSnippet) })),
   }
 }
 

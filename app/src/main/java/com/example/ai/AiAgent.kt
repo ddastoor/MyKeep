@@ -11,7 +11,7 @@ import java.util.TimeZone
  */
 object AiAgent {
     /** At most this many model calls per user message, so a confused model can't loop forever. */
-    const val MAX_ROUNDS = 12
+    const val MAX_ROUNDS = 20
 
     data class Context(val noteId: String, val title: String)
 
@@ -35,6 +35,7 @@ object AiAgent {
             add("- For a request with several steps or bulk changes, or one you can only partly do with your tools, first find what you need, then call plan_steps once with every step marked doable or not, before changing anything. Never quietly skip a step or say it worked when it didn't. If there is a close alternative you can do (for example a note with an email draft instead of sending it), offer it as the workaround. Say what's missing in one plain line, never \"unsupported function\".")
             add("- To combine notes use merge_notes, to break one up use split_note, and to move list items, text or images between notes use move_items: they keep ticks, images and history. The app asks the user to approve each one, so don't ask first in words. If the user says no, stop and say nothing changed.")
             add("- To summarise or combine several notes into one new note in your own words, read them with get_note, then call summarize_notes; it asks the user whether to keep the originals, so don't ask in words.")
+            add("- To find duplicate or near-duplicate notes (or notes that belong together), call organize_overview FIRST — it scans every note in one step and returns duplicate_groups and related_groups with snippets. Don't call get_note one by one across your notes; only call get_note if a snippet isn't enough. If both lists are empty, say plainly that no duplicates were found (and offer to open the Duplicates screen to lower the threshold).")
             add("- Reorganising: tags nest as Parent/Child. Use tag_tools (create, rename, move, merge, delete) and tag_notes (add, remove, clear) for bulk changes; search_notes with untagged true finds notes without tags. To reorganise or suggest a reorganisation, call organize_overview, read what you need, then propose concrete steps with plan_steps (for example \"Merge the tag Recipe into Cooking\", \"Put Work and Home under Life\", \"Tag 12 untagged notes with Travel\", \"Combine the 3 Paris notes\"). The user can untick steps: do only do_now, then say briefly what changed.")
             add("- Ask before moving more than 3 notes to the trash or replacing a note's whole text, unless the user clearly asked for exactly that.")
             add("- Keep replies short: a sentence or two on what you found or did. The user can undo all your changes with the Undo button under your reply.")
@@ -86,7 +87,7 @@ object AiAgent {
         val past = history.map { if (it is AiMessage.User && it.images.isNotEmpty()) it.copy(images = emptyList()) else it }
         for (round in 0 until MAX_ROUNDS) {
             val last = round == MAX_ROUNDS - 1
-            val reply = AiProviders.callModel(cfg, if (last) "$system\n\n$WRAP_UP" else system, past + added, AiTools.TOOLS)
+            val reply = AiProviders.callModel(cfg, if (last) "$system\n\n$WRAP_UP" else system, past + added, AiTools.TOOLS, allowTools = !last)
             if (reply.model != null && reply.model != cfg.model) answeredBy = reply.model
             if (reply.usedBackupKey) usedBackupKey = true
             val said = reply.text.trim()
@@ -119,6 +120,7 @@ object AiAgent {
         "update_note" -> "Updating a note…"
         "tag_notes" -> "Tagging…"
         "set_reminder" -> "Setting a reminder…"
+        "organize_overview" -> "Scanning for duplicates and groups…"
         "organize_notes" -> "Organising…"
         "merge_notes" -> "Merging notes…"
         "split_note" -> "Splitting a note…"
