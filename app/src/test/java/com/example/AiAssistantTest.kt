@@ -103,6 +103,8 @@ class AiAssistantTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        com.example.ai.AiDeepInsights.clearAllThreads(context)
+        com.example.ai.AiDeepInsights.clearCache()
         db = Room.inMemoryDatabaseBuilder(context, MyKeepDatabase::class.java)
             .allowMainThreadQueries().setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run).build()
         repo = NotesRepository(db.dao(), MutableStateFlow(VaultSession.State()))
@@ -115,6 +117,8 @@ class AiAssistantTest {
         AiProviders.resetBusyForTests()
         AiProviders.resetBackupKeyForTests()
         AiProviders.retryBaseMs = 2000L
+        com.example.ai.AiDeepInsights.clearAllThreads(context)
+        com.example.ai.AiDeepInsights.clearCache()
         scope.cancel()
         runCatching { db.close() }
     }
@@ -1993,5 +1997,218 @@ class AiAssistantTest {
         val violations = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
         assertEquals("TimelineScreen narrow 200% font layout violations", emptyList<com.example.visual.LayoutLint.Violation>(), violations)
         composeRule.onNodeWithTag("timeline_include_archived").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `conversational deeper insights supports follow-ups with web-search toggle, PII masking, live note context, private refusal, and JSON thread persistence`() = runBlocking {
+        // 1. follow_ups parsing deduplicates and caps at 3.
+        val parsed = com.example.ai.AiDeepInsights.parse(
+            JSONObject()
+                .put("summary", "Initial report.")
+                .put("follow_ups", JSONArray(listOf("Compare prices", "Compare prices", " ", "Make checklist", "Check warranty", "Fourth dropped")))
+                .toString(),
+            emptyList(),
+        )!!
+        assertEquals(listOf("Compare prices", "Make checklist", "Check warranty"), parsed.followUps)
+        assertEquals("### Question?\nAnswer text", com.example.ai.AiDeepInsights.answerAsMarkdown("Question?", "Answer text"))
+        assertEquals("Standalone", com.example.ai.AiDeepInsights.answerAsMarkdown(null, "Standalone"))
+        assertTrue(com.example.ai.AiDeepInsights.buildFollowUpPrompt(listOf("Travel"), webSearch = true).contains("search the web thoroughly"))
+        assertTrue(com.example.ai.AiDeepInsights.buildFollowUpPrompt(listOf("Travel"), webSearch = false).contains("Web search is turned OFF"))
+
+        val noteId = repo.createNote(title = "Goa trip", body = "Call +91 98765 43210.\n\n## From the web\n- **Best season:** Nov to Feb")
+        val beachId = repo.createNote(title = "Beach packing", body = "Sunscreen and towel")
+        val lockedId = repo.createNote(title = "Secret Vault", body = "Passport X99", isLocked = true)
+        val all = repo.getAllNotesOnce()
+        val note = all.first { it.note.id == noteId }
+        val locked = all.first { it.note.id == lockedId }
+
+        val turn1 = com.example.ai.DeepTurn(
+            id = "t1",
+            question = null,
+            webSearch = true,
+            result = com.example.ai.DeepInsights(
+                summary = "Goa beach trip in March.",
+                kind = "event",
+                facts = listOf("Best season" to "Nov to Feb"),
+                followUps = listOf("Compare airport taxis"),
+            ),
+        )
+
+        // 2. Follow-up with webSearch = true & mask = true: masks phones in BOTH live note and question, unmasks in answer & followUps, and includes google_search tool.
+        val webJson = JSONObject()
+            .put("summary", "Confirm rate with [phone 1] or [phone 2].")
+            .put("facts", JSONArray().put(JSONObject().put("label", "Taxi").put("value", "INR 1,800")))
+            .put("links", JSONArray().put(JSONObject().put("title", "GoaMiles").put("url", "https://www.goamiles.com/").put("why", "official app")))
+            .put("suggestions", JSONArray().put(JSONObject().put("text", "Download GoaMiles").put("type", "todo").put("value", "Install GoaMiles")))
+            .put("follow_ups", JSONArray(listOf("Call [phone 2] for early check-in?")))
+        val groundedReply = JSONObject().put(
+            "candidates",
+            JSONArray().put(
+                JSONObject()
+                    .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "```json\n$webJson\n```"))))
+                    .put("groundingMetadata", JSONObject().put("groundingChunks", JSONArray().put(JSONObject().put("web", JSONObject().put("uri", "https://r/taxi").put("title", "goamiles.com"))))),
+            ),
+        )
+        val localReply = geminiText(
+            JSONObject()
+                .put("summary", "3-day itinerary drafted from your note.")
+                .put("facts", JSONArray().put(JSONObject().put("label", "Day 1").put("value", "Check in")))
+                .put("links", JSONArray().put(JSONObject().put("title", "Invented").put("url", "https://invented.example/x").put("why", "ignored")))
+                .put("follow_ups", JSONArray(listOf("Add dinner spots?")))
+                .toString(),
+        )
+        val sent = fakeHttp(groundedReply, localReply)
+        val cfg = AiConfig(AiProvider.GEMINI, "gemini-flash-latest", "k")
+
+        val rWeb = com.example.ai.AiDeepInsights.askFollowUp(
+            cfg, note, all, emptyList(), emptyList(), listOf("Travel"), listOf(turn1),
+            "Check airport taxi fares and ask about +91 91111 22222",
+            com.example.ai.AiDeepInsights.Options(mask = true, maskNames = false, webSearch = true),
+        )
+        assertTrue(sent[0].has("tools"))
+        val sent0Str = sent[0].toString()
+        assertTrue(sent0Str.contains("Best season:** Nov to Feb"))
+        assertTrue(sent0Str.contains("PREVIOUS INSIGHTS & CONVERSATION"))
+        assertFalse(sent0Str.contains("98765"))
+        assertFalse(sent0Str.contains("91111"))
+        assertFalse(sent0Str.contains("Passport"))
+        assertEquals("Confirm rate with +91 98765 43210 or +91 91111 22222.", rWeb.summary)
+        assertEquals(listOf("Call +91 91111 22222 for early check-in?"), rWeb.followUps)
+        assertEquals(listOf("https://www.goamiles.com/"), rWeb.links.map { it.second })
+
+        // 3. Follow-up with webSearch = false: omits google_search tool and drops invented links.
+        val rLocal = com.example.ai.AiDeepInsights.askFollowUp(
+            cfg, note, all, emptyList(), emptyList(), listOf("Travel"), listOf(turn1),
+            "Turn into a 3-day itinerary",
+            com.example.ai.AiDeepInsights.Options(mask = false, maskNames = false, webSearch = false),
+        )
+        assertFalse(sent[1].has("tools"))
+        assertEquals("3-day itinerary drafted from your note.", rLocal.summary)
+        assertTrue(rLocal.links.isEmpty())
+        assertTrue(rLocal.sources.isEmpty())
+        assertEquals(listOf("Add dinner spots?"), rLocal.followUps)
+
+        // 4. Locked note and blank question fail before network.
+        val countBefore = sent.size
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.askFollowUp(cfg, locked, all, emptyList(), emptyList(), emptyList(), emptyList(), "Hello?", com.example.ai.AiDeepInsights.Options(false, false)) }.isFailure)
+        assertTrue(runCatching { com.example.ai.AiDeepInsights.askFollowUp(cfg, note, all, emptyList(), emptyList(), emptyList(), emptyList(), "   ", com.example.ai.AiDeepInsights.Options(false, false)) }.isFailure)
+        assertEquals(countBefore, sent.size)
+
+        // 5. Local JSON file persistence: saveThread, markTurnAdded, clearThread, and file reload.
+        val t2 = com.example.ai.DeepTurn(id = "t2", question = "Compare taxis", webSearch = true, result = rWeb)
+        com.example.ai.AiDeepInsights.saveThread(context, com.example.ai.DeepThread(noteId = noteId, updatedAt = 1000L, turns = listOf(turn1, t2)))
+        com.example.ai.AiDeepInsights.markTurnAdded(context, noteId, "t2", "answer")
+        com.example.ai.AiDeepInsights.markTurnAdded(context, noteId, "t2", "answer")
+        val loaded = com.example.ai.AiDeepInsights.loadThread(context, noteId)!!
+        assertEquals(listOf("t1", "t2"), loaded.turns.map { it.id })
+        assertEquals(listOf("answer"), loaded.turns[1].addedKeys)
+        assertEquals(listOf("Call +91 91111 22222 for early check-in?"), loaded.turns[1].result.followUps)
+        assertTrue(File(context.filesDir, "deep_insights_threads.json").exists())
+
+        com.example.ai.AiDeepInsights.saveThread(context, com.example.ai.DeepThread(noteId = beachId, updatedAt = 2000L, turns = listOf(turn1)))
+        com.example.ai.AiDeepInsights.clearThread(context, noteId)
+        assertNull(com.example.ai.AiDeepInsights.loadThread(context, noteId))
+        assertNotNull(com.example.ai.AiDeepInsights.loadThread(context, beachId))
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `conversational deeper insights UI supports multi-turn follow-ups, web toggle, add-to-note, expanded dialog, persistence and passes LayoutLint at 320dp 200 percent font`() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        try {
+            val keys = keyStore().apply { save(AiProvider.GEMINI, "gemini-flash-latest", "AIzaTestKey12345") }
+            val noteId = runBlocking { repo.createNote(title = "Sony WH-1000XM5", body = "Considering headphones for work calls.") }
+            val all = runBlocking { repo.getAllNotesOnce() }
+
+            val turn1Json = JSONObject()
+                .put("summary", "Flagship ANC headphones with 30-hour battery life.")
+                .put("kind", "product")
+                .put("facts", JSONArray().put(JSONObject().put("label", "Battery").put("value", "30 hours")))
+                .put("suggestions", JSONArray().put(JSONObject().put("text", "Update firmware via Sony app").put("type", "tip")))
+                .put("follow_ups", JSONArray(listOf("Compare vs Bose QC Ultra", "India price?")))
+            val turn2Json = JSONObject()
+                .put("summary", "Sony is lighter at 250g; Bose folds flatter for travel.")
+                .put("facts", JSONArray().put(JSONObject().put("label", "Weight").put("value", "250g vs 254g")))
+                .put("todos", JSONArray(listOf("Try both in store")))
+                .put("follow_ups", JSONArray(listOf("Make pros and cons list")))
+            val turn3Json = JSONObject()
+                .put("summary", "Quick local pros and cons from your note.")
+                .put("follow_ups", JSONArray())
+
+            val sent = fakeHttp(geminiText(turn1Json.toString()), geminiText(turn2Json.toString()), geminiText(turn3Json.toString()))
+            val appended = mutableListOf<String>()
+            val todosAdded = mutableListOf<List<String>>()
+            val actions = com.example.ai.DeepInsightsActions(
+                onOpenNote = {},
+                onLinkNote = {},
+                onAddTag = {},
+                onSetReminder = {},
+                onAddTodos = { todosAdded += it },
+                onNewChecklist = {},
+                onAppendText = { t, _ -> appended += t },
+            )
+            composeRule.setContent {
+                com.example.ui.theme.MyKeepTheme {
+                    androidx.compose.foundation.layout.Column(
+                        androidx.compose.ui.Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        com.example.ai.DeepInsightsSection(keys, all.first { it.note.id == noteId }, all, emptyList(), emptyList(), actions)
+                    }
+                }
+            }
+
+            // Fresh state shows both Deeper insights button and direct composer.
+            composeRule.onNodeWithTag("deep_insights_run").assertExists()
+            composeRule.onNodeWithTag("deep_followup_input").assertExists()
+            composeRule.onNodeWithTag("deep_web_toggle").assertExists()
+
+            // Turn 1: tap Deeper insights -> summary, add answer, follow-up chip appear.
+            composeRule.onNodeWithTag("deep_insights_run").performClick()
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_followup_chip_0").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("deep_add_answer").performScrollTo().performClick()
+            composeRule.onNodeWithTag("deep_answer_done").assertExists()
+            assertEquals(listOf("Flagship ANC headphones with 30-hour battery life."), appended)
+
+            // Turn 2: tap follow-up chip -> multi-turn thread updates and passes LayoutLint.
+            composeRule.onNodeWithTag("deep_followup_chip_0").performScrollTo().performClick()
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("deep_turn_answer_1").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("deep_turn_question_1").assertExists()
+            composeRule.onNodeWithTag("deep_turn_todos_add_1").performScrollTo().performClick()
+            composeRule.onNodeWithTag("deep_turn_todos_done_1").assertExists()
+            assertEquals(listOf(listOf("Try both in store")), todosAdded)
+            assertEquals(2, sent.size)
+            assertTrue(sent[1].has("tools"))
+            assertEquals(
+                "Inline conversational Deeper insights LayoutLint violations",
+                emptyList<com.example.visual.LayoutLint.Violation>(),
+                com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode()),
+            )
+
+            // Turn 3: open Expand full-height dialog -> toggle Web search OFF -> type custom question -> LayoutLint passes!
+            composeRule.onNodeWithTag("deep_expand").performScrollTo().performClick()
+            composeRule.waitUntil(3_000) { composeRule.onAllNodesWithTag("deep_expanded_dialog").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("exp_deep_web_toggle").performClick()
+            composeRule.onNodeWithTag("exp_deep_followup_input").performTextInput("Summarize pros and cons")
+            composeRule.onNodeWithTag("exp_deep_followup_send").performClick()
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("exp_deep_turn_answer_2").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(3, sent.size)
+            assertFalse(sent[2].has("tools"))
+            assertEquals(
+                "Expanded dialog conversational Deeper insights LayoutLint violations",
+                emptyList<com.example.visual.LayoutLint.Violation>(),
+                com.example.visual.LayoutLint.check(composeRule.onNodeWithTag("deep_expanded_dialog").fetchSemanticsNode()),
+            )
+
+            // Close expanded dialog, verify persistence on disk, and test Clear button resets cleanly.
+            composeRule.onNodeWithTag("deep_expanded_close").performClick()
+            composeRule.waitForIdle()
+            assertEquals(3, com.example.ai.AiDeepInsights.loadThread(context, noteId)!!.turns.size)
+            composeRule.onNodeWithTag("deep_thread_clear").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("deep_insights_run").assertExists()
+            assertNull(com.example.ai.AiDeepInsights.loadThread(context, noteId))
+        } finally {
+            org.robolectric.RuntimeEnvironment.setFontScale(1f)
+        }
     }
 }

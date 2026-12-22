@@ -298,9 +298,14 @@ test('✨ Deeper insights in a note: unlocks, researches the web, masks details 
   await expect(card(page, 'Goa trip')).toContainText('Pay the hotel deposit')
   await expect(card(page, 'Goa trip')).toContainText('November to March')
 
-  // The note changed since, so the old answer is out of date and the button is offered again.
+  // Reopening the note keeps the locally saved Deeper Insights thread (with Done/Added states remembered),
+  // and tapping Clear resets cleanly back to the fresh Deeper insights button.
   await card(page, 'Goa trip').click()
   await page.getByTestId('note-insights').locator('summary').click()
+  await expect(page.getByTestId('deep-insights-result')).toBeVisible()
+  await expect(page.getByTestId('deep-facts')).toContainText('Done')
+  await expect(page.getByTestId('deep-followup-input')).toBeVisible()
+  await page.getByTestId('deep-thread-clear').click()
   await expect(page.getByTestId('deep-insights-run')).toBeVisible()
 })
 

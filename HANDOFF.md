@@ -4,16 +4,22 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.66.2** (fixed web blank screen on lazy-loaded screens such
-as `#/duplicates` after deployments: updated `web/public/sw.js` to fetch `index.html` with
-`cache: 'no-cache'` on install and navigate—bypassing GitHub Pages' 10-minute `max-age=600` HTTP
-cache—and ignore HTML 404s when caching assets; added `ErrorBoundary`, `lazyRetry`, `vite:preloadError`,
-and an `index.html` boot-script fallback so stale hashed chunks automatically recover once or show a
-friendly recovery card with **Reload MyKeep** and **Back to Notes** instead of ever unmounting to a
-blank page; builds on v1.66.1 AI assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo
-reconstruction & unified multi-select Rich Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1
-multiline checklist editing, and v1.64.0 Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite
-warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.67.0** (1:1 Android & Web **Conversational Deeper Insights**:
+the note's **Insights** panel now turns **Deeper insights** into an ongoing multi-turn research chat
+with both one-tap full web-grounded research and a direct custom-question composer; every follow-up
+turn receives the latest live note content + compact summary of prior turns and returns a direct
+**Answer** with one-tap **Add answer to note** & **Copy** plus fresh actionable **Key facts**,
+**Useful links**, **Suggestions** (including one-tap **Add to note** for tips), **To-dos**, **Dates**,
+**Tags**, **Related notes**, and **2–3 tappable follow-up question chips**; includes a **Web search:
+On/Off** toggle (`research()` when ON, `callModel()` when OFF), an **Expand** full-height modal for
+longer threads, **Mask personal details** covering follow-up prompts too, and device-local per-note
+thread persistence (`localStorage` `mykeep_deep_threads_v1` on Web, app-private
+`deep_insights_threads.json` on Android — zero Room DB / Google Drive sync schema changes) with
+automatic cleanup on Vault lock, sensitive lock, or permanent delete; builds on v1.66.2 web deploy
+blank-screen fix, v1.66.1 AI assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo reconstruction &
+unified multi-select Rich Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1 multiline checklist
+editing, and v1.64.0 Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full
+headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

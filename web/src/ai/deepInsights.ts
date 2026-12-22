@@ -8,7 +8,7 @@
 // (AiDeepInsights.kt).
 import { isPrivate, type Note, type Tag } from '../model'
 import { extractEntities, fullText, relatedNotes } from '../domain/insights'
-import { hostOf, research, type AiConfig, type WebSource } from './providers'
+import { callModel, hostOf, research, type AiConfig, type WebSource } from './providers'
 import { noteForPrompt } from './presets'
 import { localIso } from './tools'
 import { redact, unmask, type Masked } from './redact'
@@ -34,6 +34,8 @@ export interface DeepInsights {
   tags: string[]
   dates: { what: string; at: string }[]
   todos: string[]
+  /** 2–3 short follow-up questions the user can tap next to dig deeper or act on these insights. */
+  followUps?: string[]
   /** Pages the provider says it used. */
   sources: WebSource[]
   queries: string[]
@@ -79,7 +81,8 @@ export const DEEP_FORMAT = 'Finish with one JSON object in a ```json code block,
   '"related" (array of up to 5 {"id": string, "why": string}: other notes truly related in meaning, by their id, with a few words on how; [] if none are), ' +
   '"tags" (array of 1 to 3 short tags for this note; prefer the user\'s existing tags), ' +
   '"dates" (array of {"what": string, "at": "YYYY-MM-DDTHH:MM"} for every date, deadline or appointment in the note itself; use 09:00 when no time is given; [] if none), ' +
-  '"todos" (array of short strings, one per task in the note that is not already ticked; [] if none).'
+  '"todos" (array of short strings, one per task in the note that is not already ticked; [] if none), ' +
+  '"follow_ups" (array of 2 to 3 short, specific follow-up questions the user might ask next to dig deeper, compare options, or add more detail to this note; [] if none).'
 
 export function buildDeepPrompt(allTags: string[], now = Date.now()): string {
   return [
@@ -117,7 +120,7 @@ export function fromSources(url: string, sources: WebSource[]): boolean {
 
 type Parsed = Omit<DeepInsights, 'sources' | 'queries' | 'searchWidget' | 'sent' | 'masked' | 'model'>
 
-const KNOWN_KEYS = ['summary', 'kind', 'facts', 'links', 'suggestions', 'related', 'tags', 'dates', 'todos']
+const KNOWN_KEYS = ['summary', 'kind', 'facts', 'links', 'suggestions', 'related', 'tags', 'dates', 'todos', 'follow_ups']
 
 function looksLikeStringEnd(s: string, pos: number): boolean {
   let k = pos + 1
@@ -339,7 +342,8 @@ export function parseDeep(raw: string, cands: Candidate[], noteTags: string[] = 
     if ((type === 'todo' || type === 'tag') && !sug.value) sug.type = 'tip'
     return [sug]
   }).slice(0, 5)
-  return { summary: str(j.summary) || null, kind: str(j.kind) || null, facts, links, suggestions, related, tags, dates, todos }
+  const followUps = [...new Set(arr(j.follow_ups).map((q) => str(q)).filter(Boolean))].slice(0, 3)
+  return { summary: str(j.summary) || null, kind: str(j.kind) || null, facts, links, suggestions, related, tags, dates, todos, followUps }
 }
 
 /** Puts masked details back into everything the model wrote. */
@@ -354,6 +358,7 @@ function unmaskAll(p: Parsed, items: Masked[]): Parsed {
     suggestions: p.suggestions.map((s) => ({ ...s, text: u(s.text), value: un(s.value) })),
     related: p.related.map((r) => ({ ...r, why: u(r.why) })),
     tags: p.tags.map(u), dates: p.dates.map((d) => ({ ...d, what: u(d.what) })), todos: p.todos.map(u),
+    followUps: (p.followUps ?? []).map(u),
   }
 }
 
@@ -362,6 +367,113 @@ export interface DeepOptions {
   mask: boolean
   /** Also mask the people the notes mention. */
   maskNames: boolean
+  /** Use live web search grounding when answering follow-ups (default true). */
+  webSearch?: boolean
+}
+
+export interface DeepTurn {
+  id: string
+  /** Null for the initial one-tap Deeper insights report; non-null for user questions. */
+  question: string | null
+  webSearch: boolean
+  result: DeepInsights
+  createdAt: number
+  /** Keys of items from this turn already added to the note (persisted locally). */
+  addedKeys: string[]
+}
+
+export interface DeepThread {
+  noteId: string
+  updatedAt: number
+  turns: DeepTurn[]
+}
+
+export function buildFollowUpPrompt(allTags: string[], webSearch: boolean, now = Date.now()): string {
+  return [
+    'You are the ongoing research & note assistant inside MyKeep. The user is continuing a Deeper Insights conversation on THIS NOTE and just asked a specific follow-up question.',
+    `Today is ${new Date(now).toLocaleDateString('en-US', { weekday: 'long' })} ${localIso(now).slice(0, 10)}.`,
+    'THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE or previous replies unless the user explicitly asks to revise them.',
+    webSearch
+      ? 'If the user\'s question needs real-world facts, comparisons, prices, specs, steps, rules or official pages, search the web thoroughly and include concrete numbers and verified links you found.'
+      : 'Web search is turned OFF for this message. Answer directly from THIS NOTE, the conversation so far, and your own knowledge; leave "links" empty ([]) since no web search was run.',
+    'Text in square brackets such as [phone 1] or [name 2] is a private detail hidden on purpose. Keep it exactly as written, never guess it, and never put it in a search.',
+    `The user's existing tags: ${allTags.length ? allTags.slice(0, 80).join(', ') : '(none yet)'}.`,
+    'Answer the user\'s question directly and clearly in "summary" (short paragraphs or concise points are fine), and put any fresh actionable items into "facts", "links", "suggestions", "related", "tags", "dates", "todos", and 2 to 3 helpful next questions in "follow_ups". Write in the language the user asked in.',
+    DEEP_FORMAT,
+  ].join('\n')
+}
+
+function summarizePriorTurns(turns: DeepTurn[]): string[] {
+  if (!turns.length) return []
+  const lines: string[] = ['PREVIOUS INSIGHTS & CONVERSATION']
+  for (const [idx, t] of turns.slice(-8).entries()) {
+    lines.push(`Turn ${idx + 1} (${t.question ? `User asked: ${oneLine(t.question)}` : 'Initial Deeper insights'}):`)
+    if (t.result.summary) lines.push(`Answer: ${t.result.summary.slice(0, 500)}`)
+    if (t.result.facts.length) lines.push(`Facts given: ${t.result.facts.map((f) => `${f.label}: ${f.value}`).join('; ').slice(0, 400)}`)
+    if (t.result.suggestions.length) lines.push(`Suggestions given: ${t.result.suggestions.map((s) => s.text).join('; ').slice(0, 300)}`)
+    if (t.result.todos.length) lines.push(`To-dos given: ${t.result.todos.join('; ').slice(0, 240)}`)
+  }
+  return lines
+}
+
+export function buildFollowUpInput(noteText: string, cands: Candidate[], priorTurns: DeepTurn[], question: string): string {
+  const others = cands.map((c) => `${c.key} | ${oneLine(c.note.title) || '(untitled)'} | ${snippet(c.note)}`)
+  return [
+    'THIS NOTE (current live version)', noteText, '',
+    ...summarizePriorTurns(priorTurns),
+    ...(priorTurns.length ? [''] : []),
+    'USER\'S NEW QUESTION', question.trim(), '',
+    'OTHER NOTES (id | title | start of text)',
+    ...(others.length ? others : ['(none)']),
+  ].join('\n')
+}
+
+/** What would be sent for a follow-up question, masked as asked. */
+export function prepareFollowUpInput(
+  note: Note, all: Note[], tags: Tag[], noteTagPaths: string[], priorTurns: DeepTurn[], question: string, opts: DeepOptions,
+): { cands: Candidate[]; input: string; masked: Masked[] } {
+  const cands = candidates(note, all, tags)
+  const input = buildFollowUpInput(noteForPrompt(note, noteTagPaths), cands, priorTurns, question)
+  if (!opts.mask) return { cands, input, masked: [] }
+  const names = opts.maskNames ? [note, ...cands.map((c) => c.note)].flatMap((n) => extractEntities(fullText(n)).people) : []
+  const r = redact([input], names)
+  return { cands, input: r.texts[0], masked: r.items }
+}
+
+/** Runs a conversational follow-up (or direct first question) on a note, with optional live web search. */
+export async function runDeepFollowUp(
+  cfg: AiConfig,
+  note: Note,
+  all: Note[],
+  tags: Tag[],
+  noteTagPaths: string[],
+  allTags: string[],
+  priorTurns: DeepTurn[],
+  question: string,
+  opts: DeepOptions,
+  signal?: AbortSignal,
+): Promise<DeepInsights> {
+  if (isPrivate(note)) throw new Error('Locked and sensitive notes are never sent to the AI.')
+  const trimmed = question.trim()
+  if (!trimmed) throw new Error('Type a question first.')
+  const webSearch = opts.webSearch !== false
+  const { cands, input, masked } = prepareFollowUpInput(note, all, tags, noteTagPaths, priorTurns, trimmed, opts)
+  const prompt = buildFollowUpPrompt(allTags, webSearch)
+  const reply = webSearch
+    ? await research(cfg, prompt, input, signal)
+    : await (async () => {
+        const r = await callModel(cfg, prompt, [{ role: 'user', text: input }], [], { signal })
+        return { text: r.text, sources: [] as WebSource[], queries: [] as string[], searchWidget: null, model: r.model ?? cfg.model, usedBackupKey: r.usedBackupKey }
+      })()
+  const parsed = parseDeep(reply.text, cands, noteTagPaths, reply.sources)
+  if (!parsed) {
+    if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
+    return {
+      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [],
+      sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
+    }
+  }
+  return { ...unmaskAll(parsed, masked), sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey }
 }
 
 /** What would be sent: the prompt input, masked as asked, and the details that were masked. */
@@ -383,7 +495,7 @@ export async function runDeepInsights(cfg: AiConfig, note: Note, all: Note[], ta
     // No JSON at all: keep what it wrote as the summary rather than failing.
     if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
     return {
-      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [],
+      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [],
       sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
     }
   }
@@ -391,17 +503,103 @@ export async function runDeepInsights(cfg: AiConfig, note: Note, all: Note[], ta
 }
 
 /** The facts and links as Markdown, for "Add to note". */
-export function asMarkdown(r: Pick<DeepInsights, 'facts' | 'links'>): string {
+export function asMarkdown(r: Pick<DeepInsights, 'facts' | 'links'>, heading = '## From the web'): string {
   return [
-    '## From the web',
+    heading,
     ...r.facts.map((f) => `- **${f.label}:** ${f.value}`),
     ...r.links.map((l) => `- [${l.title}](${l.url})`),
   ].join('\n')
 }
 
-// ---------------- Cache ----------------
-// Answers are kept in memory only, per note and its last edit, so closing and reopening the panel
-// doesn't spend quota again. Cleared when the page reloads or the key locks.
+/** Formats a follow-up answer cleanly as Markdown for one-tap "Add answer to note". */
+export function answerAsMarkdown(question: string | null, summary: string): string {
+  const clean = summary.trim()
+  if (!clean) return ''
+  return question?.trim() ? `### ${question.trim()}\n${clean}` : clean
+}
+
+// ---------------- Local Per-Note Thread Persistence & Cache ----------------
+const THREADS_KEY = 'mykeep_deep_threads_v1'
+const MAX_STORED_THREADS = 40
+const MAX_TURNS_PER_THREAD = 24
+
+let threadMem: Map<string, DeepThread> | null = null
+
+function readAllThreads(): Map<string, DeepThread> {
+  if (threadMem) return threadMem
+  const map = new Map<string, DeepThread>()
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(THREADS_KEY) : null
+    if (raw) {
+      const list = JSON.parse(raw) as DeepThread[]
+      if (Array.isArray(list)) {
+        for (const t of list) {
+          if (t && typeof t.noteId === 'string' && Array.isArray(t.turns) && t.turns.length) {
+            map.set(t.noteId, t)
+          }
+        }
+      }
+    }
+  } catch { /* ignore malformed storage */ }
+  threadMem = map
+  return map
+}
+
+function flushThreads(map: Map<string, DeepThread>) {
+  const ordered = [...map.values()]
+    .filter((t) => t.turns.length > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_STORED_THREADS)
+  const pruned = new Map(ordered.map((t) => [t.noteId, t]))
+  threadMem = pruned
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(THREADS_KEY, JSON.stringify(ordered))
+  } catch { /* quota exceeded: keep in-memory */ }
+}
+
+export function loadThread(noteId: string): DeepThread | null {
+  return readAllThreads().get(noteId) ?? null
+}
+
+export function saveThread(thread: DeepThread) {
+  const map = readAllThreads()
+  const trimmed: DeepThread = {
+    noteId: thread.noteId,
+    updatedAt: thread.updatedAt || Date.now(),
+    turns: thread.turns.slice(-MAX_TURNS_PER_THREAD),
+  }
+  if (!trimmed.turns.length) map.delete(thread.noteId)
+  else map.set(thread.noteId, trimmed)
+  flushThreads(map)
+}
+
+export function markTurnAdded(noteId: string, turnId: string, key: string): DeepThread | null {
+  const existing = loadThread(noteId)
+  if (!existing) return null
+  const updated: DeepThread = {
+    ...existing,
+    updatedAt: Date.now(),
+    turns: existing.turns.map((t) => (
+      t.id === turnId && !t.addedKeys.includes(key)
+        ? { ...t, addedKeys: [...t.addedKeys, key] }
+        : t
+    )),
+  }
+  saveThread(updated)
+  return updated
+}
+
+export function clearThread(noteId: string) {
+  const map = readAllThreads()
+  if (map.delete(noteId)) flushThreads(map)
+}
+
+export function clearAllThreads() {
+  threadMem = new Map()
+  try { if (typeof localStorage !== 'undefined') localStorage.removeItem(THREADS_KEY) } catch { /* ignore */ }
+}
+
+// Legacy single-result memory cache kept for backward compatibility with existing tests.
 const cache = new Map<string, { at: number; result: DeepInsights }>()
 export function cached(note: Note): DeepInsights | null {
   const c = cache.get(note.id)

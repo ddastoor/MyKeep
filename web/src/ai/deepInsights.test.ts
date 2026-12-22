@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote } from '../model'
 import { anthropicResearchReply, anthropicSearchTool, geminiResearchReply, geminiResearchRequest, openaiResearchReply, resetBackupKeyForTests, resetBusyForTests, setFetchForTests } from './providers'
-import { MAX_CANDIDATES, asMarkdown, buildDeepInput, buildDeepPrompt, cached, candidates, cleanFallbackSummary, clearCache, fromSources, parseDeep, remember, runDeepInsights, snippet } from './deepInsights'
+import {
+  MAX_CANDIDATES, answerAsMarkdown, asMarkdown, buildDeepInput, buildDeepPrompt, buildFollowUpInput, buildFollowUpPrompt,
+  cached, candidates, cleanFallbackSummary, clearAllThreads, clearCache, clearThread, fromSources, loadThread, markTurnAdded,
+  parseDeep, remember, runDeepFollowUp, runDeepInsights, saveThread, snippet, type DeepTurn,
+} from './deepInsights'
 
 const cfg = { provider: 'gemini' as const, model: 'gemini-flash-latest', apiKey: 'k' }
 const off = { mask: false, maskNames: false }
@@ -11,6 +15,7 @@ describe('Deeper insights', () => {
     setFetchForTests((...a) => fetch(...a))
     resetBackupKeyForTests()
     resetBusyForTests()
+    clearAllThreads()
   })
   const me = newNote({ title: 'Goa trip', body: 'Flights booked for 12 March. Pay hotel deposit. Call +91 98765 43210.', updatedAt: 10 })
   const beach = newNote({ title: 'Beach packing list', noteType: 'CHECKLIST', checklist: [newChecklistItem('Sunscreen'), newChecklistItem('Towel', { sortOrder: 1 })], updatedAt: 9 })
@@ -249,5 +254,155 @@ describe('Deeper insights', () => {
 
     // 5. Gemini research request explicitly sets maxOutputTokens to avoid premature truncation.
     expect(geminiResearchRequest('sys', 'note').generationConfig.maxOutputTokens).toBeGreaterThanOrEqual(8000)
+  })
+
+  it('supports conversational multi-turn follow-ups with live note updates, web-search toggle, PII masking, follow_ups, and private note refusal', async () => {
+    // parseDeep parses and caps follow_ups to 3 unique non-empty strings.
+    const parsed = parseDeep(JSON.stringify({
+      summary: 'Initial report.',
+      follow_ups: ['Compare prices in India', 'Compare prices in India', '  ', 'Create a packing checklist', 'Find official warranty', 'Fourth dropped'],
+    }), [])!
+    expect(parsed.followUps).toEqual(['Compare prices in India', 'Create a packing checklist', 'Find official warranty'])
+
+    // Markdown helpers format answers and custom headings cleanly.
+    expect(answerAsMarkdown('Best beach in North Goa?', 'Arambol and Ashwem are quieter.')).toBe('### Best beach in North Goa?\nArambol and Ashwem are quieter.')
+    expect(answerAsMarkdown(null, 'Standalone summary')).toBe('Standalone summary')
+    expect(asMarkdown({ facts: [{ label: 'Price', value: 'INR 4,500' }], links: [] }, '### Price check')).toBe('### Price check\n- **Price:** INR 4,500')
+
+    // Build follow-up prompt reflects webSearch ON vs OFF clearly.
+    expect(buildFollowUpPrompt(['Travel'], true)).toContain('search the web thoroughly')
+    expect(buildFollowUpPrompt(['Travel'], false)).toContain('Web search is turned OFF')
+
+    // Initial turn already happened, then user added facts to the note before asking Turn 2.
+    const updatedMe = { ...me, body: me.body + '\n\n## From the web\n- **Best season:** Nov to Feb' }
+    const turn1: DeepTurn = {
+      id: 't1',
+      question: null,
+      webSearch: true,
+      createdAt: 100,
+      addedKeys: ['web'],
+      result: {
+        summary: 'Goa beach trip in March.', kind: 'event',
+        facts: [{ label: 'Best season', value: 'Nov to Feb' }], links: [],
+        suggestions: [{ text: 'Book airport cab', type: 'tip', value: null, at: null, noteId: null }],
+        related: [], tags: ['Travel'], dates: [], todos: ['Pay hotel deposit'],
+        followUps: ['Compare boutique hotels'], sources: [], queries: [], searchWidget: null, sent: '', masked: [], model: 'gemini-flash-latest',
+      },
+    }
+
+    // Turn 2 with webSearch: true and mask: true masks phone numbers in BOTH the live note and the user's question, and unmasks them in the reply + follow_ups!
+    const sentBodies: any[] = []
+    setFetchForTests((async (_u: unknown, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)))
+      const json = {
+        summary: 'Confirm rate with [phone 1] and alternate [phone 2].',
+        facts: [{ label: 'Avg taxi fare', value: 'INR 1,800 from GOI airport' }],
+        links: [{ title: 'Goa Miles', url: 'https://www.goamiles.com/', why: 'official taxi app' }],
+        suggestions: [{ text: 'Install GoaMiles before landing', type: 'todo', value: 'Install GoaMiles app' }],
+        related: [{ id: 'n1', why: 'beach packing list' }],
+        tags: ['Goa'],
+        dates: [],
+        todos: ['Download GoaMiles'],
+        follow_ups: ['Call [phone 2] for early check-in?'],
+      }
+      return new Response(JSON.stringify({
+        candidates: [{
+          content: { parts: [{ text: '```json\n' + JSON.stringify(json) + '\n```' }] },
+          groundingMetadata: { webSearchQueries: ['Goa airport taxi fare'], groundingChunks: [{ web: { uri: 'https://r/taxi', title: 'goamiles.com' } }] },
+        }],
+      }), { status: 200 })
+    }) as typeof fetch)
+
+    const rWeb = await runDeepFollowUp(
+      cfg, updatedMe, [updatedMe, beach, locked], [], [], ['Travel'], [turn1],
+      'Check airport taxi fares and ask if +91 91111 22222 is a resort desk',
+      { mask: true, maskNames: false, webSearch: true },
+    )
+    expect(sentBodies[0].tools).toEqual([{ google_search: {} }])
+    const payloadStr = JSON.stringify(sentBodies[0])
+    expect(payloadStr).toContain('Best season:** Nov to Feb') // live note update included!
+    expect(payloadStr).toContain('PREVIOUS INSIGHTS & CONVERSATION')
+    expect(payloadStr).toContain('Goa beach trip in March.')
+    expect(payloadStr).not.toContain('98765')
+    expect(payloadStr).not.toContain('91111')
+    expect(payloadStr).not.toContain('Passport')
+    expect(rWeb.summary).toBe('Confirm rate with +91 98765 43210 and alternate +91 91111 22222.')
+    expect(rWeb.followUps).toEqual(['Call +91 91111 22222 for early check-in?'])
+    expect(rWeb.links.map((l) => l.url)).toEqual(['https://www.goamiles.com/'])
+
+    // Turn 3 with webSearch: false uses callModel (no google_search tool) and drops invented links since sources is empty.
+    setFetchForTests((async (_u: unknown, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)))
+      const json = {
+        summary: 'Drafted a 3-day itinerary from your note.',
+        facts: [{ label: 'Day 1', value: 'Check in and sunset at Vagator' }],
+        links: [{ title: 'Should be dropped', url: 'https://invented.example/x', why: 'no search ran' }],
+        suggestions: [{ text: 'Pack light cotton clothes', type: 'tip' }],
+        related: [], tags: [], dates: [], todos: [],
+        follow_ups: ['Add restaurant picks for North Goa?'],
+      }
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(json) }] } }] }), { status: 200 })
+    }) as typeof fetch)
+
+    const rLocal = await runDeepFollowUp(
+      cfg, updatedMe, [updatedMe, beach], [], [], ['Travel'], [turn1],
+      'Turn this into a 3-day itinerary without web search',
+      { mask: false, maskNames: false, webSearch: false },
+    )
+    expect(sentBodies[1].tools).toBeUndefined()
+    expect(rLocal.summary).toBe('Drafted a 3-day itinerary from your note.')
+    expect(rLocal.links).toEqual([])
+    expect(rLocal.sources).toEqual([])
+    expect(rLocal.followUps).toEqual(['Add restaurant picks for North Goa?'])
+
+    // Private (locked or sensitive) note and empty question are refused before hitting network.
+    let netCalls = 0
+    setFetchForTests((async () => { netCalls++; return new Response('{}') }) as typeof fetch)
+    await expect(runDeepFollowUp(cfg, locked, [me], [], [], [], [], 'Any question', off)).rejects.toThrow(/never sent/)
+    await expect(runDeepFollowUp(cfg, sensitive, [me], [], [], [], [], 'Any question', off)).rejects.toThrow(/never sent/)
+    await expect(runDeepFollowUp(cfg, me, [me], [], [], [], [], '   ', off)).rejects.toThrow(/Type a question/)
+    expect(netCalls).toBe(0)
+  })
+
+  it('persists per-note threads locally with markTurnAdded, clearThread, and caps', () => {
+    clearAllThreads()
+    expect(loadThread(me.id)).toBeNull()
+
+    const mkTurn = (id: string, q: string | null): DeepTurn => ({
+      id, question: q, webSearch: true, createdAt: 1000, addedKeys: [],
+      result: {
+        summary: `Reply ${id}`, kind: 'topic', facts: [], links: [], suggestions: [],
+        related: [], tags: [], dates: [], todos: [], followUps: [], sources: [], queries: [],
+        searchWidget: null, sent: '', masked: [], model: 'gemini-flash-latest',
+      },
+    })
+
+    saveThread({ noteId: me.id, updatedAt: 500, turns: [mkTurn('t1', null), mkTurn('t2', 'More details?')] })
+    const loaded = loadThread(me.id)!
+    expect(loaded.turns.map((t) => t.id)).toEqual(['t1', 't2'])
+    expect(loaded.turns[1].question).toBe('More details?')
+
+    // markTurnAdded records deduplicated keys and survives reload.
+    markTurnAdded(me.id, 't2', 'answer')
+    markTurnAdded(me.id, 't2', 'answer')
+    markTurnAdded(me.id, 't2', 'fact0')
+    expect(loadThread(me.id)!.turns[1].addedKeys).toEqual(['answer', 'fact0'])
+
+    // Caps turns per thread to 24 (keeping newest).
+    const manyTurns = Array.from({ length: 30 }, (_, i) => mkTurn(`k${i}`, `Q${i}`))
+    saveThread({ noteId: me.id, updatedAt: 600, turns: manyTurns })
+    expect(loadThread(me.id)!.turns).toHaveLength(24)
+    expect(loadThread(me.id)!.turns[0].id).toBe('k6')
+
+    // clearThread removes only that note's thread.
+    saveThread({ noteId: beach.id, updatedAt: 700, turns: [mkTurn('b1', null)] })
+    clearThread(me.id)
+    expect(loadThread(me.id)).toBeNull()
+    expect(loadThread(beach.id)?.turns[0].id).toBe('b1')
+
+    // buildFollowUpInput only includes last 8 turns.
+    const promptInput = buildFollowUpInput('Note body', [], manyTurns, 'Latest?')
+    expect(promptInput).toContain('Q29')
+    expect(promptInput).not.toContain('Q0')
   })
 })

@@ -2,6 +2,7 @@
 // below; each action writes IndexedDB first, then publishes the new state.
 import { useSyncExternalStore } from 'react'
 import * as db from './db'
+import { clearThread as clearDeepThread } from './ai/deepInsights'
 import {
   DEFAULT_TAG_COLOR, MAX_VERSIONS_PER_NOTE, isPrivate, newChecklistItem, newNote, sortedChecklist, uuid,
   type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag, type Tombstone,
@@ -420,6 +421,7 @@ export async function deleteForever(ids: string[]) {
   for (const id of ids) {
     const n = state.stored.find((x) => x.id === id)
     if (n) await db.deleteNote(id, n.attachments.map((a) => a.id))
+    clearDeepThread(id)
   }
   const tombstones = [...state.tombstones.filter((t) => !ids.includes(t.id)), ...ids.map((id) => ({ id, deletedAt: now }))]
   await db.kvSet('tombstones', tombstones)
@@ -917,6 +919,7 @@ export async function setNotesLocked(ids: string[], locked: boolean): Promise<nu
     const n = noteById(id)
     if (!n || n.sensitiveKey || n.isLocked === locked) continue
     await saveNote({ ...n, isLocked: locked, isPinned: locked ? false : n.isPinned })
+    if (locked) clearDeepThread(id)
     done++
   }
   toast(locked ? `${done} note${done === 1 ? '' : 's'} moved to the vault` : `${done} note${done === 1 ? '' : 's'} removed from the vault`)
@@ -928,6 +931,7 @@ export async function setNoteLocked(id: string, locked: boolean) {
   const n = noteById(id)
   if (!n) return false
   await saveNote({ ...n, isLocked: locked, isPinned: locked ? false : n.isPinned })
+  if (locked) clearDeepThread(id)
   toast(locked ? 'Moved to the vault' : 'Removed from the vault')
   return true
 }
@@ -938,6 +942,7 @@ export async function makeSensitive(id: string, password: string) {
   if (!n) return
   if (!isOpen(state.stored.find((x) => x.id === id)!)) { toast('Open the note first'); return }
   const p = await vault.protectNote(password)
+  clearDeepThread(id)
   set({ noteKeys: { ...state.noteKeys, [id]: p.key } })
   await saveNote({ ...n, sensitiveKey: p.stored })
   toast('Note is now sensitive')

@@ -1,10 +1,13 @@
 package com.example.ai
 
+import android.content.Context
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.domain.INote
 import com.example.domain.Insights
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,6 +27,8 @@ data class DeepInsights(
     val tags: List<String> = emptyList(),
     val dates: List<Pair<String, String>> = emptyList(),
     val todos: List<String> = emptyList(),
+    /** 2–3 short follow-up questions the user can tap next to dig deeper or act on these insights. */
+    val followUps: List<String> = emptyList(),
     val sources: List<AiProviders.WebSource> = emptyList(),
     val queries: List<String> = emptyList(),
     /** Gemini's Google Search suggestions, shown with grounded answers as Google requires. */
@@ -33,6 +38,25 @@ data class DeepInsights(
     val masked: List<AiRedact.Masked> = emptyList(),
     val model: String? = null,
     val usedBackupKey: Boolean = false,
+)
+
+/** One turn in a note's conversational Deeper Insights thread. */
+data class DeepTurn(
+    val id: String,
+    /** Null for the initial one-tap Deeper insights report; non-null for user questions. */
+    val question: String?,
+    val webSearch: Boolean,
+    val result: DeepInsights,
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Keys of items from this turn already added to the note (persisted locally). */
+    val addedKeys: List<String> = emptyList(),
+)
+
+/** Locally persisted Deeper Insights conversation for one note. */
+data class DeepThread(
+    val noteId: String,
+    val updatedAt: Long,
+    val turns: List<DeepTurn>,
 )
 
 /**
@@ -53,7 +77,7 @@ object AiDeepInsights {
     const val SNIPPET_CHARS = 160
 
     data class Candidate(val key: String, val note: NoteWithDetails)
-    data class Options(val mask: Boolean, val maskNames: Boolean)
+    data class Options(val mask: Boolean, val maskNames: Boolean, val webSearch: Boolean = true)
 
     private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim()
 
@@ -86,7 +110,8 @@ object AiDeepInsights {
         "\"related\" (array of up to 5 {\"id\": string, \"why\": string}: other notes truly related in meaning, by their id, with a few words on how; [] if none are), " +
         "\"tags\" (array of 1 to 3 short tags for this note; prefer the user's existing tags), " +
         "\"dates\" (array of {\"what\": string, \"at\": \"YYYY-MM-DDTHH:MM\"} for every date, deadline or appointment in the note itself; use 09:00 when no time is given; [] if none), " +
-        "\"todos\" (array of short strings, one per task in the note that is not already ticked; [] if none)."
+        "\"todos\" (array of short strings, one per task in the note that is not already ticked; [] if none), " +
+        "\"follow_ups\" (array of 2 to 3 short, specific follow-up questions the user might ask next to dig deeper, compare options, or add more detail to this note; [] if none)."
 
     fun buildPrompt(allTags: List<String>, now: Long = System.currentTimeMillis()): String = listOf(
         "You are the research assistant in the user's notes app, MyKeep. The user tapped \"Deeper insights\" on THIS NOTE and wants you to go all out, like a thorough assistant with Google at hand.",
@@ -117,7 +142,7 @@ object AiDeepInsights {
         }
     }
 
-    private val KNOWN_KEYS = setOf("summary", "kind", "facts", "links", "suggestions", "related", "tags", "dates", "todos")
+    private val KNOWN_KEYS = setOf("summary", "kind", "facts", "links", "suggestions", "related", "tags", "dates", "todos", "follow_ups")
 
     /**
      * Collects candidate JSON object substrings from [raw] using a string-aware brace scanner, so
@@ -369,7 +394,8 @@ object AiDeepInsights {
             if ((type == "link_note" && noteId == null) || (type == "reminder" && at == null) || ((type == "todo" || type == "tag") && value == null)) type = "tip"
             DeepSuggestion(text, type, value, at, noteId)
         }.take(5)
-        return DeepInsights(str(j.opt("summary")).ifEmpty { null }, str(j.opt("kind")).ifEmpty { null }, facts, links, suggestions, related, tags, dates, todos)
+        val followUps = arr("follow_ups").map { str(it) }.filter { it.isNotEmpty() }.distinct().take(3)
+        return DeepInsights(str(j.opt("summary")).ifEmpty { null }, str(j.opt("kind")).ifEmpty { null }, facts, links, suggestions, related, tags, dates, todos, followUps)
     }
 
     /** Puts masked details back into everything the model wrote. */
@@ -383,10 +409,125 @@ object AiDeepInsights {
             suggestions = p.suggestions.map { it.copy(text = u(it.text), value = it.value?.let { v -> u(v) }) },
             related = p.related.map { it.first to u(it.second) },
             tags = p.tags.map { u(it) }, dates = p.dates.map { u(it.first) to it.second }, todos = p.todos.map { u(it) },
+            followUps = p.followUps.map { u(it) },
         )
     }
 
     data class Prepared(val cands: List<Candidate>, val input: String, val masked: List<AiRedact.Masked>)
+
+    fun buildFollowUpPrompt(allTags: List<String>, webSearch: Boolean, now: Long = System.currentTimeMillis()): String = listOf(
+        "You are the ongoing research & note assistant inside MyKeep. The user is continuing a Deeper Insights conversation on THIS NOTE and just asked a specific follow-up question.",
+        "Today is ${SimpleDateFormat("EEEE", Locale.US).format(Date(now))} ${AiTools.localIso(now).take(10)}.",
+        "THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE or previous replies unless the user explicitly asks to revise them.",
+        if (webSearch) {
+            "If the user's question needs real-world facts, comparisons, prices, specs, steps, rules or official pages, search the web thoroughly and include concrete numbers and verified links you found."
+        } else {
+            "Web search is turned OFF for this message. Answer directly from THIS NOTE, the conversation so far, and your own knowledge; leave \"links\" empty ([]) since no web search was run."
+        },
+        "Text in square brackets such as [phone 1] or [name 2] is a private detail hidden on purpose. Keep it exactly as written, never guess it, and never put it in a search.",
+        "The user's existing tags: ${if (allTags.isEmpty()) "(none yet)" else allTags.take(80).joinToString(", ")}.",
+        "Answer the user's question directly and clearly in \"summary\" (short paragraphs or concise points are fine), and put any fresh actionable items into \"facts\", \"links\", \"suggestions\", \"related\", \"tags\", \"dates\", \"todos\", and 2 to 3 helpful next questions in \"follow_ups\". Write in the language the user asked in.",
+        FORMAT,
+    ).joinToString("\n")
+
+    private fun summarizePriorTurns(turns: List<DeepTurn>): List<String> {
+        if (turns.isEmpty()) return emptyList()
+        val lines = mutableListOf("PREVIOUS INSIGHTS & CONVERSATION")
+        turns.takeLast(8).forEachIndexed { idx, t ->
+            val head = if (t.question != null) "User asked: ${oneLine(t.question)}" else "Initial Deeper insights"
+            lines += "Turn ${idx + 1} ($head):"
+            t.result.summary?.takeIf { it.isNotBlank() }?.let { lines += "Answer: ${it.take(500)}" }
+            if (t.result.facts.isNotEmpty()) {
+                lines += "Facts given: " + t.result.facts.joinToString("; ") { "${it.first}: ${it.second}" }.take(400)
+            }
+            if (t.result.suggestions.isNotEmpty()) {
+                lines += "Suggestions given: " + t.result.suggestions.joinToString("; ") { it.text }.take(300)
+            }
+            if (t.result.todos.isNotEmpty()) {
+                lines += "To-dos given: " + t.result.todos.joinToString("; ").take(240)
+            }
+        }
+        return lines
+    }
+
+    fun buildFollowUpInput(noteText: String, cands: List<Candidate>, priorTurns: List<DeepTurn>, question: String): String {
+        val others = cands.map { "${it.key} | ${oneLine(it.note.note.title).ifEmpty { "(untitled)" }} | ${snippet(it.note)}" }
+        return buildList {
+            add("THIS NOTE (current live version)")
+            add(noteText)
+            add("")
+            val prior = summarizePriorTurns(priorTurns)
+            if (prior.isNotEmpty()) {
+                addAll(prior)
+                add("")
+            }
+            add("USER'S NEW QUESTION")
+            add(question.trim())
+            add("")
+            add("OTHER NOTES (id | title | start of text)")
+            addAll(others.ifEmpty { listOf("(none)") })
+        }.joinToString("\n")
+    }
+
+    fun prepareFollowUp(
+        note: NoteWithDetails,
+        all: List<NoteWithDetails>,
+        tags: List<TagEntity>,
+        noteTagPaths: List<String>,
+        priorTurns: List<DeepTurn>,
+        question: String,
+        opts: Options,
+    ): Prepared {
+        val cands = candidates(note, all, tags)
+        val input = buildFollowUpInput(AiPresets.noteForPrompt(note, noteTagPaths), cands, priorTurns, question)
+        if (!opts.mask) return Prepared(cands, input, emptyList())
+        val names = if (opts.maskNames) (listOf(note) + cands.map { it.note }).flatMap { Insights.extractEntities(Insights.fullText(INote.from(it))).people } else emptyList()
+        val r = AiRedact.redact(listOf(input), names)
+        return Prepared(cands, r.texts.first(), r.items)
+    }
+
+    /** Runs a conversational follow-up (or direct first question) on a note, with optional live web search. */
+    suspend fun askFollowUp(
+        cfg: AiConfig,
+        note: NoteWithDetails,
+        all: List<NoteWithDetails>,
+        tags: List<TagEntity>,
+        noteTagPaths: List<String>,
+        allTags: List<String>,
+        priorTurns: List<DeepTurn>,
+        question: String,
+        opts: Options,
+    ): DeepInsights {
+        if (note.note.isPrivate) throw AiException("Locked and sensitive notes are never sent to the AI.")
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) throw AiException("Type a question first.")
+        val p = prepareFollowUp(note, all, tags, noteTagPaths, priorTurns, trimmed, opts)
+        val prompt = buildFollowUpPrompt(allTags, opts.webSearch)
+        val reply = if (opts.webSearch) {
+            AiProviders.research(cfg, prompt, p.input)
+        } else {
+            val r = AiProviders.callModel(cfg, prompt, listOf(AiMessage.User(p.input)), emptyList(), json = false)
+            AiProviders.ResearchReply(
+                text = r.text,
+                sources = emptyList(),
+                queries = emptyList(),
+                searchWidget = null,
+                model = r.model ?: cfg.model,
+                usedBackupKey = r.usedBackupKey,
+            )
+        }
+        if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
+        val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(cleanFallbackSummary(reply.text))
+        return unmaskAll(parsed, p.masked).copy(
+            sources = reply.sources,
+            queries = reply.queries,
+            searchWidget = reply.searchWidget,
+            sent = p.input,
+            masked = p.masked,
+            model = reply.model,
+            usedBackupKey = reply.usedBackupKey,
+        )
+    }
 
     /** What would be sent: the prompt input, masked as asked, and the details that were masked. */
     fun prepare(note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity>, noteTagPaths: List<String>, opts: Options): Prepared {
@@ -417,10 +558,207 @@ object AiDeepInsights {
     }
 
     /** The facts and links as Markdown, for "Add to note". */
-    fun asMarkdown(r: DeepInsights): String = (listOf("## From the web") + r.facts.map { "- **${it.first}:** ${it.second}" } + r.links.map { "- [${it.first}](${it.second})" }).joinToString("\n")
+    fun asMarkdown(r: DeepInsights, heading: String = "## From the web"): String =
+        (listOf(heading) + r.facts.map { "- **${it.first}:** ${it.second}" } + r.links.map { "- [${it.first}](${it.second})" }).joinToString("\n")
 
-    // Answers are kept in memory only, per note and its last edit, so closing and reopening the
-    // panel doesn't spend quota again. Cleared when the app restarts or the key locks.
+    /** Formats a follow-up answer cleanly as Markdown for one-tap "Add answer to note". */
+    fun answerAsMarkdown(question: String?, summary: String): String {
+        val clean = summary.trim()
+        if (clean.isEmpty()) return ""
+        return if (!question.isNullOrBlank()) "### ${question.trim()}\n$clean" else clean
+    }
+
+    // ---------------- Local Per-Note Thread Persistence (device-only JSON, zero DB schema changes) ----------------
+    private const val THREADS_FILE = "deep_insights_threads.json"
+    private const val MAX_STORED_THREADS = 40
+    private const val MAX_TURNS_PER_THREAD = 24
+    private var threadsMem: MutableMap<String, DeepThread>? = null
+
+    private fun threadsFile(context: Context) = File(context.filesDir, THREADS_FILE)
+
+    private fun readAllThreadsLocked(context: Context): MutableMap<String, DeepThread> {
+        threadsMem?.let { return it }
+        val map = LinkedHashMap<String, DeepThread>()
+        runCatching {
+            val f = threadsFile(context)
+            if (f.exists()) {
+                val arr = JSONArray(f.readText())
+                for (i in 0 until arr.length()) {
+                    val t = decodeThread(arr.optJSONObject(i) ?: continue) ?: continue
+                    if (t.turns.isNotEmpty()) map[t.noteId] = t
+                }
+            }
+        }
+        threadsMem = map
+        return map
+    }
+
+    private fun flushThreadsLocked(context: Context, map: MutableMap<String, DeepThread>) {
+        val ordered = map.values
+            .filter { it.turns.isNotEmpty() }
+            .sortedByDescending { it.updatedAt }
+            .take(MAX_STORED_THREADS)
+        val pruned = LinkedHashMap<String, DeepThread>()
+        ordered.forEach { pruned[it.noteId] = it }
+        threadsMem = pruned
+        runCatching {
+            val arr = JSONArray()
+            ordered.forEach { arr.put(encodeThread(it)) }
+            val target = threadsFile(context)
+            val tmp = File(context.filesDir, "$THREADS_FILE.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(target)) {
+                target.writeText(arr.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    @Synchronized
+    fun loadThread(context: Context, noteId: String): DeepThread? =
+        readAllThreadsLocked(context)[noteId]
+
+    @Synchronized
+    fun saveThread(context: Context, thread: DeepThread) {
+        val map = readAllThreadsLocked(context)
+        val trimmed = thread.copy(
+            updatedAt = if (thread.updatedAt > 0L) thread.updatedAt else System.currentTimeMillis(),
+            turns = thread.turns.takeLast(MAX_TURNS_PER_THREAD),
+        )
+        if (trimmed.turns.isEmpty()) map.remove(thread.noteId) else map[thread.noteId] = trimmed
+        flushThreadsLocked(context, map)
+    }
+
+    @Synchronized
+    fun markTurnAdded(context: Context, noteId: String, turnId: String, key: String): DeepThread? {
+        val map = readAllThreadsLocked(context)
+        val existing = map[noteId] ?: return null
+        val updated = existing.copy(
+            updatedAt = System.currentTimeMillis(),
+            turns = existing.turns.map { t ->
+                if (t.id == turnId && key !in t.addedKeys) t.copy(addedKeys = t.addedKeys + key) else t
+            },
+        )
+        map[noteId] = updated
+        flushThreadsLocked(context, map)
+        return updated
+    }
+
+    @Synchronized
+    fun clearThread(context: Context, noteId: String) {
+        val map = readAllThreadsLocked(context)
+        if (map.remove(noteId) != null) flushThreadsLocked(context, map)
+    }
+
+    @Synchronized
+    fun clearAllThreads(context: Context) {
+        threadsMem = LinkedHashMap()
+        runCatching { threadsFile(context).delete() }
+    }
+
+    private fun encodeThread(t: DeepThread): JSONObject = JSONObject()
+        .put("noteId", t.noteId)
+        .put("updatedAt", t.updatedAt)
+        .put("turns", JSONArray().apply { t.turns.forEach { put(encodeTurn(it)) } })
+
+    private fun encodeTurn(t: DeepTurn): JSONObject = JSONObject()
+        .put("id", t.id)
+        .put("question", t.question ?: JSONObject.NULL)
+        .put("webSearch", t.webSearch)
+        .put("createdAt", t.createdAt)
+        .put("addedKeys", JSONArray(t.addedKeys))
+        .put("result", encodeInsights(t.result))
+
+    private fun encodeInsights(r: DeepInsights): JSONObject = JSONObject()
+        .put("summary", r.summary ?: JSONObject.NULL)
+        .put("kind", r.kind ?: JSONObject.NULL)
+        .put("facts", JSONArray().apply { r.facts.forEach { put(JSONObject().put("l", it.first).put("v", it.second)) } })
+        .put("links", JSONArray().apply { r.links.forEach { put(JSONObject().put("t", it.first).put("u", it.second).put("w", it.third)) } })
+        .put("suggestions", JSONArray().apply {
+            r.suggestions.forEach { s ->
+                put(JSONObject().put("text", s.text).put("type", s.type).put("value", s.value ?: JSONObject.NULL).put("at", s.at ?: JSONObject.NULL).put("noteId", s.noteId ?: JSONObject.NULL))
+            }
+        })
+        .put("related", JSONArray().apply { r.related.forEach { put(JSONObject().put("id", it.first).put("w", it.second)) } })
+        .put("tags", JSONArray(r.tags))
+        .put("dates", JSONArray().apply { r.dates.forEach { put(JSONObject().put("w", it.first).put("at", it.second)) } })
+        .put("todos", JSONArray(r.todos))
+        .put("followUps", JSONArray(r.followUps))
+        .put("sources", JSONArray().apply { r.sources.forEach { put(JSONObject().put("t", it.title).put("u", it.url)) } })
+        .put("queries", JSONArray(r.queries))
+        .put("searchWidget", r.searchWidget ?: JSONObject.NULL)
+        .put("sent", r.sent)
+        .put("model", r.model ?: JSONObject.NULL)
+        .put("usedBackupKey", r.usedBackupKey)
+
+    private fun decodeThread(o: JSONObject): DeepThread? {
+        val noteId = o.optString("noteId").ifEmpty { return null }
+        val turnsArr = o.optJSONArray("turns") ?: return null
+        val turns = (0 until turnsArr.length()).mapNotNull { decodeTurn(turnsArr.optJSONObject(it) ?: return@mapNotNull null) }
+        return DeepThread(noteId = noteId, updatedAt = o.optLong("updatedAt", 0L), turns = turns)
+    }
+
+    private fun decodeTurn(o: JSONObject): DeepTurn? {
+        val id = o.optString("id").ifEmpty { return null }
+        val resObj = o.optJSONObject("result") ?: return null
+        val addedArr = o.optJSONArray("addedKeys")
+        val added = if (addedArr != null) (0 until addedArr.length()).map { addedArr.optString(it) }.filter { it.isNotEmpty() } else emptyList()
+        return DeepTurn(
+            id = id,
+            question = if (o.isNull("question")) null else o.optString("question").ifEmpty { null },
+            webSearch = o.optBoolean("webSearch", true),
+            result = decodeInsights(resObj),
+            createdAt = o.optLong("createdAt", 0L),
+            addedKeys = added,
+        )
+    }
+
+    private fun decodeInsights(o: JSONObject): DeepInsights {
+        fun optStr(k: String) = if (o.isNull(k)) null else o.optString(k).ifEmpty { null }
+        fun strList(k: String): List<String> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }
+        }
+        val facts = o.optJSONArray("facts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> x.optString("l") to x.optString("v") } } }.orEmpty()
+        val links = o.optJSONArray("links")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> Triple(x.optString("t"), x.optString("u"), x.optString("w")) } } }.orEmpty()
+        val suggestions = o.optJSONArray("suggestions")?.let { a ->
+            (0 until a.length()).mapNotNull {
+                a.optJSONObject(it)?.let { x ->
+                    DeepSuggestion(
+                        text = x.optString("text"),
+                        type = x.optString("type", "tip"),
+                        value = if (x.isNull("value")) null else x.optString("value").ifEmpty { null },
+                        at = if (x.isNull("at")) null else x.optString("at").ifEmpty { null },
+                        noteId = if (x.isNull("noteId")) null else x.optString("noteId").ifEmpty { null },
+                    )
+                }
+            }
+        }.orEmpty()
+        val related = o.optJSONArray("related")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> x.optString("id") to x.optString("w") } } }.orEmpty()
+        val dates = o.optJSONArray("dates")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> x.optString("w") to x.optString("at") } } }.orEmpty()
+        val sources = o.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> AiProviders.WebSource(x.optString("t"), x.optString("u")) } } }.orEmpty()
+        return DeepInsights(
+            summary = optStr("summary"),
+            kind = optStr("kind"),
+            facts = facts,
+            links = links,
+            suggestions = suggestions,
+            related = related,
+            tags = strList("tags"),
+            dates = dates,
+            todos = strList("todos"),
+            followUps = strList("followUps"),
+            sources = sources,
+            queries = strList("queries"),
+            searchWidget = optStr("searchWidget"),
+            sent = o.optString("sent"),
+            masked = emptyList(),
+            model = optStr("model"),
+            usedBackupKey = o.optBoolean("usedBackupKey", false),
+        )
+    }
+
+    // Legacy single-result memory cache kept for backward compatibility with existing tests.
     private val cache = mutableMapOf<String, Pair<Long, DeepInsights>>()
     @Synchronized fun cached(note: NoteWithDetails): DeepInsights? = cache[note.note.id]?.takeIf { it.first == note.note.updatedAt }?.second
     @Synchronized fun remember(note: NoteWithDetails, result: DeepInsights) { cache[note.note.id] = note.note.updatedAt to result }

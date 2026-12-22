@@ -1,6 +1,9 @@
 package com.example.ai
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebResourceRequest
@@ -13,25 +16,39 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,10 +68,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.domain.INote
@@ -63,6 +84,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import java.util.UUID
 
 /** What the note screen does with a Deeper insights answer. */
 class DeepInsightsActions(
@@ -74,18 +96,23 @@ class DeepInsightsActions(
     /** Adds the to-dos to this note (list items, or "- [ ]" lines in a text note); null when it can't be changed. */
     val onAddTodos: ((List<String>) -> Unit)?,
     val onNewChecklist: (List<String>) -> Unit,
-    /** Adds Markdown text (facts, links) at the end of the note, as one version; null when it can't be changed. */
+    /** Adds Markdown text (facts, links, answers) at the end of the note, as one version; null when it can't be changed. */
     val onAppendText: ((text: String, label: String) -> Unit)? = null,
 )
 
 private fun fmt(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
 
+private sealed interface PendingDeepAction {
+    data class Initial(val unmasked: Boolean) : PendingDeepAction
+    data class FollowUp(val question: String, val unmasked: Boolean) : PendingDeepAction
+}
+
 /**
- * ✨ Deeper insights inside a note's Connections panel: only with an AI key, and only when tapped,
- * so opening a note never spends quota. The AI researches the note on the web and shows a summary,
- * facts and official links (each can be added to the note), suggested next steps, notes related in
- * meaning, tags, dates and to-dos, plus the sources it used and what was sent. Optional masking of
- * personal details. Same section on the web (insights.tsx).
+ * ✨ Conversational Deeper insights inside a note's Insights panel: starts with either a one-tap
+ * full web-grounded research report or a direct custom question, then continues as a multi-turn
+ * thread where every reply returns a direct answer plus fresh actionable facts, links, suggestions,
+ * to-dos, dates, tags, and tappable follow-up chips. Persisted locally per note with an Expand
+ * full-height dialog for longer threads. Same section on the web (insights.tsx).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,59 +129,83 @@ fun DeepInsightsSection(
     onAutoRunConsumed: () -> Unit = {},
 ) {
     val keyState by keys.state.collectAsState()
-    if (!keyState.configured || details.note.isPrivate) return
     val context = LocalContext.current
+    LaunchedEffect(details.note.id, details.note.isLocked, details.note.sensitiveKey) {
+        if (details.note.isPrivate) AiDeepInsights.clearThread(context, details.note.id)
+    }
+    if (!keyState.configured || details.note.isPrivate) return
+
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
-    var result by remember(details.note.id) { mutableStateOf(AiDeepInsights.cached(details)) }
+    var thread by remember(details.note.id) { mutableStateOf(AiDeepInsights.loadThread(context, details.note.id)) }
     var job by remember { mutableStateOf<Job?>(null) }
     // Separate from [job]: a request that finishes before launch returns must still end "busy".
     var busy by remember { mutableStateOf(false) }
+    var busyWeb by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var wantUnlock by remember { mutableStateOf(false) }
-    var pendingUnmasked by remember { mutableStateOf(false) }
-    var showSources by remember { mutableStateOf(false) }
-    var showSent by remember { mutableStateOf(false) }
-    val done = remember(details.note.id) { mutableStateListOf<String>() }
+    var pendingAction by remember { mutableStateOf<PendingDeepAction?>(null) }
+    var draftQ by remember(details.note.id) { mutableStateOf("") }
+    var webSearch by remember(details.note.id) { mutableStateOf(true) }
+    var expanded by remember(details.note.id) { mutableStateOf(false) }
+    val showSourcesMap = remember(details.note.id) { mutableStateMapOf<String, Boolean>() }
+    val showSentMap = remember(details.note.id) { mutableStateMapOf<String, Boolean>() }
+
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
-    LaunchedEffect(keyState.unlocked) { if (!keyState.unlocked) AiDeepInsights.clearCache() }
+
     val mask = keyState.maskPersonal
     val activeProvider = keyState.provider
     val activeModel = keyState.model.ifBlank { activeProvider?.defaultModel.orEmpty() }
     val linkedKeys = remember(details) {
         com.example.domain.NoteLinks.linkedTitleKeys(details.note.body, details.checklistItems.map { it.text })
     }
+    val turns = thread?.turns.orEmpty()
+    val latestFollowUps = turns.lastOrNull()?.result?.followUps.orEmpty()
+    val firstKind = turns.firstOrNull()?.result?.kind
 
-    fun run(unmasked: Boolean = false) {
+    fun commitThread(nextTurns: List<DeepTurn>) {
+        val next = DeepThread(noteId = details.note.id, updatedAt = System.currentTimeMillis(), turns = nextTurns)
+        AiDeepInsights.saveThread(context, next)
+        thread = next
+    }
+
+    fun markAdded(turnId: String, key: String) {
+        AiDeepInsights.markTurnAdded(context, details.note.id, turnId, key)?.let { thread = it }
+    }
+
+    fun triggerUnlock(action: PendingDeepAction) {
+        wantUnlock = true
+        pendingAction = action
+        aiAuthenticate(
+            context,
+            "Unlock your AI key",
+            onSuccess = {
+                if (!keys.unlock()) {
+                    error = "Couldn't open the key. If you changed your screen lock, delete the key in AI settings and add it again."
+                }
+            },
+            onError = { /* Keep AiUnlockCard visible so the user can retry or unlock manually. */ },
+        )
+    }
+
+    fun runInitial(unmasked: Boolean = false) {
         val cfg = keys.config()
         if (cfg == null) {
-            wantUnlock = true
-            pendingUnmasked = unmasked
-            // Prompt fingerprint / face / screen lock immediately on phones so tapping Deeper
-            // insights never looks stuck waiting below the fold; AiUnlockCard stays visible if dismissed.
-            aiAuthenticate(
-                context,
-                "Unlock your AI key",
-                onSuccess = {
-                    if (!keys.unlock()) {
-                        error = "Couldn't open the key. If you changed your screen lock, delete the key in AI settings and add it again."
-                    }
-                },
-                onError = { /* Keep AiUnlockCard visible so the user can retry or unlock manually. */ },
-            )
+            triggerUnlock(PendingDeepAction.Initial(unmasked))
             return
         }
         wantUnlock = false
-        pendingUnmasked = false
+        pendingAction = null
         error = null
         busy = true
+        busyWeb = true
         job = scope.launch {
             try {
-                val opts = AiDeepInsights.Options(mask = mask && !unmasked, maskNames = keyState.maskNames)
+                val opts = AiDeepInsights.Options(mask = mask && !unmasked, maskNames = keyState.maskNames, webSearch = true)
                 val r = AiDeepInsights.run(cfg, details, allNotes, tags, noteTagPaths, allTagPaths, opts)
                 AiDeepInsights.remember(details, r)
-                result = r
-                done.clear()
+                val turn = DeepTurn(id = UUID.randomUUID().toString(), question = null, webSearch = true, result = r)
+                commitThread(listOf(turn))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -164,19 +215,82 @@ fun DeepInsightsSection(
             }
         }
     }
-    // Unlocking from here carries straight on with the request.
-    LaunchedEffect(wantUnlock, keyState.unlocked) { if (wantUnlock && keyState.unlocked) run(unmasked = pendingUnmasked) }
+
+    fun sendQuestion(rawQuestion: String, unmasked: Boolean = false) {
+        val q = rawQuestion.trim()
+        if (q.isEmpty() || busy) return
+        val cfg = keys.config()
+        if (cfg == null) {
+            triggerUnlock(PendingDeepAction.FollowUp(q, unmasked))
+            return
+        }
+        wantUnlock = false
+        pendingAction = null
+        draftQ = ""
+        error = null
+        busy = true
+        busyWeb = webSearch
+        val prior = thread?.turns.orEmpty()
+        job = scope.launch {
+            try {
+                val opts = AiDeepInsights.Options(mask = mask && !unmasked, maskNames = keyState.maskNames, webSearch = webSearch)
+                val r = AiDeepInsights.askFollowUp(cfg, details, allNotes, tags, noteTagPaths, allTagPaths, prior, q, opts)
+                val turn = DeepTurn(id = UUID.randomUUID().toString(), question = q, webSearch = webSearch, result = r)
+                commitThread(prior + turn)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Something went wrong."
+                draftQ = q
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun resetThread() {
+        job?.cancel()
+        AiDeepInsights.clearThread(context, details.note.id)
+        AiDeepInsights.clearCache()
+        thread = null
+        error = null
+        draftQ = ""
+        expanded = false
+    }
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("MyKeep AI answer", text))
+    }
+
+    // Unlocking from here carries straight on with the pending request.
+    LaunchedEffect(wantUnlock, keyState.unlocked) {
+        if (wantUnlock && keyState.unlocked) {
+            when (val a = pendingAction) {
+                is PendingDeepAction.Initial -> runInitial(unmasked = a.unmasked)
+                is PendingDeepAction.FollowUp -> sendQuestion(a.question, unmasked = a.unmasked)
+                null -> {}
+            }
+        }
+    }
     LaunchedEffect(autoRun) {
         if (autoRun) {
             onAutoRunConsumed()
-            if (result == null && !busy) run()
+            if (turns.isEmpty() && !busy) runInitial()
         }
     }
 
     @Composable
-    fun MaskControls() {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().testTag("deep_mask")) {
-            Checkbox(checked = mask, onCheckedChange = { keys.setMaskPersonal(it) }, modifier = Modifier.testTag("deep_mask_toggle"))
+    fun MaskControls(inDialog: Boolean) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().let { if (!inDialog) it.testTag("deep_mask") else it },
+        ) {
+            Checkbox(
+                checked = mask,
+                onCheckedChange = { keys.setMaskPersonal(it) },
+                modifier = if (!inDialog) Modifier.testTag("deep_mask_toggle") else Modifier,
+            )
             Text("Mask personal details", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         }
         if (mask) {
@@ -195,15 +309,380 @@ fun DeepInsightsSection(
         }
     }
 
+    @Composable
+    fun TurnBlock(turn: DeepTurn, idx: Int, inDialog: Boolean) {
+        val r = turn.result
+        val isFirst = idx == 0 && !inDialog
+        val done = turn.addedKeys.toSet()
+        fun tid(base: String, indexed: String) = if (inDialog) "exp_${indexed}_$idx" else if (isFirst) base else "${indexed}_$idx"
+        val addHeading = if (!turn.question.isNullOrBlank()) "### ${turn.question}" else "## From the web"
+
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag(if (inDialog) "exp_deep_turn_$idx" else "deep_turn_$idx"),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (idx > 0) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            turn.question?.let { q ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.testTag(if (inDialog) "exp_deep_question_$idx" else "deep_turn_question_$idx"),
+                ) {
+                    Text(
+                        text = q + if (!turn.webSearch) " · Note only" else "",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            if (r.usedBackupKey) {
+                Text(
+                    "Your main key is out of credits or quota, so your backup key answered.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = if (isFirst) Modifier.testTag("deep_used_backup") else Modifier,
+                )
+            }
+            r.summary?.let { summary ->
+                Text(summary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag(tid("deep_summary", "deep_turn_answer")))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    actions.onAppendText?.let { add ->
+                        if ("answer" in done) {
+                            DoneMark(tid("deep_answer_done", "deep_turn_answer_done"))
+                        } else {
+                            TextButton(
+                                onClick = {
+                                    add(AiDeepInsights.answerAsMarkdown(turn.question, summary), "AI answer added")
+                                    markAdded(turn.id, "answer")
+                                },
+                                modifier = Modifier.testTag(tid("deep_add_answer", "deep_turn_add_answer")),
+                            ) {
+                                Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
+                                Text("Add answer to note")
+                            }
+                        }
+                    }
+                    TextButton(onClick = { copyToClipboard(summary) }) {
+                        Icon(Icons.Default.ContentCopy, null, Modifier.size(15.dp)); Spacer(Modifier.width(4.dp))
+                        Text("Copy")
+                    }
+                }
+            }
+
+            if (r.facts.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Key facts", style = MaterialTheme.typography.labelLarge)
+                    actions.onAppendText?.let { add ->
+                        if ("web" in done) DoneMark(tid("deep_add_all_done", "deep_turn_add_all_done"))
+                        else TextButton(
+                            onClick = { add(AiDeepInsights.asMarkdown(r, addHeading), "Facts and links added by AI"); markAdded(turn.id, "web") },
+                            modifier = Modifier.testTag(tid("deep_add_all", "deep_turn_add_all")),
+                        ) { Text("Add facts and links to note") }
+                    }
+                }
+                Column(Modifier.testTag(tid("deep_facts", "deep_turn_facts"))) {
+                    r.facts.forEachIndexed { i, (label, value) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(value, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            val add = actions.onAppendText
+                            if (add != null && "web" !in done && "fact$i" !in done) {
+                                TextButton(onClick = { add("- **$label:** $value", "Fact added by AI"); markAdded(turn.id, "fact$i") }) { Text("Add") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (r.links.isNotEmpty()) {
+                Text("Useful links", style = MaterialTheme.typography.labelLarge)
+                Column(Modifier.testTag(tid("deep_links", "deep_turn_links"))) {
+                    r.links.forEachIndexed { i, (title, url, why) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f).clickable { runCatching { uri.openUri(url) } }.padding(vertical = 4.dp)) {
+                                Text(title, color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(AiProviders.hostOf(url) + if (why.isNotBlank()) " · $why" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                            }
+                            val add = actions.onAppendText
+                            if (add != null && "web" !in done && "link$i" !in done) {
+                                TextButton(onClick = { add("[$title]($url)", "Link added by AI"); markAdded(turn.id, "link$i") }) { Text("Add") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (r.suggestions.isNotEmpty()) {
+                Text("Suggestions", style = MaterialTheme.typography.labelLarge)
+                Column(Modifier.testTag(tid("deep_suggestions", "deep_turn_suggestions"))) {
+                    r.suggestions.forEachIndexed { i, s ->
+                        val key = "sug$i"
+                        val ms = if (s.type == "reminder") s.at?.let { AiTools.parseLocalTime(it) } else null
+                        val target = s.noteId?.let { id -> allNotes.firstOrNull { it.note.id == id } }
+                        Text("• ${s.text}", style = MaterialTheme.typography.bodyMedium)
+                        when {
+                            key in done -> DoneMark()
+                            ms != null && ms > System.currentTimeMillis() -> TextButton(onClick = { actions.onSetReminder(ms); markAdded(turn.id, key) }) {
+                                Icon(Icons.Default.Alarm, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp)); Text("Remind me ${fmt(ms)}")
+                            }
+                            s.type == "todo" && s.value != null && actions.onAddTodos != null -> TextButton(onClick = { actions.onAddTodos.invoke(listOf(s.value)); markAdded(turn.id, key) }) { Text("Add to-do") }
+                            s.type == "tag" && s.value != null -> TextButton(onClick = { actions.onAddTag(s.value); markAdded(turn.id, key) }) { Text("Add tag ${s.value}") }
+                            s.type == "link_note" && target != null && target.note.title.isNotBlank() && actions.onLinkNote != null -> {
+                                if (com.example.domain.NoteLinks.normalize(target.note.title) in linkedKeys) {
+                                    DoneMark(if (isFirst) "deep_sug_linked_${target.note.id}" else null, "Linked")
+                                } else {
+                                    TextButton(onClick = { actions.onLinkNote.invoke(target.note.title.trim()); markAdded(turn.id, key) }) { Text("Link ${target.note.title.trim()}") }
+                                }
+                            }
+                            actions.onAppendText != null -> TextButton(onClick = { actions.onAppendText.invoke("- ${s.text}", "Suggestion added by AI"); markAdded(turn.id, key) }) { Text("Add to note") }
+                            else -> {}
+                        }
+                    }
+                }
+            }
+
+            val byId = allNotes.associateBy { it.note.id }
+            val related = r.related.filter { byId.containsKey(it.first) }
+            if (related.isNotEmpty()) {
+                Text("Related in meaning", style = MaterialTheme.typography.labelLarge)
+                related.forEach { (id, why) ->
+                    val n = byId.getValue(id)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().let { if (isFirst) it.testTag("deep_related_$id") else it }) {
+                        Column(Modifier.weight(1f).clickable { actions.onOpenNote(id) }.padding(vertical = 4.dp)) {
+                            Text(Insights.noteTitle(INote.from(n)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (why.isNotBlank()) Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                        }
+                        val link = actions.onLinkNote
+                        val relKey = "rel:$id"
+                        val alreadyLinked = n.note.title.isNotBlank() &&
+                            (relKey in done || com.example.domain.NoteLinks.normalize(n.note.title) in linkedKeys)
+                        if (alreadyLinked) {
+                            DoneMark(if (isFirst) "deep_related_linked_$id" else null, "Linked")
+                        } else if (link != null && n.note.title.isNotBlank()) {
+                            TextButton(onClick = { link(n.note.title.trim()); markAdded(turn.id, relKey) }) { Text("Link it") }
+                        }
+                    }
+                }
+            }
+            if (r.tags.isNotEmpty()) {
+                Text("Suggested tags", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag(tid("deep_tags", "deep_turn_tags"))) {
+                    r.tags.forEach { t ->
+                        val added = "tag:$t" in done
+                        AssistChip(
+                            onClick = { if (!added) { actions.onAddTag(t); markAdded(turn.id, "tag:$t") } },
+                            enabled = !added,
+                            label = { Text(if (added) "✓ $t" else "+ $t") },
+                            modifier = if (isFirst) Modifier.testTag("deep_tag_$t") else Modifier,
+                        )
+                    }
+                }
+            }
+            if (r.dates.isNotEmpty()) {
+                Text("Dates", style = MaterialTheme.typography.labelLarge)
+                r.dates.forEachIndexed { i, (what, at) ->
+                    val ms = AiTools.parseLocalTime(at)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text(what.ifBlank { "Date" }, style = MaterialTheme.typography.bodyMedium)
+                            Text(ms?.let { fmt(it) } ?: at, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (ms != null && ms > System.currentTimeMillis()) {
+                            if ("date$i" in done) Text("Reminder set", style = MaterialTheme.typography.bodySmall)
+                            else TextButton(
+                                onClick = { actions.onSetReminder(ms); markAdded(turn.id, "date$i") },
+                                modifier = if (isFirst) Modifier.testTag("deep_set_reminder") else Modifier,
+                            ) {
+                                Icon(Icons.Default.Alarm, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp)); Text("Remind me")
+                            }
+                        }
+                    }
+                }
+            }
+            if (r.todos.isNotEmpty()) {
+                Text("To-dos", style = MaterialTheme.typography.labelLarge)
+                r.todos.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                if ("todos" in done) {
+                    DoneMark(tid("deep_todos_done", "deep_turn_todos_done"))
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        actions.onAddTodos?.let { add ->
+                            TextButton(
+                                onClick = { add(r.todos); markAdded(turn.id, "todos") },
+                                modifier = Modifier.testTag(tid("deep_todos_add", "deep_turn_todos_add")),
+                            ) { Text("Add to this note") }
+                        }
+                        TextButton(
+                            onClick = { actions.onNewChecklist(r.todos); markAdded(turn.id, "todos") },
+                            modifier = Modifier.testTag(tid("deep_todos_new", "deep_turn_todos_new")),
+                        ) { Text("New checklist") }
+                    }
+                }
+            }
+            if (r.summary == null && r.facts.isEmpty() && r.links.isEmpty() && r.suggestions.isEmpty() && related.isEmpty() && r.tags.isEmpty() && r.dates.isEmpty() && r.todos.isEmpty()) {
+                Text("The AI found nothing more to add.", style = MaterialTheme.typography.bodySmall)
+            }
+
+            val showSources = showSourcesMap[turn.id] == true
+            if (r.sources.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { showSourcesMap[turn.id] = !showSources }.testTag(tid("deep_sources_toggle", "deep_turn_sources_toggle")),
+                ) {
+                    val searched = if (r.queries.isEmpty()) "" else " · searched for " + r.queries.take(3).joinToString(", ") { "“$it”" }
+                    Text("Sources (${r.sources.size})$searched", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Icon(if (showSources) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                }
+                if (showSources) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).testTag(tid("deep_sources", "deep_turn_sources"))) {
+                        r.sources.take(12).forEachIndexed { i, s ->
+                            Text(
+                                "${i + 1}. ${s.title}",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { runCatching { uri.openUri(s.url) } }.padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            r.searchWidget?.let { SearchSuggestions(it) }
+
+            val showSent = showSentMap[turn.id] == true
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { showSentMap[turn.id] = !showSent }.testTag(tid("deep_sent_toggle", "deep_turn_sent_toggle")),
+            ) {
+                val masked = if (r.masked.isEmpty()) "" else " (${r.masked.size} detail${if (r.masked.size == 1) "" else "s"} masked)"
+                Text("What was sent$masked" + (r.model?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Icon(if (showSent) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+            }
+            if (showSent) {
+                if (r.masked.isNotEmpty()) {
+                    Text(
+                        "Masked before sending: " + r.masked.joinToString(", ") { "${it.token} ${it.kind.label}" } + ". The real values were put back on this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().testTag(tid("deep_sent", "deep_turn_sent"))) {
+                    Text(
+                        r.sent,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(8.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun ComposerBlock(inDialog: Boolean) {
+        Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!busy && turns.isNotEmpty() && latestFollowUps.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().testTag(if (inDialog) "exp_deep_followups" else "deep_followups"),
+                ) {
+                    latestFollowUps.forEachIndexed { i, q ->
+                        AssistChip(
+                            onClick = { sendQuestion(q) },
+                            leadingIcon = { Icon(AiIcon, null, Modifier.size(15.dp)) },
+                            label = { Text(q, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag(if (inDialog) "exp_deep_followup_chip_$i" else "deep_followup_chip_$i"),
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = draftQ,
+                    onValueChange = { draftQ = it },
+                    enabled = !busy,
+                    placeholder = {
+                        Text(
+                            if (turns.isNotEmpty()) "Ask a follow-up…" else "Or ask a question about this note…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendQuestion(draftQ) }),
+                    modifier = Modifier.weight(1f).testTag(if (inDialog) "exp_deep_followup_input" else "deep_followup_input"),
+                )
+                Button(
+                    onClick = { sendQuestion(draftQ) },
+                    enabled = !busy && draftQ.isNotBlank(),
+                    modifier = Modifier.testTag(if (inDialog) "exp_deep_followup_send" else "deep_followup_send"),
+                ) {
+                    Text("Ask")
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = webSearch,
+                    onClick = { webSearch = !webSearch },
+                    leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(16.dp)) },
+                    label = { Text(if (webSearch) "Web search: On" else "Web search: Off") },
+                    modifier = Modifier.testTag(if (inDialog) "exp_deep_web_toggle" else "deep_web_toggle"),
+                )
+                if (turns.isNotEmpty() && mask) {
+                    TextButton(
+                        onClick = {
+                            val lastQ = turns.lastOrNull()?.question
+                            if (lastQ != null) sendQuestion(lastQ, unmasked = true) else runInitial(unmasked = true)
+                        },
+                        modifier = Modifier.testTag(if (inDialog) "exp_deep_run_unmasked" else "deep_run_unmasked"),
+                    ) { Text("Send without masking this time") }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun BusyRow(inDialog: Boolean) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(if (inDialog) "exp_deep_insights_busy" else "deep_insights_busy")) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                if (busyWeb) "Searching the web and reading your notes…" else "Thinking from your note and conversation…",
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { job?.cancel() }) { Text("Stop") }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag("deep_insights"),
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val r = result
-            if (r == null && !busy) {
-                FilledTonalButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_run")) {
+            if (turns.isEmpty() && !busy) {
+                FilledTonalButton(onClick = { runInitial() }, modifier = Modifier.testTag("deep_insights_run")) {
                     Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Deeper insights")
                 }
                 if (wantUnlock && !keyState.unlocked) AiUnlockCard(keys)
@@ -217,22 +696,17 @@ fun DeepInsightsSection(
                     )
                 }
                 Text(
-                    "Your AI researches this note on the web: facts, official links, next steps and related notes. Locked notes are never sent.",
+                    "Your AI researches this note on the web: facts, official links, next steps and related notes — then keep asking follow-ups. Locked notes are never sent.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MaskControls()
+                ComposerBlock(inDialog = false)
+                MaskControls(inDialog = false)
             } else if (wantUnlock && !keyState.unlocked) {
                 AiUnlockCard(keys)
             }
-            if (busy) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("deep_insights_busy")) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Searching the web and reading your notes…", modifier = Modifier.weight(1f))
-                    TextButton(onClick = { job?.cancel() }) { Text("Stop") }
-                }
-            }
+            if (turns.isEmpty() && busy) BusyRow(inDialog = false)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("deep_insights_error")) }
-            if (r != null && !busy) {
+            if (turns.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -240,204 +714,74 @@ fun DeepInsightsSection(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(AiIcon, null, Modifier.size(16.dp)); Spacer(Modifier.size(6.dp))
-                        Text("Deeper insights" + (r.kind?.let { " · $it" } ?: ""), style = MaterialTheme.typography.titleSmall)
+                        val countNote = if (turns.size > 1) " · ${turns.size} replies" else ""
+                        Text(
+                            "Deeper insights" + (firstKind?.let { " · $it" } ?: "") + countNote,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
                     }
-                    TextButton(onClick = { run() }, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { expanded = true }, modifier = Modifier.testTag("deep_expand")) {
+                            Icon(Icons.Default.OpenInFull, null, Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text("Expand")
+                        }
+                        TextButton(onClick = { runInitial() }, enabled = !busy, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
+                        TextButton(onClick = { resetThread() }, enabled = !busy, modifier = Modifier.testTag("deep_thread_clear")) { Text("Clear") }
+                    }
                 }
-                if (r.usedBackupKey) {
-                    Text(
-                        "Your main key is out of credits or quota, so your backup key answered.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("deep_used_backup"),
-                    )
+                turns.forEachIndexed { idx, turn ->
+                    TurnBlock(turn = turn, idx = idx, inDialog = false)
                 }
-                r.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("deep_summary")) }
+                if (busy) BusyRow(inDialog = false)
+                ComposerBlock(inDialog = false)
+                MaskControls(inDialog = false)
+            }
+        }
+    }
 
-                if (r.facts.isNotEmpty()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        itemVerticalAlignment = Alignment.CenterVertically,
+    if (expanded) {
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.88f).testTag("deep_expanded_dialog"),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Deeper insights · ${Insights.noteTitle(INote.from(details))}",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { expanded = false }, modifier = Modifier.testTag("deep_expanded_close")) {
+                            Icon(Icons.Default.Close, contentDescription = "Close expanded Deeper insights")
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Key facts", style = MaterialTheme.typography.labelLarge)
-                        actions.onAppendText?.let { add ->
-                            if ("web" in done) DoneMark("deep_add_all_done")
-                            else TextButton(onClick = { add(AiDeepInsights.asMarkdown(r), "Facts and links added by AI"); done += "web" }, modifier = Modifier.testTag("deep_add_all")) { Text("Add facts and links to note") }
+                        turns.forEachIndexed { idx, turn ->
+                            TurnBlock(turn = turn, idx = idx, inDialog = true)
                         }
+                        if (busy) BusyRow(inDialog = true)
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
-                    Column(Modifier.testTag("deep_facts")) {
-                        r.facts.forEachIndexed { i, (label, value) ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-                                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(value, style = MaterialTheme.typography.bodyMedium)
-                                }
-                                val add = actions.onAppendText
-                                if (add != null && "web" !in done && "fact$i" !in done) {
-                                    TextButton(onClick = { add("- **$label:** $value", "Fact added by AI"); done += "fact$i" }) { Text("Add") }
-                                }
-                            }
-                        }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ComposerBlock(inDialog = true)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { resetThread() }, enabled = !busy) { Text("Clear thread") }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { expanded = false }) { Text("Done") }
                     }
                 }
-
-                if (r.links.isNotEmpty()) {
-                    Text("Useful links", style = MaterialTheme.typography.labelLarge)
-                    Column(Modifier.testTag("deep_links")) {
-                        r.links.forEachIndexed { i, (title, url, why) ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.weight(1f).clickable { runCatching { uri.openUri(url) } }.padding(vertical = 4.dp)) {
-                                    Text(title, color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(AiProviders.hostOf(url) + if (why.isNotBlank()) " · $why" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                                }
-                                val add = actions.onAppendText
-                                if (add != null && "web" !in done && "link$i" !in done) {
-                                    TextButton(onClick = { add("[$title]($url)", "Link added by AI"); done += "link$i" }) { Text("Add") }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (r.suggestions.isNotEmpty()) {
-                    Text("Suggestions", style = MaterialTheme.typography.labelLarge)
-                    Column(Modifier.testTag("deep_suggestions")) {
-                        r.suggestions.forEachIndexed { i, s ->
-                            val key = "sug$i"
-                            val ms = if (s.type == "reminder") s.at?.let { AiTools.parseLocalTime(it) } else null
-                            val target = s.noteId?.let { id -> allNotes.firstOrNull { it.note.id == id } }
-                            Text("• ${s.text}", style = MaterialTheme.typography.bodyMedium)
-                            when {
-                                key in done -> DoneMark()
-                                ms != null && ms > System.currentTimeMillis() -> TextButton(onClick = { actions.onSetReminder(ms); done += key }) {
-                                    Icon(Icons.Default.Alarm, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp)); Text("Remind me ${fmt(ms)}")
-                                }
-                                s.type == "todo" && s.value != null && actions.onAddTodos != null -> TextButton(onClick = { actions.onAddTodos.invoke(listOf(s.value)); done += key }) { Text("Add to-do") }
-                                s.type == "tag" && s.value != null -> TextButton(onClick = { actions.onAddTag(s.value); done += key }) { Text("Add tag ${s.value}") }
-                                s.type == "link_note" && target != null && target.note.title.isNotBlank() && actions.onLinkNote != null -> {
-                                    if (com.example.domain.NoteLinks.normalize(target.note.title) in linkedKeys) {
-                                        DoneMark("deep_sug_linked_${target.note.id}", "Linked")
-                                    } else {
-                                        TextButton(onClick = { actions.onLinkNote.invoke(target.note.title.trim()); done += key }) { Text("Link ${target.note.title.trim()}") }
-                                    }
-                                }
-                                else -> {}
-                            }
-                        }
-                    }
-                }
-
-                val byId = allNotes.associateBy { it.note.id }
-                val related = r.related.filter { byId.containsKey(it.first) }
-                if (related.isNotEmpty()) {
-                    Text("Related in meaning", style = MaterialTheme.typography.labelLarge)
-                    related.forEach { (id, why) ->
-                        val n = byId.getValue(id)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().testTag("deep_related_$id")) {
-                            Column(Modifier.weight(1f).clickable { actions.onOpenNote(id) }.padding(vertical = 4.dp)) {
-                                Text(Insights.noteTitle(INote.from(n)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (why.isNotBlank()) Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                            }
-                            val link = actions.onLinkNote
-                            val relKey = "rel:$id"
-                            val alreadyLinked = n.note.title.isNotBlank() &&
-                                (relKey in done || com.example.domain.NoteLinks.normalize(n.note.title) in linkedKeys)
-                            if (alreadyLinked) {
-                                DoneMark("deep_related_linked_$id", "Linked")
-                            } else if (link != null && n.note.title.isNotBlank()) {
-                                TextButton(onClick = { link(n.note.title.trim()); done += relKey }) { Text("Link it") }
-                            }
-                        }
-                    }
-                }
-                if (r.tags.isNotEmpty()) {
-                    Text("Suggested tags", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("deep_tags")) {
-                        r.tags.forEach { t ->
-                            val added = "tag:$t" in done
-                            AssistChip(
-                                onClick = { if (!added) { actions.onAddTag(t); done += "tag:$t" } },
-                                enabled = !added,
-                                label = { Text(if (added) "✓ $t" else "+ $t") },
-                                modifier = Modifier.testTag("deep_tag_$t"),
-                            )
-                        }
-                    }
-                }
-                if (r.dates.isNotEmpty()) {
-                    Text("Dates", style = MaterialTheme.typography.labelLarge)
-                    r.dates.forEachIndexed { i, (what, at) ->
-                        val ms = AiTools.parseLocalTime(at)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            itemVerticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column {
-                                Text(what.ifBlank { "Date" }, style = MaterialTheme.typography.bodyMedium)
-                                Text(ms?.let { fmt(it) } ?: at, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (ms != null && ms > System.currentTimeMillis()) {
-                                if ("date$i" in done) Text("Reminder set", style = MaterialTheme.typography.bodySmall)
-                                else TextButton(onClick = { actions.onSetReminder(ms); done += "date$i" }, modifier = Modifier.testTag("deep_set_reminder")) {
-                                    Icon(Icons.Default.Alarm, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp)); Text("Remind me")
-                                }
-                            }
-                        }
-                    }
-                }
-                if (r.todos.isNotEmpty()) {
-                    Text("To-dos", style = MaterialTheme.typography.labelLarge)
-                    r.todos.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
-                    if ("todos" in done) {
-                        DoneMark("deep_todos_done")
-                    } else {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            actions.onAddTodos?.let { add -> TextButton(onClick = { add(r.todos); done += "todos" }, modifier = Modifier.testTag("deep_todos_add")) { Text("Add to this note") } }
-                            TextButton(onClick = { actions.onNewChecklist(r.todos); done += "todos" }, modifier = Modifier.testTag("deep_todos_new")) { Text("New checklist") }
-                        }
-                    }
-                }
-                if (r.summary == null && r.facts.isEmpty() && r.links.isEmpty() && r.suggestions.isEmpty() && related.isEmpty() && r.tags.isEmpty() && r.dates.isEmpty() && r.todos.isEmpty()) {
-                    Text("The AI found nothing more to add.", style = MaterialTheme.typography.bodySmall)
-                }
-
-                if (r.sources.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showSources = !showSources }.testTag("deep_sources_toggle")) {
-                        val searched = if (r.queries.isEmpty()) "" else " · searched for " + r.queries.take(3).joinToString(", ") { "“$it”" }
-                        Text("Sources (${r.sources.size})$searched", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Icon(if (showSources) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                    }
-                    if (showSources) {
-                        Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).testTag("deep_sources")) {
-                            r.sources.take(12).forEachIndexed { i, s ->
-                                Text("${i + 1}. ${s.title}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { runCatching { uri.openUri(s.url) } }.padding(vertical = 2.dp))
-                            }
-                        }
-                    }
-                }
-                r.searchWidget?.let { SearchSuggestions(it) }
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showSent = !showSent }.testTag("deep_sent_toggle")) {
-                    val masked = if (r.masked.isEmpty()) "" else " (${r.masked.size} detail${if (r.masked.size == 1) "" else "s"} masked)"
-                    Text("What was sent$masked" + (r.model?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Icon(if (showSent) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                }
-                if (showSent) {
-                    if (r.masked.isNotEmpty()) {
-                        Text("Masked before sending: " + r.masked.joinToString(", ") { "${it.token} ${it.kind.label}" } + ". The real values were put back on this phone.",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().testTag("deep_sent")) {
-                        Text(r.sent, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(8.dp))
-                    }
-                }
-                MaskControls()
-                if (mask) TextButton(onClick = { run(unmasked = true) }, modifier = Modifier.testTag("deep_run_unmasked")) { Text("Send without masking this time") }
             }
         }
     }
