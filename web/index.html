@@ -10,6 +10,23 @@
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>MyKeep</title>
+    <script>
+      // If a stale HTTP-cached index.html points at a deleted JS bundle after a new release,
+      // recover automatically once instead of leaving a blank screen.
+      window.addEventListener('error', function (ev) {
+        var el = ev && ev.target;
+        if (el && el.tagName === 'SCRIPT' && el.src && el.src.indexOf('/assets/') !== -1) {
+          try {
+            var k = 'mykeep-boot-reload-ts';
+            var last = Number(sessionStorage.getItem(k) || '0');
+            if (Date.now() - last > 15000) {
+              sessionStorage.setItem(k, String(Date.now()));
+              location.reload();
+            }
+          } catch (e) {}
+        }
+      }, true);
+    </script>
   </head>
   <body>
     <div id="root"></div>

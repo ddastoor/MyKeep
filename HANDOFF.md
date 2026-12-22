@@ -4,18 +4,16 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.66.1** (fixed the AI assistant running out of steps on
-duplicate-finding and bulk requests on both Android and web: upgraded `organize_overview` to run
-similarity-based duplicate detection in a single call returning `duplicate_groups` + snippets
-alongside `related_groups` + snippets, updated `systemPrompt` to call `organize_overview` first
-instead of reading notes one-by-one via `get_note`, enforced API-level `allowTools = false` on
-the final wrap-up round across Gemini (`toolConfig.functionCallingConfig.mode = "NONE"`), OpenAI
-(`tool_choice = "none"`), and Anthropic (`tool_choice = { type: "none" }`) so models always return
-a text answer instead of `STEPS_RAN_OUT`, and raised `MAX_ROUNDS` from 12 to 20; builds on v1.66.0
-QR code reconstruction from note photos and unified multi-select Rich Text Editor, v1.65.0
-unsaved-changes `Save`/`Discard` prompt, v1.64.1 full-width multiline checklist editing, and v1.64.0
-Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full headless Android + Wear +
-Web + 6-viewport Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.66.2** (fixed web blank screen on lazy-loaded screens such
+as `#/duplicates` after deployments: updated `web/public/sw.js` to fetch `index.html` with
+`cache: 'no-cache'` on install and navigate—bypassing GitHub Pages' 10-minute `max-age=600` HTTP
+cache—and ignore HTML 404s when caching assets; added `ErrorBoundary`, `lazyRetry`, `vite:preloadError`,
+and an `index.html` boot-script fallback so stale hashed chunks automatically recover once or show a
+friendly recovery card with **Reload MyKeep** and **Back to Notes** instead of ever unmounting to a
+blank page; builds on v1.66.1 AI assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo
+reconstruction & unified multi-select Rich Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1
+multiline checklist editing, and v1.64.0 Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite
+warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

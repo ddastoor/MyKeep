@@ -1,5 +1,6 @@
 import { keyOpensFilePicker } from './ui/common'
-import { Suspense, lazy, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { Suspense, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { ErrorBoundary, lazyRetry } from './ui/ErrorBoundary'
 import * as store from './store'
 import * as drive from './sync/drive'
 import { Icon } from './ui/Icon'
@@ -31,22 +32,22 @@ import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody 
 import { NAV } from './nav'
 import './ui/insights.css'
 
-const DuplicatesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.DuplicatesScreen })))
-const ImportScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.ImportScreen })))
-const MeetingNotesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.MeetingNotesScreen })))
-const SettingsScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.SettingsScreen })))
-const SyncScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.SyncScreen })))
-const TagsScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TagsScreen })))
-const TemplatesScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TemplatesScreen })))
-const TimelineScreen = lazy(() => import('./ui/screens').then((m) => ({ default: m.TimelineScreen })))
-const AiScreen = lazy(() => import('./ui/AiScreen').then((m) => ({ default: m.AiScreen })))
-const AskScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.AskScreen })))
-const DashboardScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.DashboardScreen })))
-const GraphScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.GraphScreen })))
-const HabitsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.HabitsScreen })))
-const MapScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.MapScreen })))
-const StatsScreen = lazy(() => import('./ui/insights').then((m) => ({ default: m.StatsScreen })))
-const SpendingScreen = lazy(() => import('./ui/SpendingScreen').then((m) => ({ default: m.SpendingScreen })))
+const DuplicatesScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.DuplicatesScreen })))
+const ImportScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.ImportScreen })))
+const MeetingNotesScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.MeetingNotesScreen })))
+const SettingsScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.SettingsScreen })))
+const SyncScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.SyncScreen })))
+const TagsScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.TagsScreen })))
+const TemplatesScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.TemplatesScreen })))
+const TimelineScreen = lazyRetry(() => import('./ui/screens').then((m) => ({ default: m.TimelineScreen })))
+const AiScreen = lazyRetry(() => import('./ui/AiScreen').then((m) => ({ default: m.AiScreen })))
+const AskScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.AskScreen })))
+const DashboardScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.DashboardScreen })))
+const GraphScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.GraphScreen })))
+const HabitsScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.HabitsScreen })))
+const MapScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.MapScreen })))
+const StatsScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.StatsScreen })))
+const SpendingScreen = lazyRetry(() => import('./ui/SpendingScreen').then((m) => ({ default: m.SpendingScreen })))
 
 const openJournalLazy = () => import('./ui/insights').then((m) => m.openJournal())
 const openRandomLazy = () => import('./ui/insights').then((m) => m.openRandom(store.displayNotes()))
@@ -363,7 +364,8 @@ export function App() {
           {view === 'reminders' && <h1 className="page-title">Reminders &amp; locations</h1>}
           {isNotesView && <NotesView key={view + (tagId ?? '')} mode={notesMode} tagId={tagId} query={commandsOnly(query) ? '' : query} dark={dark} onQuery={setQuery}
             initialColor={route.params.has('color') ? (route.params.get('color') ? noteColor(route.params.get('color')).key : null) : undefined} />}
-          <Suspense fallback={null}>
+          <ErrorBoundary resetKey={`${view}:${route.path[1] ?? ''}`} onGoHome={() => go('notes')}>
+          <Suspense fallback={<div className="muted small" style={{ padding: 24 }}>Loading…</div>}>
             {view === 'vault' && <VaultScreen query={query} dark={dark} />}
             {view === 'tags' && <TagsScreen />}
             {view === 'templates' && <TemplatesScreen dark={dark} />}
@@ -390,6 +392,7 @@ export function App() {
             {view === 'activity' && <ActivityScreen />}
             {view === 'replace' && <ReplaceAcrossScreen dark={dark} />}
           </Suspense>
+          </ErrorBoundary>
           {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (

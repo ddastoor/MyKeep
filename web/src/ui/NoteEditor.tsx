@@ -2,7 +2,8 @@ import * as sensitive from '../domain/sensitive'
 import { ReadAloudBar, readAloudSupported, useReadAloud } from './timeSavers'
 import { parsePastedChecklist } from '../domain/timeSavers'
 import { shareNoteAs } from '../noteImage'
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazyRetry } from './ErrorBoundary'
 import * as store from '../store'
 import * as db from '../db'
 import { isPrivate, newChecklistItem, noteColor, sortedChecklist, tagColorCss, uuid, type Attachment, type ChecklistItem, type Note } from '../model'
@@ -37,8 +38,8 @@ import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, us
 import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
 import { useAiState } from '../ai/keyVault'
 
-const NoteInsights = lazy(() => import('./insights').then((m) => ({ default: m.NoteInsights })))
-const AiNoteDialog = lazy(() => import('./AiNoteDialog').then((m) => ({ default: m.AiNoteDialog })))
+const NoteInsights = lazyRetry(() => import('./insights').then((m) => ({ default: m.NoteInsights })))
+const AiNoteDialog = lazyRetry(() => import('./AiNoteDialog').then((m) => ({ default: m.AiNoteDialog })))
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
 type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover' | 'cleanup' | 'reference'

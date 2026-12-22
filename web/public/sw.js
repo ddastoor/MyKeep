@@ -5,11 +5,23 @@ const CACHE = 'mykeep-v1'
 const PRECACHE = []
 self.addEventListener('install', (e) => {
   self.skipWaiting()
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', ...PRECACHE])).catch(() => undefined))
+  e.waitUntil(
+    caches.open(CACHE).then(async (c) => {
+      // Bypass the browser's HTTP cache (GitHub Pages sends max-age=600) so the new SW never
+      // caches a stale index.html that points at deleted JS/CSS hashes from the previous release.
+      const shell = await fetch(new Request('./', { cache: 'no-cache' }))
+      if (shell.ok) await c.put('./', shell)
+      await c.addAll(PRECACHE)
+    }).catch(() => undefined),
+  )
 })
 // Old app caches go; the share inbox ('mykeep-share') stays, or a share arriving during an update is lost.
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== 'mykeep-share').map((k) => caches.delete(k)))).then(() => self.clients.claim()))
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== 'mykeep-share').map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  )
 })
 self.addEventListener('fetch', (e) => {
   const req = e.request
@@ -24,13 +36,26 @@ self.addEventListener('fetch', (e) => {
   // replace the cached app shell.
   if (req.mode === 'navigate' && /\.html$/.test(url.pathname) && !url.pathname.endsWith('/index.html')) return
   if (req.mode === 'navigate') {
-    // Network first, so a new version shows up on the next load.
-    e.respondWith(fetch(req).then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('./', copy)); return res }).catch(() => caches.match('./')))
+    // Network first with cache:'no-cache' (revalidates ETag, ignoring GitHub Pages' 10-min max-age)
+    // so a new release's index.html always matches its hashed JS chunks immediately on reload.
+    e.respondWith(
+      fetch(new Request(req.url, { cache: 'no-cache' }))
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone()
+            caches.open(CACHE).then((c) => c.put('./', copy))
+          }
+          return res
+        })
+        .catch(() => caches.match('./')),
+    )
     return
   }
   e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-    if (res.ok && (url.pathname.includes('/assets/') || url.pathname.includes('/fonts/') || /\.(png|jpg|webmanifest)$/.test(url.pathname))) {
-      const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy))
+    const ct = res.headers.get('content-type') || ''
+    if (res.ok && !ct.includes('text/html') && (url.pathname.includes('/assets/') || url.pathname.includes('/fonts/') || /\.(png|jpg|webmanifest)$/.test(url.pathname))) {
+      const copy = res.clone()
+      caches.open(CACHE).then((c) => c.put(req, copy))
     }
     return res
   })))
