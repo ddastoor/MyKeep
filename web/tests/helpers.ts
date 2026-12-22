@@ -20,6 +20,7 @@ export async function newTextNote(page: Page, title: string, body: string) {
   await expect(page.getByTestId('note-editor')).toBeVisible()
   await page.getByTestId('editor-title').fill(title)
   await page.getByTestId('editor-body').fill(body)
+  await page.getByTestId('mode-read').click()
   await page.getByTestId('editor-back').click()
   await expect(page.getByTestId('note-editor')).toHaveCount(0)
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -307,64 +310,89 @@ class NoteFeaturesUiTest {
     }
 
     @Test
-    fun `EDIT mode autosaves drafts after a short pause and records one version when leaving EDIT`() {
-        val id = runBlocking { repository.createNote(title = "Draft note", body = "initial") }
+    fun `leaving EDIT mode with unsaved changes prompts Save, Discard, or Keep editing and passes LayoutLint`() {
+        val id = runBlocking { repository.createNote(title = "Draft note", body = "original text") }
         runBlocking { db.dao().markNotesClean(listOf(id)) }
         launchApp(openNoteId = id)
         waitForTag("mode_toggle_edit")
         composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         waitForTag("note_body_input")
 
-        composeRule.onNodeWithTag("note_body_input").performTextReplacement("initial + autosaved")
-        // Stay in EDIT mode — autosave persists to Room and marks dirty without recording a premature version.
-        composeRule.waitUntil(5_000L) {
-            runBlocking { repository.getNoteOnce(id)?.note?.body } == "initial + autosaved"
-        }
-        val afterAutosave = runBlocking { repository.getNoteOnce(id)!! }
-        assertTrue(afterAutosave.note.isDirty)
-        assertTrue("Autosave should not spam version history", afterAutosave.versions.isEmpty())
+        // Typing in EDIT mode holds edits unsaved (does NOT prematurely overwrite Room or mark dirty).
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("edited unsaved text")
+        composeRule.waitForIdle()
+        assertEquals("original text", runBlocking { repository.getNoteOnce(id)!!.note.body })
+        assertFalse(runBlocking { repository.getNoteOnce(id)!!.note.isDirty })
 
-        // Switching to READ mode records one clean version for the EDIT session.
-        composeRule.onNodeWithTag("mode_toggle_read").performClick()
-        composeRule.waitUntil(4_000L) {
-            runBlocking { repository.getNoteOnce(id)?.versions?.size ?: 0 } == 1
-        }
-        val afterRead = runBlocking { repository.getNoteOnce(id)!! }
-        assertEquals("initial + autosaved", afterRead.versions.first().bodySnapshot)
-        assertEquals("Switched to READ mode", afterRead.versions.first().changeLabel)
-    }
+        // Back arrow opens the Unsaved changes dialog -> LayoutLint passes with 0 violations.
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("unsaved_changes_dialog")
+        val issues = com.example.visual.LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
+        assertTrue("Unsaved changes dialog LayoutLint: $issues", issues.isEmpty())
 
-    @Test
-    fun `EDIT mode flushes unsaved draft immediately on ON_STOP`() {
-        val id = runBlocking { repository.createNote(title = "Pause note", body = "before") }
-        runBlocking { db.dao().markNotesClean(listOf(id)) }
-        val fakeOwner = object : androidx.lifecycle.LifecycleOwner {
-            val registry = androidx.lifecycle.LifecycleRegistry(this)
-            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
-        }
-        composeRule.runOnUiThread {
-            fakeOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
-        }
-        composeRule.setContent {
-            CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides fakeOwner) {
-                MyKeepApp(
-                    viewModel = viewModel,
-                    initialOpenNoteId = id,
-                    onLaunchExternalIntent = { intent -> capturedIntents.add(intent) },
-                )
-            }
-        }
+        // Keep editing dismisses the prompt and preserves the in-progress draft.
+        composeRule.onNodeWithTag("unsaved_cancel_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("unsaved_changes_dialog").assertCountEquals(0)
+        composeRule.onNodeWithTag("note_body_input").assertTextContains("edited unsaved text")
+
+        // Back arrow -> Discard exits without saving and keeps Room & isDirty completely untouched!
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("unsaved_changes_dialog")
+        composeRule.onNodeWithTag("unsaved_discard_button").performClick()
+        waitForTag("note_card_$id")
+        val afterDiscard = runBlocking { repository.getNoteOnce(id)!! }
+        assertEquals("original text", afterDiscard.note.body)
+        assertFalse("Discard must not mark note dirty for Drive sync", afterDiscard.note.isDirty)
+
+        // Re-open, edit again, Back -> Save persists edits, marks dirty, records a version, and exits!
+        composeRule.onNodeWithTag("note_card_$id").performClick()
         waitForTag("mode_toggle_edit")
         composeRule.onNodeWithTag("mode_toggle_edit").performClick()
         waitForTag("note_body_input")
-        composeRule.onNodeWithTag("note_body_input").performTextReplacement("before + paused")
-        // Immediately trigger ON_STOP before the 1s debounce fires.
-        composeRule.runOnUiThread {
-            fakeOwner.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_STOP)
-        }
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("saved on exit")
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("unsaved_changes_dialog")
+        composeRule.onNodeWithTag("unsaved_save_button").performClick()
+        waitForTag("note_card_$id")
         composeRule.waitUntil(4_000L) {
-            runBlocking { repository.getNoteOnce(id)?.note?.body } == "before + paused"
+            runBlocking { repository.getNoteOnce(id)?.note?.body } == "saved on exit"
         }
-        assertTrue(runBlocking { repository.getNoteOnce(id)!!.note.isDirty })
+        val afterSave = runBlocking { repository.getNoteOnce(id)!! }
+        assertTrue(afterSave.note.isDirty)
+        assertEquals(1, afterSave.versions.size)
+        assertEquals("saved on exit", afterSave.versions.first().bodySnapshot)
+    }
+
+    @Test
+    fun `tapping READ saves immediately without prompting on Back, and discarding a brand-new note removes it`() {
+        val id = runBlocking { repository.createNote(title = "Clean exit", body = "v1") }
+        launchApp(openNoteId = id)
+        waitForTag("mode_toggle_edit")
+        composeRule.onNodeWithTag("mode_toggle_edit").performClick()
+        waitForTag("note_body_input")
+        composeRule.onNodeWithTag("note_body_input").performTextReplacement("v2 via READ")
+
+        // Tapping READ saves immediately and subsequent Back exits with NO prompt.
+        composeRule.onNodeWithTag("mode_toggle_read").performClick()
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getNoteOnce(id)?.note?.body } == "v2 via READ"
+        }
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("note_card_$id")
+        composeRule.onAllNodesWithTag("unsaved_changes_dialog").assertCountEquals(0)
+
+        // Brand-new note: type text, press Back -> Discard removes the empty brand-new note cleanly.
+        composeRule.onNodeWithTag("create_note_fab").performClick()
+        waitForTag("note_title_input")
+        composeRule.onNodeWithTag("note_title_input").performTextInput("Throwaway draft")
+        composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("unsaved_changes_dialog")
+        composeRule.onNodeWithTag("unsaved_discard_button").performClick()
+        waitForTag("note_card_$id")
+        composeRule.waitUntil(4_000L) {
+            runBlocking { repository.getAllNotesOnce().size } == 1
+        }
+        assertEquals(1, runBlocking { repository.getAllNotesOnce().size })
     }
 }

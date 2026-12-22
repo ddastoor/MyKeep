@@ -794,6 +794,8 @@ class MyKeepUiWorkflowsTest {
         composeRule.onNodeWithTag("note_body_input").performTextInput("1234 5678 9012")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("note_back_button").performClick()
+        waitForTag("unsaved_save_button")
+        composeRule.onNodeWithTag("unsaved_save_button").performClick()
 
         waitForText("Not saved: identical to")
         composeRule.waitUntil(4_000L) {

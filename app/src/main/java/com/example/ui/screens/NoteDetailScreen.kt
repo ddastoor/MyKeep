@@ -127,6 +127,7 @@ import com.example.capture.ImageTextFormatter
 import com.example.capture.LinkPreviewParser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -226,10 +227,6 @@ import java.util.Locale
 import java.util.UUID
 import android.os.Build
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.vault.VaultSession
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Smartphone
@@ -456,9 +453,11 @@ private fun NoteDetailContent(
         onDispose { viewModel.setEditingNote(null) }
     }
 
-    // Baseline snapshot for version history & link renames across debounced autosaves in EDIT mode.
+    // Baseline snapshot for version history & link renames across edits in EDIT mode.
     var sessionStartSnapshot by remember(noteId) { mutableStateOf<EditorSnapshot?>(null) }
     var committedTitle by remember(noteId) { mutableStateOf<String?>(null) }
+    // When non-null, user attempted to leave EDIT mode with unsaved edits and is prompted Save / Discard / Keep editing.
+    var pendingExitAction by remember(noteId) { mutableStateOf<(() -> Unit)?>(null) }
 
     // Sync local draft from Room when note loads or when in READ mode (and no save is in flight)
     LaunchedEffect(details, mode, isSavingDraft) {
@@ -481,12 +480,31 @@ private fun NoteDetailContent(
             current.sortedChecklist.map { Triple(it.text, it.isChecked, it.indentLevel) } !=
             checklistDraft.map { Triple(it.text, it.isChecked, it.indentLevel) }
 
-    fun hasUnversionedChanges(): Boolean {
+    fun hasUnsavedEdits(): Boolean {
+        if (mode != NoteInteractionMode.EDIT || !initializedFromDb) return false
+        val current = details ?: return false
+        return draftDiffersFrom(current) || newItemInput.isNotBlank()
+    }
+
+    fun effectiveChecklistForSave(): List<ChecklistItemEntity> {
+        val pendingText = newItemInput.trim()
+        if (pendingText.isEmpty() || noteTypeDraft != NoteType.CHECKLIST) return checklistDraft
+        val updated = checklistDraft + ChecklistItemEntity(
+            noteId = noteId,
+            text = pendingText,
+            sortOrder = checklistDraft.size,
+        )
+        checklistDraft = updated
+        newItemInput = ""
+        return updated
+    }
+
+    fun hasUnversionedChanges(itemsToCompare: List<ChecklistItemEntity> = checklistDraft): Boolean {
         val base = sessionStartSnapshot ?: return true
         return base.title != titleDraft ||
             base.body != bodyDraft ||
             base.items.map { Triple(it.text, it.isChecked, it.indentLevel) } !=
-            checklistDraft.map { Triple(it.text, it.isChecked, it.indentLevel) }
+            itemsToCompare.map { Triple(it.text, it.isChecked, it.indentLevel) }
     }
 
     LaunchedEffect(mode) {
@@ -523,16 +541,17 @@ private fun NoteDetailContent(
         label: String = "Edited in EDIT mode",
         checkDuplicate: Boolean = false,
         rewriteLinks: Boolean = recordVersion,
+        onExit: Boolean = false,
         onRejected: () -> Unit = {},
     ) {
         val current = details ?: return
+        val itemsSnapshot = effectiveChecklistForSave()
         val updatedEntity = current.note.copy(
             title = titleDraft,
             body = bodyDraft,
             noteType = noteTypeDraft,
         )
-        val itemsSnapshot = checklistDraft
-        val forceVersion = recordVersion && hasUnversionedChanges()
+        val forceVersion = recordVersion && hasUnversionedChanges(itemsSnapshot)
         val prevTitle = committedTitle
         if (recordVersion) {
             sessionStartSnapshot = EditorSnapshot(titleDraft, bodyDraft, itemsSnapshot)
@@ -547,6 +566,16 @@ private fun NoteDetailContent(
                 forceVersion = forceVersion,
                 previousTitleForLinks = prevTitle,
                 onRejected = onRejected,
+            )
+            return
+        }
+        if (onExit) {
+            viewModel.saveEditsOnExit(
+                note = updatedEntity,
+                checklistItems = itemsSnapshot,
+                label = label,
+                forceVersion = forceVersion,
+                previousTitleForLinks = if (rewriteLinks) prevTitle else null,
             )
             return
         }
@@ -568,40 +597,6 @@ private fun NoteDetailContent(
         }
     }
 
-    // Autosave EDIT drafts quietly after a short pause (matching web's 700 ms autosave) so edits
-    // are never lost and Drive auto-sync runs ~3 seconds later even while staying in EDIT mode.
-    LaunchedEffect(mode, initializedFromDb, titleDraft, bodyDraft, noteTypeDraft, checklistDraft) {
-        if (mode != NoteInteractionMode.EDIT || !initializedFromDb) return@LaunchedEffect
-        val current = details ?: return@LaunchedEffect
-        if (!draftDiffersFrom(current)) return@LaunchedEffect
-        delay(1_000L)
-        val latest = details ?: return@LaunchedEffect
-        if (mode == NoteInteractionMode.EDIT && draftDiffersFrom(latest)) {
-            commitEdits(recordVersion = false, checkDuplicate = false, rewriteLinks = false)
-        }
-    }
-
-    // Flush any unsaved EDIT draft immediately when switching away from MyKeep so background sync picks it up.
-    val flushOnPause by rememberUpdatedState {
-        if (mode == NoteInteractionMode.EDIT && initializedFromDb) {
-            val current = details
-            if (current != null && draftDiffersFrom(current)) {
-                viewModel.saveDraftInBackground(
-                    note = current.note.copy(title = titleDraft, body = bodyDraft, noteType = noteTypeDraft),
-                    checklistItems = checklistDraft,
-                )
-            }
-        }
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) flushOnPause()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     fun switchMode(target: NoteInteractionMode) {
         if (mode == target) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -619,43 +614,59 @@ private fun NoteDetailContent(
         mode = target
     }
 
-    fun handleBack() {
-        // A note with nothing in it at all isn't kept.
+    fun isPersistedNoteEmpty(shown: NoteWithDetails): Boolean =
+        !shown.note.isLocked && !shown.note.isSensitive && com.example.domain.CaptureTools.isAbsolutelyEmpty(
+            shown.note.title,
+            shown.note.body,
+            shown.sortedChecklist.map { it.text },
+            shown.attachments.size,
+            shown.tags.size,
+            shown.note.reminderTimeMillis,
+            shown.hasLocation,
+        )
+
+    fun requestExit(afterExit: () -> Unit) {
         val shown = details
-        if (shown != null && !shown.note.isLocked && !shown.note.isSensitive && com.example.domain.CaptureTools.isAbsolutelyEmpty(
-                titleDraft, bodyDraft, checklistDraft.map { it.text }, shown.attachments.size, shown.tags.size,
+        val draftChecklistTexts = checklistDraft.map { it.text } + listOfNotNull(newItemInput.trim().takeIf { it.isNotEmpty() })
+        val draftIsEmpty = shown != null && !shown.note.isLocked && !shown.note.isSensitive &&
+            com.example.domain.CaptureTools.isAbsolutelyEmpty(
+                titleDraft, bodyDraft, draftChecklistTexts, shown.attachments.size, shown.tags.size,
                 shown.note.reminderTimeMillis, shown.hasLocation,
             )
-        ) {
+        if (draftIsEmpty && isPersistedNoteEmpty(shown)) {
             viewModel.discardEmptyNote(noteId)
-            onNavigateBack()
+            afterExit()
             return
         }
-        if (mode == NoteInteractionMode.EDIT) {
-            commitEdits(recordVersion = true, label = "Saved on exit", checkDuplicate = true)
+        if (hasUnsavedEdits()) {
+            keyboard?.hide()
+            pendingExitAction = afterExit
+            return
         }
-        onNavigateBack()
+        afterExit()
     }
+
+    fun handleBack() = requestExit { onNavigateBack() }
 
     BackHandler { handleBack() }
 
-    /** Saves any edits, then opens the note a `[[link]]` points to, creating it if needed. */
+    /** Prompts to save/discard if edited, then opens the note a `[[link]]` points to, creating it if needed. */
     fun openLinkTarget(target: String) {
-        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true, label = "Saved before following a link")
-        val existing = NoteLinks.resolve(target, allNotes)
-        if (existing != null) {
-            onOpenNote(existing.note.id, false)
-        } else {
-            scope.launch {
-                val newId = viewModel.repository.createNote(title = target.trim())
-                onOpenNote(newId, true)
+        requestExit {
+            val existing = NoteLinks.resolve(target, allNotes)
+            if (existing != null) {
+                onOpenNote(existing.note.id, false)
+            } else {
+                scope.launch {
+                    val newId = viewModel.repository.createNote(title = target.trim())
+                    onOpenNote(newId, true)
+                }
             }
         }
     }
 
     fun openNoteById(id: String) {
-        if (mode == NoteInteractionMode.EDIT) commitEdits(recordVersion = true, label = "Saved before opening a linked note")
-        onOpenNote(id, false)
+        requestExit { onOpenNote(id, false) }
     }
 
     // Zero-permission Android Photo Picker. Pick as many photos as you like in one go; a note
@@ -1366,8 +1377,10 @@ private fun NoteDetailContent(
                         Text(
                             text = if (mode == NoteInteractionMode.READ) {
                                 "NORMAL · read-only, tap EDIT to change"
+                            } else if (hasUnsavedEdits()) {
+                                "INSERT · unsaved changes · tap READ to save"
                             } else {
-                                "INSERT · saves on READ or Back"
+                                "INSERT · tap READ to save"
                             },
                             style = MonoText.status,
                             color = modePillTextColor,
@@ -2508,6 +2521,64 @@ private fun NoteDetailContent(
             details = currentDetails,
             onPick = { key -> viewModel.setCover(noteId, key); showCoverDialog = false },
             onDismiss = { showCoverDialog = false },
+        )
+    }
+
+    pendingExitAction?.let { exitAction ->
+        MyKeepModalDialog(
+            onDismissRequest = { pendingExitAction = null },
+            title = { Text("Unsaved changes") },
+            text = { Text("Save your changes to this note before leaving, or discard them?") },
+            confirmButton = {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        onClick = { pendingExitAction = null },
+                        modifier = Modifier.testTag("unsaved_cancel_button"),
+                    ) {
+                        Text("Keep editing")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingExitAction = null
+                            val persisted = details
+                            if (persisted != null && isPersistedNoteEmpty(persisted)) {
+                                viewModel.discardEmptyNote(noteId)
+                            } else if (persisted != null) {
+                                titleDraft = persisted.note.title
+                                bodyDraft = persisted.note.body
+                                noteTypeDraft = persisted.note.noteType
+                                checklistDraft = persisted.sortedChecklist
+                                newItemInput = ""
+                            }
+                            exitAction()
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("unsaved_discard_button"),
+                    ) {
+                        Text("Discard")
+                    }
+                    Button(
+                        onClick = {
+                            pendingExitAction = null
+                            commitEdits(
+                                recordVersion = true,
+                                label = "Saved on exit",
+                                checkDuplicate = true,
+                                onExit = true,
+                            )
+                            exitAction()
+                        },
+                        modifier = Modifier.testTag("unsaved_save_button"),
+                    ) {
+                        Text("Save")
+                    }
+                }
+            },
+            modifier = Modifier.testTag("unsaved_changes_dialog"),
         )
     }
 

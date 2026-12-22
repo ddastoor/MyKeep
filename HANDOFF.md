@@ -4,15 +4,16 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.64.1** (upgraded checklist **EDIT** mode on Android and
-mobile web so checklist items render in spacious, full-width, auto-expanding multiline text areas
-matching READ mode instead of cramped single-line inputs — with indent/remove icons placed cleanly
-beneath the text on mobile, a multiline "Add checklist item…" box on Android, and ResizeObserver
-auto-grow on web; builds on v1.64.0 1:1 Android & web **Rich Text ↔ Markdown WYSIWYG Editor** in
-EDIT mode backed 100% by canonical Markdown with zero Room DB or Drive sync schema changes, and
-v1.63.0 Quick-Peek linked notes, Spending & receipt totals, and Reusable text snippets; zero main
-Kotlin/Vite warnings; full headless Android + Wear + Web + Playwright suites verified on Ubuntu
-26.04.1 LTS).
+State at latest update: **main is at v1.65.0** (added a 1:1 Android & web **Unsaved changes**
+prompt (`Save` / `Discard` / `Keep editing`) whenever leaving **EDIT** mode with unsaved changes
+via Back arrow, Android system back, PC Escape, web backdrop click, or linked-note navigation:
+mid-edit silent autosave was removed so `Discard` never touches local storage or Google Drive sync,
+discarding an unsaved brand-new note removes it cleanly, tapping **READ** or `Ctrl+S` saves
+immediately and triggers automatic Drive sync, and exiting with no unsaved edits closes with zero
+prompt; builds on v1.64.1 full-width multiline checklist editing on mobile, v1.64.0 1:1 Android &
+web **Rich Text ↔ Markdown WYSIWYG Editor**, and v1.63.0 Quick-Peek linked notes, Spending &
+receipt totals, and Reusable text snippets; zero main Kotlin/Vite warnings; full headless Android +
+Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

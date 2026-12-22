@@ -78,6 +78,28 @@ function LockedGate({ note, onClose }: { note: Note; onClose: () => void }) {
   )
 }
 
+type SavedBaseline = {
+  title: string
+  body: string
+  noteType: Note['noteType']
+  checklist: { text: string; isChecked: boolean; indentLevel: number }[]
+}
+const baselineOf = (n: Note): SavedBaseline => ({
+  title: n.title,
+  body: n.body,
+  noteType: n.noteType,
+  checklist: sortedChecklist(n).map((c) => ({ text: c.text, isChecked: c.isChecked, indentLevel: c.indentLevel })),
+})
+const sameBaseline = (a: SavedBaseline, b: SavedBaseline): boolean =>
+  a.title === b.title &&
+  a.body === b.body &&
+  a.noteType === b.noteType &&
+  a.checklist.length === b.checklist.length &&
+  a.checklist.every((c, i) => {
+    const o = b.checklist[i]
+    return o && c.text === o.text && c.isChecked === o.isChecked && c.indentLevel === o.indentLevel
+  })
+
 function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () => void }) {
   const initial = store.noteById(id)!
   const [draft, setDraft] = useState<Note>(initial)
@@ -120,6 +142,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const [dragOver, setDragOver] = useState(false)
   const [dismissedPhrase, setDismissedPhrase] = useState('')
   const dirty = useRef(false)
+  const savedBaselineRef = useRef<SavedBaseline>(baselineOf(initial))
+  const [pendingExit, setPendingExit] = useState<null | (() => void)>(null)
   const lastPush = useRef(0)
   const savedAt = useRef(initial.updatedAt)
   const draftRef = useRef(draft)
@@ -170,27 +194,34 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     else bodyRef.current?.focus()
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const syncFromStore = useCallback((n: Note) => {
+    setDraft(n)
+    savedAt.current = n.updatedAt
+    savedBaselineRef.current = baselineOf(n)
+    dirty.current = false
+  }, [])
+
   // Changes that arrive from sync while the note is open and unchanged here.
   useEffect(() => {
     if (!remote || dirty.current || remote.updatedAt <= savedAt.current) return
     const fresh = store.noteById(id)
-    if (fresh) { setDraft(fresh); savedAt.current = fresh.updatedAt }
-  }, [remote, id])
+    if (fresh) syncFromStore(fresh)
+  }, [remote, id, syncFromStore])
+
+  const hasUnsavedChanges = useCallback((d: Note = draftRef.current): boolean => {
+    if (modeRef.current !== 'edit') return false
+    return !sameBaseline(baselineOf(d), savedBaselineRef.current)
+  }, [])
 
   const save = useCallback(async (opts: { recordVersion?: boolean; label?: string } = {}) => {
     const d = draftRef.current
-    if (!dirty.current && !opts.recordVersion) return
+    const changed = dirty.current || !sameBaseline(baselineOf(d), savedBaselineRef.current)
+    if (!changed && !opts.recordVersion) return
     dirty.current = false
     const saved = await store.saveNote(d, opts)
     savedAt.current = saved.updatedAt
+    savedBaselineRef.current = baselineOf(saved)
   }, [])
-
-  // Autosave while typing; a version is recorded on READ and on close.
-  useEffect(() => {
-    if (!dirty.current) return
-    const t = setTimeout(() => void save(), 700)
-    return () => clearTimeout(t)
-  }, [draft, save])
 
   const edit = (patch: Partial<Note>, group = true) => {
     const now = Date.now()
@@ -211,6 +242,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     dirty.current = false
     const saved = await store.saveNote(next, opts)
     savedAt.current = saved.updatedAt
+    savedBaselineRef.current = baselineOf(saved)
     setDraft((d) => ({ ...d, updatedAt: saved.updatedAt }))
   }
 
@@ -226,24 +258,53 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     return true
   }, [id])
 
-  /** Saves (or discards an empty note) and closes; `then` replaces the usual close, e.g. to go to another screen. */
-  const close = useCallback(async (then?: () => void) => {
+  const finishSaveAndClose = useCallback(async (then?: () => void) => {
     const d = draftRef.current
-    // A note with nothing in it at all isn't kept, new or not.
     const latest = store.noteById(id) ?? d
     if (!isPrivate(d) && isAbsolutelyEmpty({ ...latest, title: d.title, body: d.body, checklist: d.checklist, attachments: d.attachments })) {
       freshNotes.delete(id)
       await store.deleteForever([id])
       store.toast('Empty note discarded')
     } else {
-      if (dirty.current) await save({ recordVersion: true, label: 'Edited in EDIT mode' })
-      else if (mode === 'edit') await save({ recordVersion: true, label: 'Edited in EDIT mode' })
+      await save({ recordVersion: true, label: 'Edited in EDIT mode' })
       await rejectedAsDuplicate()
     }
     if (d.sensitiveKey) store.closeSensitiveNote(id)
     if (then) then()
     else onClose()
-  }, [id, mode, onClose, save, rejectedAsDuplicate])
+  }, [id, onClose, save, rejectedAsDuplicate])
+
+  const finishDiscardAndClose = useCallback(async (then?: () => void) => {
+    const d = draftRef.current
+    const persisted = store.noteById(id)
+    dirty.current = false
+    if (persisted && !isPrivate(persisted) && isAbsolutelyEmpty(persisted)) {
+      freshNotes.delete(id)
+      await store.deleteForever([id])
+    } else {
+      freshNotes.delete(id)
+    }
+    if (d.sensitiveKey) store.closeSensitiveNote(id)
+    if (then) then()
+    else onClose()
+  }, [id, onClose])
+
+  /** Exits cleanly if nothing is unsaved (or empty); otherwise prompts Save / Discard / Keep editing. */
+  const requestExit = useCallback((then?: () => void) => {
+    const d = draftRef.current
+    const persisted = store.noteById(id) ?? d
+    const draftEmpty = !isPrivate(d) && isAbsolutelyEmpty({ ...persisted, title: d.title, body: d.body, checklist: d.checklist, attachments: d.attachments })
+    const persistedEmpty = !isPrivate(persisted) && isAbsolutelyEmpty(persisted)
+    if (draftEmpty && persistedEmpty) {
+      void finishDiscardAndClose(then).then(() => store.toast('Empty note discarded'))
+      return
+    }
+    if (hasUnsavedChanges(d)) {
+      setPendingExit(() => then ?? onClose)
+      return
+    }
+    void finishDiscardAndClose(then)
+  }, [id, hasUnsavedChanges, finishDiscardAndClose, onClose])
 
   const toRead = async () => {
     await save({ recordVersion: true, label: 'Edited in EDIT mode' })
@@ -268,25 +329,25 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     setDraft((d) => ({ ...d, ...next }))
   }
 
-  // Keyboard: Esc leaves EDIT (like Vim's INSERT), then closes; i/e enter EDIT; Ctrl+Z undoes.
+  // Keyboard: Esc exits (prompting if unsaved in EDIT); Ctrl+S saves; Ctrl+Enter saves & toggles READ; i/e enter EDIT.
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (panel || viewer != null || document.querySelector('.menu, .dialog-wrap')) return
+      if (panel || viewer != null || pendingExit != null || document.querySelector('.menu, .dialog-wrap')) return
       const target = e.target as HTMLElement
-      // Ctrl/Cmd+J: save and close the note, then open the AI assistant (or "Add an AI key").
+      // Ctrl/Cmd+J: exit the note (prompting if unsaved), then open the AI assistant (or "Add an AI key").
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
         e.preventDefault()
-        void close(() => {
+        requestExit(() => {
           history.replaceState(null, '', '#/ai')
           window.dispatchEvent(new HashChangeEvent('hashchange'))
         })
         return
       }
       const typing = target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable
-      if (e.key === 'Escape') { e.preventDefault(); if (mode === 'edit') void toRead(); else void close() }
+      if (e.key === 'Escape') { e.preventDefault(); requestExit() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo() }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save({ recordVersion: true }) }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void save({ recordVersion: true }).then(() => store.toast('Saved')) }
       else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) { e.preventDefault(); setFindOpen(true) }
       else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (mode === 'edit') void toRead(); else if (!draft.isTrashed) setMode('edit') }
       else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Digit8' && target.dataset.itemId) { e.preventDefault(); toggleItem(target.dataset.itemId) }
@@ -302,12 +363,17 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     return () => window.removeEventListener('keydown', k)
   })
 
-  // Save if the tab is closed mid-edit.
+  // Warn before closing or reloading the browser tab if EDIT mode has unsaved changes.
   useEffect(() => {
-    const flush = () => { if (dirty.current) void save() }
-    window.addEventListener('pagehide', flush)
-    return () => window.removeEventListener('pagehide', flush)
-  }, [save])
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges()) {
+        e.preventDefault()
+        e.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasUnsavedChanges])
 
   // ---------- attachments ----------
   const addFiles = async (files: FileList | File[]) => {
@@ -369,7 +435,6 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     let list = toggleWithChildren(items, itemId)
     if (store.getState().settings.moveCheckedToBottom && !list.some((c) => c.indentLevel > 0)) list = [...list.filter((c) => !c.isChecked), ...list.filter((c) => c.isChecked)]
     setItems(list, false)
-    void Promise.resolve().then(() => save())
   }
   const toggleChecklistMode = () => {
     if (draft.noteType === 'TEXT') {
@@ -536,15 +601,18 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const typedIsSelf = !!linkQuery?.query.trim() && !!draft.title.trim() && normalizeTitle(linkQuery.query) === normalizeTitle(draft.title)
   const smart = mode === 'edit' && draft.reminderTimeMillis == null ? firstSmartDate(`${draft.title}\n${draft.body}`) : null
   const openLink = (title: string) => {
-    const target = resolveLink(title, allNotes)
-    if (target) { void save(); openNote(target.id) }
-    else {
-      void (async () => {
-        const n = await store.createNote({ title })
-        freshNotes.add(n.id)
-        openNote(n.id)
-      })()
+    const goTarget = () => {
+      const target = resolveLink(title, allNotes)
+      if (target) openNote(target.id)
+      else {
+        void (async () => {
+          const n = await store.createNote({ title })
+          freshNotes.add(n.id)
+          openNote(n.id)
+        })()
+      }
     }
+    requestExit(goTarget)
   }
   const out = useMemo(() => outgoingLinks(draft, allNotes), [draft, allNotes])
   const back = useMemo(() => backlinks(draft, allNotes), [draft, allNotes])
@@ -635,7 +703,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   const syncFlags = () => { const n = store.noteById(id); if (n) { setDraft((d) => ({ ...d, isTrashed: n.isTrashed, isArchived: n.isArchived, isPinned: n.isPinned, updatedAt: n.updatedAt })); savedAt.current = n.updatedAt } }
 
   return (
-    <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) void close() }}>
+    <div className="editor-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) requestExit() }}>
       <div className={`editor-stage${refNote && splitWide ? ' with-ref' : ''}`}>
       <div
         className={`editor${focus ? ' focus' : ''}`}
@@ -647,7 +715,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragOver(false); void addFiles(e.dataTransfer.files) } }}
       >
         <div className="editor-top"><div className="editor-top-inner">
-          <button type="button" className="icon-btn" aria-label="Back to notes" title="Back (Esc)" data-testid="editor-back" onClick={() => void close()}><Icon name="back" /></button>
+          <button type="button" className="icon-btn" aria-label="Back to notes" title="Back (Esc)" data-testid="editor-back" onClick={() => requestExit()}><Icon name="back" /></button>
           <div className="mode-toggle" role="group" aria-label="Mode">
             <button type="button" className={mode === 'read' ? 'on' : ''} aria-pressed={mode === 'read'} aria-label="Read-only mode" data-testid="mode-read" onClick={() => void toRead()}>
               <Icon name="eye" size={18} /><span>READ</span>
@@ -682,7 +750,11 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           <button type="button" className="icon-btn hide-narrow" aria-label="Find and replace" title="Find and replace (Ctrl+F)" data-testid="editor-find" onClick={() => setFindOpen((f) => !f)}><Icon name="search" /></button>
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
         </div></div>
-        {mode === 'edit' && <div className="insert-banner">INSERT · saves on READ or Back</div>}
+        {mode === 'edit' && (
+          <div className="insert-banner">
+            {hasUnsavedChanges(draft) ? 'INSERT · unsaved changes · tap READ or Ctrl+S to save' : 'INSERT · tap READ or Ctrl+S to save'}
+          </div>
+        )}
         {findOpen && (
           <FindReplaceBar text={[draft.title, draft.body, ...items.map((i) => i.text)].join('\n')} editable={editable}
             onReplaceAll={replaceAll} onReplaceOne={replaceOne} onFocusMatch={focusMatch} onClose={() => setFindOpen(false)} />
@@ -876,7 +948,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
                   <button type="button" className="chip" onClick={() => void commit({ checklist: [...unchecked, ...checked].map((c2, i) => ({ ...c2, sortOrder: i })) })}>Ticked to bottom</button>
                   {checked.length > 0 && <button type="button" className="chip" onClick={() => void commit({ checklist: unchecked.map((c2, i) => ({ ...c2, sortOrder: i })) }, { recordVersion: true, label: 'Cleared checked items' })}>Clear checked</button>}
-                  <button type="button" className="chip" onClick={async () => { await save(); await store.sortChecklistByAisle(id); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }}>Sort by aisle</button>
+                  <button type="button" className="chip" onClick={async () => { await save(); await store.sortChecklistByAisle(id); const n = store.noteById(id); if (n) syncFromStore(n) }}>Sort by aisle</button>
                 </div>
               )}
             </div>
@@ -916,7 +988,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                 )}{!l.note && <span className="muted small"> (new)</span>}</span>
               ))}</div>}
               {back.length > 0 && <div className="links-row" style={{ marginTop: 6 }}><strong>Linked from</strong>: {back.map((n, i) => (
-                <span key={n.id} className="link-item">{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => { void save(); openNote(n.id) }}>{n.title || 'Untitled'}</button>
+                <span key={n.id} className="link-item">{i > 0 && ', '}<button type="button" className="md-note-link" onClick={() => requestExit(() => openNote(n.id))}>{n.title || 'Untitled'}</button>
                   <button
                     type="button"
                     className="peek-btn"
@@ -1079,7 +1151,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         void commit(p ?? { locationName: null, locationAddress: null, locationLat: null, locationLng: null, isGeofenceActive: false })
         setPanel(null)
       }} />}
-      {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
+      {panel === 'recurrence' && <RecurrenceDialog note={draft} onClose={async () => { setPanel(null); const n = store.noteById(id); if (n) syncFromStore(n) }} />}
       {tools && <NoteToolsDialog note={draft} onClose={() => setTools(false)} beforeAction={() => save()} />}
       {aiOpen && <Suspense fallback={null}><AiNoteDialog note={draft} selection={aiOpen.selection} onClose={() => setAiOpen(null)}
         onDeepInsights={() => { setAiOpen(null); setFocus(false); setPendingDeepRun(true); setDeepInsightsReq((n) => n + 1) }}
@@ -1088,7 +1160,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
           await store.snapshotVersion(draftRef.current, 'Before AI')
           await commit(patch, { recordVersion: true, label })
         }} /></Suspense>}
-      {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null) }} />}
+      {panel === 'history' && <HistoryDialog note={draft} onClose={() => setPanel(null)} onRestored={() => { const n = store.noteById(id); if (n) syncFromStore(n); setPanel(null) }} />}
       {panel === 'whendone' && live && <WhenDoneDialog note={live} onClose={() => setPanel(null)} />}
       {panel === 'webcam' && <CameraDialog onClose={() => setPanel(null)} onSave={async (shot) => {
         if (shot.kind === 'photo') await addFiles([new File([shot.blob], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' })])
@@ -1126,7 +1198,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         setPanel(null)
       }} />}
       {panel === 'sensitive' && <PasswordDialog title="Make sensitive" confirm message="This note will only open with its own password, on every device. If you forget it, the note can't be recovered." onClose={() => setPanel(null)}
-        onSubmit={async (pw) => { if (pw.length < 4) return 'Use at least 4 characters'; await save(); await store.makeSensitive(id, pw); const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt }; setPanel(null); return null }} />}
+        onSubmit={async (pw) => { if (pw.length < 4) return 'Use at least 4 characters'; await save(); await store.makeSensitive(id, pw); const n = store.noteById(id); if (n) syncFromStore(n); setPanel(null); return null }} />}
       {panel === 'unsensitive' && <PasswordDialog title="Remove sensitive password" message="Enter the note's password to turn it back into an ordinary note." onClose={() => setPanel(null)}
         onSubmit={async (pw) => { await save(); const ok = await store.removeSensitive(id, pw); if (!ok) return 'Wrong password'; onClose(); return null }} />}
       {panel === 'delete' && (
@@ -1138,7 +1210,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
       {panel === 'outline' && <OutlineDialog entries={headings} onJump={jumpTo} onClose={() => setPanel(null)} />}
       {panel === 'conflict' && live && <ConflictDialog note={store.noteById(id) ?? draft} onClose={() => setPanel(null)} onResolved={(copyId) => {
         const n = store.noteById(id)
-        if (n) { setDraft(n); savedAt.current = n.updatedAt }
+        if (n) syncFromStore(n)
         setPanel(null)
         if (copyId) store.toast('The other version is saved as a separate note', { label: 'Open', run: () => openNote(copyId) })
       }} />}
@@ -1164,16 +1236,32 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         />
       )}
       {viewer != null && <ImageViewer images={visuals} index={viewer} onClose={() => setViewer(null)} onDelete={draft.isTrashed ? undefined : (a) => void removeAtt(a)} />}
-      {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) { setDraft(n); savedAt.current = n.updatedAt } }} />}
+      {capPanel && <CaptureDialogs panel={capPanel} note={draft} onClose={() => setCapPanel(null)} onChanged={() => { const n = store.noteById(id); if (n) syncFromStore(n) }} />}
       {googlePhotos && <GooglePhotosDialog onClose={() => setGooglePhotos(false)} onFiles={(files) => addFiles(files)} />}
       {peekNote && (
         <QuickPeekDialog
           note={allNotes.find((n) => n.id === peekNote.id) ?? peekNote}
           tags={tags}
-          onOpenNote={(targetId) => { setPeekNote(null); void save(); openNote(targetId) }}
+          onOpenNote={(targetId) => { setPeekNote(null); requestExit(() => openNote(targetId)) }}
           onOpenSideBySide={(targetId) => { setPeekNote(null); setRefNoteId(targetId); setRefMobileOpen(true) }}
           onClose={() => setPeekNote(null)}
         />
+      )}
+      {pendingExit && (
+        <Dialog
+          title="Unsaved changes"
+          testId="unsaved-changes-dialog"
+          onClose={() => setPendingExit(null)}
+          footer={
+            <>
+              <button type="button" className="btn text" data-testid="unsaved-cancel" onClick={() => setPendingExit(null)}>Keep editing</button>
+              <button type="button" className="btn danger" data-testid="unsaved-discard" onClick={() => { const next = pendingExit; setPendingExit(null); void finishDiscardAndClose(next) }}>Discard</button>
+              <button type="button" className="btn primary" data-testid="unsaved-save" onClick={() => { const next = pendingExit; setPendingExit(null); void finishSaveAndClose(next) }}>Save</button>
+            </>
+          }
+        >
+          <p>Save your changes to this note before leaving, or discard them?</p>
+        </Dialog>
       )}
       {menu.node}
     </div>

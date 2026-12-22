@@ -248,7 +248,28 @@ class MyKeepViewModel(
         }
     }
 
-    /** Flushes an in-progress EDIT draft safely in [viewModelScope] when the app pauses/backgrounds. */
+    /** Persists edits safely in [viewModelScope] when exiting a note so navigation never cancels the save. */
+    fun saveEditsOnExit(
+        note: NoteEntity,
+        checklistItems: List<ChecklistItemEntity>,
+        label: String = "Saved on exit",
+        forceVersion: Boolean = false,
+        previousTitleForLinks: String? = null,
+    ) {
+        viewModelScope.launch {
+            repository.saveNoteEdits(
+                note = note,
+                checklistItems = checklistItems,
+                recordVersion = true,
+                versionLabel = label,
+                forceVersion = forceVersion,
+                rewriteLinks = true,
+                previousTitleForLinks = previousTitleForLinks,
+            )
+        }
+    }
+
+    /** Flushes an in-progress EDIT draft safely in [viewModelScope] when needed. */
     fun saveDraftInBackground(note: NoteEntity, checklistItems: List<ChecklistItemEntity>) {
         viewModelScope.launch {
             repository.saveNoteEdits(

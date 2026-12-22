@@ -215,6 +215,7 @@ test('live shared lists: share, sync both ways, join, stop, and the links travel
   await page.keyboard.press('Enter')
   await page.keyboard.type('Vacuum')
   await page.getByTestId('editor-back').click()
+  await page.getByTestId('unsaved-save').click()
   await expect.poll(() => JSON.parse(drive.files.get(phoneFile)!.data.toString()).items.map((i: { text: string }) => i.text).sort().join(), { timeout: 15_000 })
     .toBe('Dishes,Laundry,Vacuum')
 

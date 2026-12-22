@@ -17,6 +17,8 @@ test('Open tasks inbox: collects checklist & Markdown tasks across notes, filter
   await page.getByTestId('checklist-add').click()
   await page.locator('.cl-item textarea').nth(1).fill('Organic oat milk')
   await page.getByTestId('editor-back').click()
+  await page.getByTestId('unsaved-save').click()
+  await expect(page.getByTestId('note-editor')).toHaveCount(0)
 
   // 3. Navigate to Open tasks (#/tasks) and check visual layout across all 6 viewports.
   await page.goto('./#/tasks')

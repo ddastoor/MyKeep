@@ -96,11 +96,13 @@ test('Rich text editor live typing shortcuts, Enter list continuation, and forma
 
   // Press Enter -> creates Paragraph; type "- " -> auto-converts to Bullet!
   await page.keyboard.press('Enter')
+  await expect(page.getByTestId('rich-block-1')).toBeVisible()
   await page.keyboard.type('- First bullet')
   await expect(page.getByTestId('rich-block-1').locator('.rich-marker')).toHaveText('•')
 
   // Press Enter -> automatically continues bullet list!
   await page.keyboard.press('Enter')
+  await expect(page.getByTestId('rich-block-2')).toBeVisible()
   await page.keyboard.type('Second bullet')
   await expect(page.getByTestId('rich-block-2').locator('.rich-marker')).toHaveText('•')
 
@@ -114,6 +116,7 @@ test('Rich text editor live typing shortcuts, Enter list continuation, and forma
   await page.getByTestId('toggle-raw-markdown').click()
   const md = await page.getByTestId('editor-body').inputValue()
   expect(md).toBe('# Welcome\n- First bullet\n- Second bullet **important**')
+  await page.getByTestId('mode-read').click()
   await page.getByTestId('editor-back').click()
 })
 

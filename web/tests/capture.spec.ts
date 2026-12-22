@@ -222,5 +222,6 @@ test('a note left absolutely empty is not kept, even an existing one that was cl
   await page.getByTestId('editor-title').fill('')
   await page.getByTestId('editor-body').fill('')
   await page.getByTestId('editor-back').click()
+  await page.getByTestId('unsaved-save').click()
   await expect(page.getByTestId('note-card')).toHaveCount(0)
 })

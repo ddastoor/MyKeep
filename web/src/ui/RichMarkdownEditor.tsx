@@ -238,16 +238,22 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
   focusedIdRef.current = focusedId
   const pendingMarksRef = useRef(pendingMarks)
   pendingMarksRef.current = pendingMarks
-  const lastEmittedRef = useRef(value)
+  const emittedQueueRef = useRef<string[]>([value])
   const elMapRef = useRef<Map<string, HTMLElement>>(new Map())
   const pendingFocusRef = useRef<{ id: string; start: number; end?: number } | null>(null)
 
   const templates = store.useStore((s) => s.templates)
 
-  // Re-parse when external edits mutate value (undo/redo, AI, Quick Math, Focus log, Text Cleanup).
+  // Re-parse only when truly external edits mutate value (undo/redo, AI, Quick Math, Focus log, Text Cleanup).
+  // Keeping a short queue of emitted values prevents fast concurrent keystrokes from mistaking our own
+  // slightly-earlier emitted Markdown for an external edit and unmounting the focused block.
   useEffect(() => {
-    if (value === lastEmittedRef.current) return
-    lastEmittedRef.current = value
+    const hit = emittedQueueRef.current.lastIndexOf(value)
+    if (hit >= 0) {
+      emittedQueueRef.current = emittedQueueRef.current.slice(hit)
+      return
+    }
+    emittedQueueRef.current = [value]
     const parsed = fromMarkdown(value)
     setBlocks(parsed)
     if (!parsed.some((b) => b.id === focusedIdRef.current)) {
@@ -291,7 +297,8 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       setFocusedId(safe[0].id)
     }
     const md = toMarkdown(safe)
-    lastEmittedRef.current = md
+    emittedQueueRef.current.push(md)
+    if (emittedQueueRef.current.length > 32) emittedQueueRef.current.shift()
     onChange(md, group)
   }, [onChange])
 
@@ -624,7 +631,9 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
           const updated: RichBlock = { ...current, type: shortcut.type, spans: restSpans }
           next[idx] = updated
           setPendingMarks(null)
-          commitBlocks(next, { id: updated.id, start: restLen }, false)
+          pendingFocusRef.current = null
+          setCursorInfo({ blockId: updated.id, start: restLen, end: restLen })
+          commitBlocks(next, undefined, false)
         }
         return
       }
