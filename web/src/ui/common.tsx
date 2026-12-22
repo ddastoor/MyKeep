@@ -27,9 +27,12 @@ export function go(path: string) {
 }
 /** Notes created by "Take a note" open in EDIT mode, and are discarded if left empty. */
 export const freshNotes = new Set<string>()
+/** Notes opened immediately after appending from the capture bar scroll to their newly added content. */
+export const pendingScrollBottom = new Set<string>()
 
 /** Opens a note over the current screen; Back closes it. */
-export function openNote(id: string) {
+export function openNote(id: string, opts?: { scrollToBottom?: boolean }) {
+  if (opts?.scrollToBottom) pendingScrollBottom.add(id)
   const { path } = parseHash(location.hash)
   const url = '#/' + path.map(encodeURIComponent).join('/') + '?note=' + encodeURIComponent(id)
   if (parseHash(location.hash).note) history.replaceState(history.state, '', url)

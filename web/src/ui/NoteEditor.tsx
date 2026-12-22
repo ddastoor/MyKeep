@@ -12,7 +12,7 @@ import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
-import { Dialog, copyText, formatDuration, formatWhen, freshNotes, openNote, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
+import { Dialog, copyText, formatDuration, formatWhen, freshNotes, openNote, pendingScrollBottom, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
 import { FocusTimerBar, QuickMathBar, ReferencePane, ReferencePickerDialog, TextCleanupDialog, copyFormattedNote } from './productivity'
 import { appendFocusLog, applyMathResult, detectInText } from '../domain/productivity'
 import { ColorPicker, LocationDialog, RecurrenceDialog, ReminderDialog, TagPicker, WhenDoneDialog } from './pickers'
@@ -40,9 +40,10 @@ import { useAiState } from '../ai/keyVault'
 
 const NoteInsights = lazyRetry(() => import('./insights').then((m) => ({ default: m.NoteInsights })))
 const AiNoteDialog = lazyRetry(() => import('./AiNoteDialog').then((m) => ({ default: m.AiNoteDialog })))
+const WebImageDialog = lazyRetry(() => import('./WebImageDialog').then((m) => ({ default: m.WebImageDialog })))
 
 type Snapshot = Pick<Note, 'title' | 'body' | 'checklist'>
-type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover' | 'cleanup' | 'reference'
+type Panel = null | 'outline' | 'conflict' | 'sharelive' | 'scan' | 'whendone' | 'webcam' | 'webimages' | 'color' | 'tags' | 'reminder' | 'location' | 'history' | 'drawing' | 'voice' | 'recurrence' | 'sensitive' | 'unsensitive' | 'delete' | 'cover' | 'cleanup' | 'reference'
 
 export { freshNotes }
 
@@ -196,6 +197,16 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     else if (!rawMarkdown) richRef.current?.focus()
     else bodyRef.current?.focus()
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // When opened immediately after appending from the bottom capture bar, scroll smoothly to the newly added content.
+  useEffect(() => {
+    if (!pendingScrollBottom.delete(id)) return
+    const scroll = () => {
+      const sc = document.querySelector<HTMLElement>('[data-testid="note-editor"] .editor-scroll')
+      if (sc) sc.scrollTop = sc.scrollHeight
+    }
+    requestAnimationFrame(() => { scroll(); setTimeout(scroll, 120) })
+  }, [id, draft.updatedAt])
 
   const syncFromStore = useCallback((n: Note) => {
     setDraft(n)
@@ -1133,6 +1144,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             <button type="button" className="icon-btn" aria-label="Note color" title="Color" data-testid="tool-color" onClick={() => setPanel('color')}><Icon name="palette" /></button>
             <button type="button" className={`icon-btn${draft.noteType === 'CHECKLIST' ? ' active' : ''}`} aria-label="Toggle checklist mode" aria-pressed={draft.noteType === 'CHECKLIST'} title="Checklist" data-testid="tool-checklist" onClick={toggleChecklistMode}><Icon name="checkbox" /></button>
             <button type="button" className="icon-btn" aria-label="Add image" title="Add image" data-testid="tool-image" onClick={() => fileInput.current?.click()}><Icon name="add_image" /></button>
+            <button type="button" className="icon-btn" aria-label="Search web images" title="Search web images" data-testid="tool-web-images" onClick={() => setPanel('webimages')}><Icon name="image_search" /></button>
             <button type="button" className="icon-btn" aria-label="Attach a PDF or document" title="Attach a PDF or document" data-testid="tool-attach" onClick={() => fileInput.current?.click()}><Icon name="attach" /></button>
             <button type="button" className="icon-btn" aria-label="Add from Google Photos" title="Google Photos" data-testid="tool-google-photos" onClick={() => setGooglePhotos(true)}><Icon name="picture" /></button>
             <button type="button" className="icon-btn" aria-label="Take a photo or video" title="Camera (photo or video)" data-testid="tool-camera" onClick={() => { if (useWebcam) setPanel('webcam'); else cameraInput.current?.click() }}><Icon name="camera" /></button>
@@ -1203,6 +1215,20 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
         else await addVideo(shot.blob, shot.durationMs)
         setPanel(null)
       }} />}
+      {panel === 'webimages' && <Suspense fallback={null}><WebImageDialog onClose={() => setPanel(null)} onAdd={async (images) => {
+        const atts: Attachment[] = []
+        for (const [i, img] of images.entries()) {
+          const prepared = await prepareImage(new File([img.blob], `web-${i}.jpg`, { type: img.mimeType || 'image/jpeg' }))
+          const att: Attachment = { id: uuid(), type: 'IMAGE', caption: img.caption || 'Web image', mimeType: prepared.type || img.mimeType || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+          await db.putBlob(att.id, prepared)
+          atts.push(att)
+        }
+        if (atts.length) {
+          await commit({ attachments: [...draftRef.current.attachments, ...atts] }, { recordVersion: true, label: atts.length === 1 ? 'Added 1 web image' : `Added ${atts.length} web images` })
+          store.toast(atts.length === 1 ? 'Added 1 web image' : `Added ${atts.length} web images`)
+        }
+        setPanel(null)
+      }} /></Suspense>}
       {panel === 'sharelive' && <ShareLiveListDialog noteId={id} onClose={() => setPanel(null)} />}
       {panel === 'scan' && <ScanDialog onClose={() => setPanel(null)} onSave={async (pages) => {
         if (modeRef.current !== 'edit') { store.toast(READ_ONLY_MESSAGE); return }

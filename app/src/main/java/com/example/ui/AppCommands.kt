@@ -23,6 +23,7 @@ interface CommandHost {
     fun camera()
     fun video()
     fun pickImages()
+    fun webImages()
     fun scan()
     fun photoText()
     fun daily()
@@ -57,6 +58,7 @@ object AppCommands {
         AppCommand("new_camera", "New note with camera", "Create", listOf("photo", "picture", "take a photo", "photo or video", "webcam")),
         AppCommand("new_video", "Record a video note", "Create", listOf("video", "record a video (up to 1 min)", "film", "webcam")),
         AppCommand("new_image", "New note with image", "Create", listOf("choose images", "upload image", "picture", "gallery", "attach photo")),
+        AppCommand("new_web_images", "Search web images", "Create", listOf("web images", "google images", "image search", "find pictures", "internet photos")),
         AppCommand("scan_document", "Scan a document", "Create", listOf("scanner", "receipt", "paper", "pdf")),
         AppCommand("text_from_photo", "Text from photo", "Create", listOf("ocr", "read text", "recognise text", "copy text from image")),
         AppCommand("daily_note", "Today's daily note", "Create", listOf("today", "daily", "today's note"), "Ctrl+T"),
@@ -268,6 +270,7 @@ object AppCommands {
             "new_camera" -> host.camera()
             "new_video" -> host.video()
             "new_image" -> host.pickImages()
+            "new_web_images" -> host.webImages()
             "scan_document" -> host.scan()
             "text_from_photo" -> host.photoText()
             "daily_note" -> host.daily()

@@ -36,6 +36,7 @@ class AppCommandsTest {
         override fun camera() { calls += "camera" }
         override fun video() { calls += "video" }
         override fun pickImages() { calls += "images" }
+        override fun webImages() { calls += "webImages" }
         override fun scan() { calls += "scan" }
         override fun photoText() { calls += "photoText" }
         override fun daily() { calls += "daily" }

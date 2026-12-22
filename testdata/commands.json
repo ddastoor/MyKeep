@@ -9,6 +9,7 @@
     { "id": "new_camera", "title": "New note with camera", "group": "Create", "keywords": ["photo", "picture", "take a photo", "photo or video", "webcam"] },
     { "id": "new_video", "title": "Record a video note", "group": "Create", "keywords": ["video", "record a video (up to 1 min)", "film", "webcam"] },
     { "id": "new_image", "title": "New note with image", "group": "Create", "keywords": ["choose images", "upload image", "picture", "gallery", "attach photo"] },
+    { "id": "new_web_images", "title": "Search web images", "group": "Create", "keywords": ["web images", "google images", "image search", "find pictures", "internet photos"] },
     { "id": "scan_document", "title": "Scan a document", "group": "Create", "keywords": ["scanner", "receipt", "paper", "pdf"] },
     { "id": "text_from_photo", "title": "Text from photo", "group": "Create", "keywords": ["ocr", "read text", "recognise text", "copy text from image"] },
     { "id": "daily_note", "title": "Today's daily note", "group": "Create", "keywords": ["today", "daily", "today's note"], "shortcut": { "web": "t", "android": "Ctrl+T" } },

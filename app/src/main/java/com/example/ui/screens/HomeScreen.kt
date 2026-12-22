@@ -28,6 +28,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Palette
@@ -189,6 +192,10 @@ fun HomeScreen(
     onCameraPhotoNote: (() -> Unit)? = null,
     onCameraVideoNote: (() -> Unit)? = null,
     onImageNote: (() -> Unit)? = null,
+    onWebImageSearch: (() -> Unit)? = null,
+    appendTargetNote: NoteWithDetails? = null,
+    onPickAppendTarget: (() -> Unit)? = null,
+    onClearAppendTarget: (() -> Unit)? = null,
     onOpenDriveSync: () -> Unit,
     onOpenTakeoutImport: () -> Unit,
     onClearSelection: () -> Unit,
@@ -570,18 +577,90 @@ fun HomeScreen(
                     shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .navigationBarsPadding(),
                     ) {
+                        if (onPickAppendTarget != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 1.dp)
+                                    .testTag("capture_target_bar"),
+                            ) {
+                                if (appendTargetNote != null) {
+                                    Text(
+                                        text = "Adding to: ${com.example.domain.CaptureAppend.targetLabel(appendTargetNote)}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable(onClick = onPickAppendTarget)
+                                            .testTag("capture_target_pill"),
+                                    )
+                                    Text(
+                                        text = "Change",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(onClick = onPickAppendTarget)
+                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            .testTag("capture_target_change"),
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Switch back to new note",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .clickable { onClearAppendTarget?.invoke() }
+                                            .padding(3.dp)
+                                            .testTag("capture_target_clear"),
+                                    )
+                                } else {
+                                    Text(
+                                        text = "New note",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("capture_target_new"),
+                                    )
+                                    Text(
+                                        text = "+ Append to existing…",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(onClick = onPickAppendTarget)
+                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            .testTag("capture_pick_existing"),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                         // Room left for the prompt after the capture buttons (about 270dp), in
                         // font-scaled dp: full prompt, short prompt, or just a pencil icon.
                         // The camera gets its own button when that still leaves room for the prompt;
                         // on small phones and with large text it moves into the "more" menu.
-                        val hasCamera = onCameraPhotoNote != null || onCameraVideoNote != null || onImageNote != null
+                        val hasCamera = onCameraPhotoNote != null || onCameraVideoNote != null || onImageNote != null || onWebImageSearch != null
                         val screenWidthDp = LocalConfiguration.current.screenWidthDp
                         val fontScale = LocalDensity.current.fontScale
                         val hasCameraButton = hasCamera && (screenWidthDp - 318) / fontScale >= 60f
@@ -590,6 +669,7 @@ fun HomeScreen(
                             onCameraPhotoNote?.let { Triple("Take a photo", Icons.Default.PhotoCamera, it) to "quick_camera_photo" },
                             onCameraVideoNote?.let { Triple("Record a video (up to 1 min)", Icons.Default.Videocam, it) to "quick_camera_video" },
                             onImageNote?.let { Triple("Choose images", Icons.Default.PhotoLibrary, it) to "quick_image_pick" },
+                            onWebImageSearch?.let { Triple("Search web images", Icons.Default.ImageSearch, it) to "quick_web_images" },
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -602,7 +682,12 @@ fun HomeScreen(
                         ) {
                             if (promptRoom >= 60f) {
                                 Text(
-                                    text = if (promptRoom >= 110f) "Take a note…" else "Note…",
+                                    text = when {
+                                        appendTargetNote != null && promptRoom >= 110f -> "Append text…"
+                                        appendTargetNote != null -> "Append…"
+                                        promptRoom >= 110f -> "Take a note…"
+                                        else -> "Note…"
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyLarge,
@@ -611,7 +696,7 @@ fun HomeScreen(
                             } else {
                                 Icon(
                                     Icons.Default.Edit,
-                                    contentDescription = "Take a note",
+                                    contentDescription = if (appendTargetNote != null) "Append text" else "Take a note",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -707,7 +792,8 @@ fun HomeScreen(
                                 .size(48.dp)
                                 .testTag("create_note_fab"),
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Create new note")
+                            Icon(Icons.Default.Add, contentDescription = if (appendTargetNote != null) "Append to note" else "Create new note")
+                        }
                         }
                     }
                 }
@@ -1637,7 +1723,8 @@ private fun EmptyNotesState(
 ) {
     Column(
         modifier = modifier
-            .padding(horizontal = 28.dp)
+            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 12.dp)
             .testTag("empty_notes_state"),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

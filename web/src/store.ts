@@ -14,6 +14,7 @@ import { deduplicateAttachments, noteContentHash } from './domain/contentHash'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { toggleItem as toggleWithChildren } from './domain/powerLists'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
+import { appendAttachmentsToNotePatch, appendChecklistItemsToNotePatch, appendPlaceToNotePatch, appendTextToNotePatch } from './domain/captureAppend'
 import { webDeviceName, resolveConflict, parseConflict, type Resolution } from './domain/reliability'
 import { replaceInNote, togglePinInTag, type FindOptions } from './domain/editing'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
@@ -345,6 +346,45 @@ export async function createNote(partial: Partial<Note> = {}, label = 'Created')
   if (n.isLocked && !state.vaultUnlocked) n.isLocked = false
   await saveNote(n, { recordVersion: !!(n.title || n.body || n.checklist.length), label })
   return n
+}
+
+/**
+ * Neatly appends text, checklist items, attachments, and/or place info to an existing non-private
+ * note, recording a Version History snapshot and triggering automatic Google Drive sync.
+ */
+export async function appendToNote(
+  noteId: string,
+  payload: {
+    text?: string
+    checklistItems?: string[]
+    attachments?: Attachment[]
+    place?: { name: string; address: string; lat?: number | null; lng?: number | null }
+    label?: string
+  },
+): Promise<Note | null> {
+  const existing = noteById(noteId)
+  if (!existing || existing.isTrashed || isPrivate(existing)) return null
+  let next: Note = existing
+  let changed = false
+  if (payload.attachments?.length) {
+    const p = appendAttachmentsToNotePatch(next, payload.attachments)
+    if (p) { next = { ...next, ...p }; changed = true }
+  }
+  if (payload.text?.trim()) {
+    const p = appendTextToNotePatch(next, payload.text)
+    if (p) { next = { ...next, ...p }; changed = true }
+  }
+  if (payload.checklistItems?.length) {
+    const p = appendChecklistItemsToNotePatch(next, payload.checklistItems)
+    if (p) { next = { ...next, ...p }; changed = true }
+  }
+  if (payload.place) {
+    const p = appendPlaceToNotePatch(next, payload.place.name, payload.place.address, payload.place.lat ?? null, payload.place.lng ?? null)
+    if (p) { next = { ...next, ...p }; changed = true }
+  }
+  if (!changed) return existing
+  await saveNote(next, { recordVersion: true, label: payload.label ?? 'Appended from capture bar' })
+  return noteById(noteId) ?? next
 }
 
 /** Sets (or clears, with null) the same reminder on several notes. */

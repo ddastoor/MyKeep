@@ -446,7 +446,15 @@ export async function readChatFile(file: File): Promise<string> {
   return file.text()
 }
 
-export function WhatsAppImportDialog({ onClose }: { onClose: () => void }) {
+export function WhatsAppImportDialog({
+  onClose,
+  targetNoteId = null,
+  onSaveToExisting,
+}: {
+  onClose: () => void
+  targetNoteId?: string | null
+  onSaveToExisting?: (payload: { checklistItems?: string[]; text?: string; label: string }) => Promise<void> | void
+}) {
   const [file, setFile] = useState<{ name: string; messages: ChatMessage[] } | null>(null)
   const [error, setError] = useState('')
   const [as, setAs] = useState<'checklist' | 'note'>('checklist')
@@ -463,8 +471,20 @@ export function WhatsAppImportDialog({ onClose }: { onClose: () => void }) {
       setFile({ name: chatNameFromFile(f.name), messages })
     } catch (e) { setError(e instanceof Error ? e.message : "Couldn't read that file") }
   }
+  const buildAppendPayload = () => (
+    as === 'checklist'
+      ? { checklistItems: preview.map((p) => p.text), label: 'Appended WhatsApp chat' }
+      : { text: chatToNoteBody(chosen), label: 'Appended WhatsApp chat' }
+  )
   const save = async () => {
     if (!file) return
+    if (targetNoteId) {
+      await store.appendToNote(targetNoteId, buildAppendPayload())
+      store.toast('WhatsApp chat appended to note')
+      onClose()
+      openNote(targetNoteId, { scrollToBottom: true })
+      return
+    }
     const title = `${file.name} (WhatsApp)`
     const n = as === 'checklist'
       ? await store.createNote({ title, noteType: 'CHECKLIST', checklist: preview.map((p, i) => newChecklistItem(p.text, { isChecked: p.isChecked, sortOrder: i })), sourceLabel: 'WhatsApp chat' }, 'Imported WhatsApp chat')
@@ -476,7 +496,10 @@ export function WhatsAppImportDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Import a WhatsApp chat" onClose={onClose} testId="whatsapp-import" footer={<>
       <button type="button" className="btn text" onClick={onClose}>Cancel</button>
-      <button type="button" className="btn primary" disabled={!file || !chosen.length} data-testid="whatsapp-import-save" onClick={() => void save()}>Import</button>
+      {!targetNoteId && onSaveToExisting && (
+        <button type="button" className="btn tonal" disabled={!file || !chosen.length} data-testid="whatsapp-import-existing" onClick={() => void onSaveToExisting(buildAppendPayload())}>Add to existing note…</button>
+      )}
+      <button type="button" className="btn primary" disabled={!file || !chosen.length} data-testid="whatsapp-import-save" onClick={() => void save()}>{targetNoteId ? 'Append to note' : 'Import'}</button>
     </>}>
       <p className="muted small">In WhatsApp, open the chat › ⋮ › More › Export chat › Without media, and save or send the file to this computer. Then choose it here (.txt or .zip).</p>
       <button type="button" className="btn" onClick={() => input.current?.click()}><Icon name="upload" size={18} /> Choose chat file</button>
@@ -514,13 +537,38 @@ export async function createPlaceNote(place: MapsPlace): Promise<Note> {
   }, 'Saved a place from Google Maps')
 }
 
-export function PlaceDialog({ onClose }: { onClose: () => void }) {
+export function PlaceDialog({
+  onClose,
+  targetNoteId = null,
+  onSaveToExisting,
+}: {
+  onClose: () => void
+  targetNoteId?: string | null
+  onSaveToExisting?: (place: MapsPlace) => Promise<void> | void
+}) {
   const [text, setText] = useState('')
   const place = parseMapsShare(text)
   return (
     <Dialog title="Save a place from Google Maps" onClose={onClose} testId="place-dialog" footer={<>
       <button type="button" className="btn text" onClick={onClose}>Cancel</button>
-      <button type="button" className="btn primary" disabled={!place} data-testid="place-save" onClick={async () => { const n = await createPlaceNote(place!); onClose(); openNote(n.id) }}>Save place</button>
+      {!targetNoteId && onSaveToExisting && (
+        <button type="button" className="btn tonal" disabled={!place} data-testid="place-save-existing" onClick={() => place && void onSaveToExisting(place)}>Add to existing note…</button>
+      )}
+      <button type="button" className="btn primary" disabled={!place} data-testid="place-save" onClick={async () => {
+        if (!place) return
+        if (targetNoteId) {
+          await store.appendToNote(targetNoteId, {
+            place: { name: place.name, address: [place.address, place.url].filter(Boolean).join('\n'), lat: place.lat, lng: place.lng },
+            label: 'Added place from Google Maps',
+          })
+          onClose()
+          openNote(targetNoteId, { scrollToBottom: true })
+          return
+        }
+        const n = await createPlaceNote(place)
+        onClose()
+        openNote(n.id)
+      }}>{targetNoteId ? 'Append place' : 'Save place'}</button>
     </>}>
       <p className="muted small">In Google Maps, open a place › Share › Copy link, then paste it here. The note gets the name, address and a Directions button.</p>
       <textarea className="input" rows={3} style={{ width: '100%' }} value={text} onChange={(e) => setText(e.target.value)} placeholder="https://maps.app.goo.gl/…" aria-label="Google Maps link" data-testid="place-text" />
@@ -566,6 +614,19 @@ export async function newNoteFromImages(files: File[], partial: Partial<Note> = 
   }
   if (!atts.length) return null
   return store.createNote({ ...partial, attachments: atts })
+}
+
+/** Images prepared and appended neatly to an existing note with a Version History snapshot. */
+export async function appendImagesToNote(noteId: string, files: File[], label = 'Added images'): Promise<Note | null> {
+  const atts: Attachment[] = []
+  for (const f of files.filter((x) => x.type.startsWith('image/'))) {
+    const b = await prepareImage(f)
+    const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name || 'Image', mimeType: b.type, durationMs: 0, createdAt: Date.now() + atts.length, transcript: '' }
+    await db.putBlob(a.id, b)
+    atts.push(a)
+  }
+  if (!atts.length) return null
+  return store.appendToNote(noteId, { attachments: atts, label })
 }
 
 // ---------------------------------------------------------------- 7. browser extension handoff

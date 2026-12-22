@@ -1123,7 +1123,17 @@ class MyKeepViewModel(
             return null
         }
         val info = com.example.capture.readVideoInfo(kept)
-        val id = noteId ?: createNewNote(title = "")
+        val id = if (noteId != null) {
+            val d = repository.getNoteOnce(noteId)
+            if (d == null || d.note.isTrashed || d.note.isPrivate) {
+                kept.delete()
+                return null
+            }
+            repository.saveNoteEdits(d.note, d.sortedChecklist, recordVersion = true, versionLabel = "Video added", forceVersion = true)
+            noteId
+        } else {
+            createNewNote(title = "")
+        }
         repository.addAttachment(
             AttachmentEntity(
                 noteId = id,
@@ -1138,13 +1148,21 @@ class MyKeepViewModel(
         return id
     }
 
-    /** A new note holding the photo the camera saved to [file]; null when it saved nothing. */
-    suspend fun newNoteFromCameraPhoto(file: File, saved: Boolean): String? {
+    /** A new note (or existing [noteId]) holding the photo the camera saved to [file]; null when it saved nothing. */
+    suspend fun newNoteFromCameraPhoto(file: File, saved: Boolean, noteId: String? = null): String? {
         if (!saved || !file.isFile || file.length() == 0L) {
             file.delete()
             return null
         }
-        val id = createNewNote(title = "")
+        val id = noteId ?: createNewNote(title = "")
+        if (noteId != null) {
+            val d = repository.getNoteOnce(noteId)
+            if (d == null || d.note.isTrashed || d.note.isPrivate) {
+                file.delete()
+                return null
+            }
+            repository.saveNoteEdits(d.note, d.sortedChecklist, recordVersion = true, versionLabel = "Photo added", forceVersion = true)
+        }
         repository.addAttachment(
             AttachmentEntity(
                 noteId = id,
@@ -1154,6 +1172,7 @@ class MyKeepViewModel(
                 mimeType = "image/jpeg",
             )
         )
+        if (noteId != null) emitMessage("Photo added to note")
         return id
     }
 
@@ -1208,8 +1227,29 @@ class MyKeepViewModel(
         }
     }
 
-    /** Makes a note from a photo, with the photo attached and its text as the body. */
-    suspend fun captureTextFromPhoto(uri: Uri): String {
+    /** Makes a note (or appends to [targetNoteId]) from a photo, with the photo attached and its OCR text appended. */
+    suspend fun captureTextFromPhoto(uri: Uri, targetNoteId: String? = null): String {
+        if (targetNoteId != null) {
+            val d = repository.getNoteOnce(targetNoteId)
+            if (d != null && !d.note.isTrashed && !d.note.isPrivate) {
+                val att = copyUriToAttachment(targetNoteId, uri, AttachmentType.IMAGE, caption = "Photo")
+                val found = att?.let { quickCapture.recognizeAttachment(it) }
+                if (!found.isNullOrBlank()) {
+                    val res = com.example.domain.CaptureAppend.appendText(d, found)
+                    repository.saveNoteEdits(
+                        note = d.note.copy(body = res.body),
+                        checklistItems = res.checklist,
+                        recordVersion = true,
+                        versionLabel = "Added text from photo",
+                        forceVersion = true,
+                    )
+                    emitMessage("Added text from photo to note")
+                } else {
+                    emitMessage("Photo added; no text found in it")
+                }
+                return targetNoteId
+            }
+        }
         val (noteId, foundText) = quickCapture.captureTextFromPhoto(uri)
         rejectIfDuplicate(noteId)?.let { return it }
         emitMessage(if (foundText) "Copied the text from your photo" else "No text found in that photo")
@@ -1801,6 +1841,8 @@ class MyKeepViewModel(
 
     // AI assistant, bring your own key (see com.example.ai). Optional: nothing shows until a key is saved.
     val aiKeys: com.example.ai.AiKeyStore = com.example.ai.AiKeyStore.get(appContext)
+    val webImageKeys: com.example.capture.WebImageKeyStore = com.example.capture.WebImageKeyStore.create(appContext)
+    fun attachmentsDir(): File = File(appContext.filesDir, "attachments").apply { mkdirs() }
     private val aiPort = com.example.ai.RepositoryAiPort(
         repository,
         scheduleReminder = { noteId, at -> scheduleAiReminder(noteId, at) },
@@ -2116,7 +2158,22 @@ class MyKeepViewModel(
         return saved
     }
 
-    suspend fun createNoteFromScan(pages: List<Uri>): String {
+    suspend fun createNoteFromScan(pages: List<Uri>, targetNoteId: String? = null): String {
+        if (targetNoteId != null) {
+            val d = repository.getNoteOnce(targetNoteId)
+            if (d != null && !d.note.isTrashed && !d.note.isPrivate) {
+                val saved = addScannedPages(targetNoteId, pages)
+                repository.saveNoteEdits(
+                    d.note,
+                    d.sortedChecklist,
+                    recordVersion = true,
+                    versionLabel = if (saved == 1) "Added 1 scanned page" else "Added $saved scanned pages",
+                    forceVersion = true,
+                )
+                emitMessage(if (saved == 1) "Added 1 scanned page" else "Added $saved scanned pages")
+                return targetNoteId
+            }
+        }
         val stamp = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
             .format(java.util.Date())
         val noteId = createNewNote(title = "Scan · $stamp")

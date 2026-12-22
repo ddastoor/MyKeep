@@ -11,7 +11,17 @@ interface Stroke { color: string; width: number; points: [number, number][]; era
 const PENS = ['#1F1D1A', '#C2593F', '#3E6B5C', '#4A6FA5', '#B5852A', '#7B5EA7']
 const W = 1200, H = 900
 
-export function DrawingDialog({ onClose, onSave }: { onClose: () => void; onSave: (png: Blob, strokes: number) => Promise<void> | void }) {
+export function DrawingDialog({
+  onClose,
+  onSave,
+  onSaveToExisting,
+  saveLabel = 'Attach sketch',
+}: {
+  onClose: () => void
+  onSave: (png: Blob, strokes: number) => Promise<void> | void
+  onSaveToExisting?: (png: Blob, strokes: number) => Promise<void> | void
+  saveLabel?: string
+}) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [strokes, setStrokes] = useState<Stroke[]>([])
   const [redo, setRedo] = useState<Stroke[]>([])
@@ -46,10 +56,16 @@ export function DrawingDialog({ onClose, onSave }: { onClose: () => void; onSave
   return (
     <Dialog title="Sketch" onClose={onClose} wide testId="drawing-dialog" footer={<>
       <button type="button" className="btn text" onClick={onClose}>Cancel</button>
+      {onSaveToExisting && (
+        <button type="button" className="btn tonal" disabled={!strokes.length || saving} data-testid="drawing-save-existing" onClick={() => {
+          setSaving(true)
+          canvas.current!.toBlob(async (b) => { if (b) await onSaveToExisting(b, strokes.length); setSaving(false) }, 'image/png')
+        }}>Add to existing note…</button>
+      )}
       <button type="button" className="btn primary" disabled={!strokes.length || saving} data-testid="drawing-save" onClick={() => {
         setSaving(true)
         canvas.current!.toBlob(async (b) => { if (b) await onSave(b, strokes.length); setSaving(false) }, 'image/png')
-      }}>Attach sketch</button>
+      }}>{saveLabel}</button>
     </>}>
       <div className="row" style={{ marginBottom: 10 }}>
         {PENS.map((p) => (
@@ -94,7 +110,17 @@ function pickMime(): string {
   return prefs.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) ?? ''
 }
 
-export function VoiceDialog({ onClose, onSave }: { onClose: () => void; onSave: (blob: Blob, durationMs: number, transcript: string) => Promise<void> | void }) {
+export function VoiceDialog({
+  onClose,
+  onSave,
+  onSaveToExisting,
+  saveLabel = 'Save voice note',
+}: {
+  onClose: () => void
+  onSave: (blob: Blob, durationMs: number, transcript: string) => Promise<void> | void
+  onSaveToExisting?: (blob: Blob, durationMs: number, transcript: string) => Promise<void> | void
+  saveLabel?: string
+}) {
   const [phase, setPhase] = useState<'idle' | 'recording' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
   const [elapsed, setElapsed] = useState(0)
@@ -173,7 +199,10 @@ export function VoiceDialog({ onClose, onSave }: { onClose: () => void; onSave: 
   return (
     <Dialog title="Voice note" onClose={onClose} testId="voice-dialog" footer={<>
       <button type="button" className="btn text" onClick={onClose}>Cancel</button>
-      <button type="button" className="btn primary" disabled={phase !== 'done' || !blob} data-testid="voice-save" onClick={() => blob && onSave(blob, elapsed, transcript.trim())}>Save voice note</button>
+      {onSaveToExisting && (
+        <button type="button" className="btn tonal" disabled={phase !== 'done' || !blob} data-testid="voice-save-existing" onClick={() => blob && onSaveToExisting(blob, elapsed, transcript.trim())}>Add to existing note…</button>
+      )}
+      <button type="button" className="btn primary" disabled={phase !== 'done' || !blob} data-testid="voice-save" onClick={() => blob && onSave(blob, elapsed, transcript.trim())}>{saveLabel}</button>
     </>}>
       <div style={{ display: 'grid', placeItems: 'center', gap: 12, padding: '12px 0' }}>
         <div style={{ fontFamily: 'var(--mono)', fontSize: 32 }} aria-live="polite">{formatDuration(elapsed)}</div>
@@ -327,7 +356,19 @@ export type CameraCapture = { kind: 'photo'; blob: Blob } | { kind: 'video'; blo
  * The camera: a still photo, or a short video (720p, up to a minute) with sound, from the webcam
  * or the phone's camera. The same choices as the phone app's camera button.
  */
-export function CameraDialog({ onClose, onSave, initialMode = 'photo', photoOnly = false }: { onClose: () => void; onSave: (capture: CameraCapture) => Promise<void> | void; initialMode?: 'photo' | 'video'; photoOnly?: boolean }) {
+export function CameraDialog({
+  onClose,
+  onSave,
+  onSaveToExisting,
+  initialMode = 'photo',
+  photoOnly = false,
+}: {
+  onClose: () => void
+  onSave: (capture: CameraCapture) => Promise<void> | void
+  onSaveToExisting?: (capture: CameraCapture) => Promise<void> | void
+  initialMode?: 'photo' | 'video'
+  photoOnly?: boolean
+}) {
   const videoOk = useMemo(() => !photoOnly && canRecordVideo(), [photoOnly])
   const [mode, setMode] = useState<'photo' | 'video'>(videoOk ? initialMode : 'photo')
   const [deviceId, setDeviceId] = useState<string>('')
@@ -398,14 +439,18 @@ export function CameraDialog({ onClose, onSave, initialMode = 'photo', photoOnly
       if (ms >= MAX_VIDEO_MS) stopRecording()
     }, 200)
   }
-  const save = async (c: CameraCapture) => {
+  const save = async (c: CameraCapture, toExisting = false) => {
     setSaving(true)
-    try { await onSave(c) } finally { if (mounted.current) setSaving(false) }
+    try {
+      if (toExisting && onSaveToExisting) await onSaveToExisting(c)
+      else await onSave(c)
+    } finally { if (mounted.current) setSaving(false) }
   }
   const switchMode = (m: 'photo' | 'video') => { setMode(m); setShot(null); setClip(null); setProblem('') }
 
   const footer = mode === 'photo' ? (shot ? <>
     <button type="button" className="btn text" onClick={() => setShot(null)}>Retake</button>
+    {onSaveToExisting && <button type="button" className="btn tonal" data-testid="webcam-save-existing" disabled={saving} onClick={() => void save({ kind: 'photo', blob: shot }, true)}>Add to existing note…</button>}
     <button type="button" className="btn primary" data-testid="webcam-save" disabled={saving} onClick={() => void save({ kind: 'photo', blob: shot })}>Attach photo</button>
   </> : <>
     {phone && <label className="btn text" style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={keyOpensFilePicker}>Camera app<input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void prepareImage(f).then((b) => save({ kind: 'photo', blob: b })) }} /></label>}
@@ -413,6 +458,7 @@ export function CameraDialog({ onClose, onSave, initialMode = 'photo', photoOnly
     <button type="button" className="btn primary" data-testid="webcam-capture" disabled={!stream} onClick={capture}><Icon name="camera" size={18} /><span>Capture</span></button>
   </>) : clip ? <>
     <button type="button" className="btn text" onClick={() => setClip(null)}>Record again</button>
+    {onSaveToExisting && <button type="button" className="btn tonal" data-testid="camera-save-video-existing" disabled={saving} onClick={() => void save({ kind: 'video', blob: clip.blob, durationMs: clip.ms }, true)}>Add to existing note…</button>}
     <button type="button" className="btn primary" data-testid="camera-save-video" disabled={saving} onClick={() => void save({ kind: 'video', blob: clip.blob, durationMs: clip.ms })}>Attach video</button>
   </> : recording ? <>
     <span className="grow muted small">Stops by itself at {formatDuration(MAX_VIDEO_MS)}</span>
@@ -494,7 +540,15 @@ const toJpeg = (c: HTMLCanvasElement) => new Promise<Blob | null>((r) => c.toBlo
  * Scans pages with the webcam, like Android's document scanner on the phone camera: capture as
  * many pages as needed (up to 20), cleaned up to look like a scan, or pick page images from files.
  */
-export function ScanDialog({ onClose, onSave }: { onClose: () => void; onSave: (pages: Blob[]) => Promise<void> | void }) {
+export function ScanDialog({
+  onClose,
+  onSave,
+  onSaveToExisting,
+}: {
+  onClose: () => void
+  onSave: (pages: Blob[]) => Promise<void> | void
+  onSaveToExisting?: (pages: Blob[]) => Promise<void> | void
+}) {
   const [deviceId, setDeviceId] = useState<string>('')
   const [pages, setPages] = useState<Blob[]>([])
   const [cleanUp, setCleanUp] = useState(true)
@@ -519,6 +573,9 @@ export function ScanDialog({ onClose, onSave }: { onClose: () => void; onSave: (
       <label className="btn text" style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={keyOpensFilePicker}>From files<input type="file" accept="image/*" multiple hidden data-testid="scan-files" onChange={(e) => { void pickFiles(e.target.files); e.target.value = '' }} /></label>
       <span style={{ flex: 1 }} />
       <button type="button" className="btn" data-testid="scan-capture" disabled={!stream || full} onClick={() => void capture()}><Icon name="camera" size={18} /><span>{pages.length ? 'Next page' : 'Capture page'}</span></button>
+      {onSaveToExisting && (
+        <button type="button" className="btn tonal" data-testid="scan-save-existing" disabled={!pages.length} onClick={() => void onSaveToExisting(pages)}>Add to existing note…</button>
+      )}
       <button type="button" className="btn primary" data-testid="scan-save" disabled={!pages.length} onClick={() => void onSave(pages)}>Save {pages.length || ''} {pages.length === 1 ? 'page' : 'pages'}</button>
     </>}>
       {error ? <p className="error-text" role="alert">{error}</p> : (

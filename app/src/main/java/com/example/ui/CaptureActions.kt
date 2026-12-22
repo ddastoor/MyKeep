@@ -156,13 +156,123 @@ fun looksLikeWhatsAppExport(context: Context, uri: Uri?, mime: String?): Boolean
     return name.startsWith("WhatsApp Chat", true) && (name.endsWith(".txt", true) || name.endsWith(".zip", true) || mime == "text/plain" || mime?.contains("zip") == true)
 }
 
-/** New note holding the images (from Google Photos or another picker). */
-suspend fun MyKeepViewModel.newNoteFromImages(uris: List<Uri>): String? {
+/** New note (or existing [targetNoteId]) holding the images (from Google Photos or another picker). */
+suspend fun MyKeepViewModel.newNoteFromImages(uris: List<Uri>, targetNoteId: String? = null): String? {
     if (uris.isEmpty()) return null
-    val id = createNewNote(title = "")
+    val id = if (targetNoteId != null) {
+        val d = repository.getNoteOnce(targetNoteId)
+        if (d == null || d.note.isTrashed || d.note.isPrivate) return null
+        repository.saveNoteEdits(
+            d.note,
+            d.sortedChecklist,
+            recordVersion = true,
+            versionLabel = if (uris.size == 1) "Added 1 photo" else "Added ${uris.size} photos",
+            forceVersion = true,
+        )
+        targetNoteId
+    } else {
+        createNewNote(title = "")
+    }
     uris.forEach { copyUriToAttachment(id, it, AttachmentType.IMAGE, caption = "Photo") }
     emitMessage(if (uris.size == 1) "Added 1 photo" else "Added ${uris.size} photos")
     return id
+}
+
+/** Neatly appends text at the end of an existing note (or adds checklist items when target is a checklist). */
+suspend fun MyKeepViewModel.appendTextToExistingNote(noteId: String, text: String): String? {
+    val d = repository.getNoteOnce(noteId) ?: return null
+    if (d.note.isTrashed || d.note.isPrivate) return null
+    val res = com.example.domain.CaptureAppend.appendText(d, text)
+    if (!res.changed) return null
+    repository.saveNoteEdits(
+        note = d.note.copy(body = res.body),
+        checklistItems = res.checklist,
+        recordVersion = true,
+        versionLabel = "Appended text",
+        forceVersion = true,
+    )
+    emitMessage("Added to ${com.example.domain.CaptureAppend.targetLabel(d)}")
+    return noteId
+}
+
+/** Neatly appends checklist items at the end of an existing note (real items for checklists, `- [ ]` tasks for text notes). */
+suspend fun MyKeepViewModel.appendChecklistItemsToExistingNote(noteId: String, items: List<String>): String? {
+    val d = repository.getNoteOnce(noteId) ?: return null
+    if (d.note.isTrashed || d.note.isPrivate) return null
+    val res = com.example.domain.CaptureAppend.appendChecklistItems(d, items)
+    if (!res.changed) return null
+    repository.saveNoteEdits(
+        note = d.note.copy(body = res.body),
+        checklistItems = res.checklist,
+        recordVersion = true,
+        versionLabel = "Added checklist items",
+        forceVersion = true,
+    )
+    emitMessage("Added to ${com.example.domain.CaptureAppend.targetLabel(d)}")
+    return noteId
+}
+
+/** Creates a new note or appends downloaded web images to [targetNoteId], with a Version History snapshot. */
+suspend fun MyKeepViewModel.saveWebImages(
+    images: List<com.example.capture.DownloadedWebImage>,
+    targetNoteId: String? = null,
+): String? {
+    if (images.isEmpty()) return null
+    val id = if (targetNoteId != null) {
+        val d = repository.getNoteOnce(targetNoteId)
+        if (d == null || d.note.isTrashed || d.note.isPrivate) return null
+        repository.saveNoteEdits(
+            d.note,
+            d.sortedChecklist,
+            recordVersion = true,
+            versionLabel = if (images.size == 1) "Added 1 web image" else "Added ${images.size} web images",
+            forceVersion = true,
+        )
+        targetNoteId
+    } else {
+        createNewNote(title = "")
+    }
+    images.forEach { img ->
+        repository.addAttachment(
+            com.example.data.local.AttachmentEntity(
+                noteId = id,
+                type = AttachmentType.IMAGE,
+                localPath = img.file.absolutePath,
+                caption = img.caption,
+                mimeType = img.mimeType,
+            ),
+        )
+    }
+    val msg = if (images.size == 1) "Added 1 web image" else "Added ${images.size} web images"
+    emitMessage(msg)
+    return id
+}
+
+/**
+ * Moves attachments (and any body/transcript text) captured into a temporary Home throwaway note
+ * neatly onto [targetNoteId], then deletes the temporary shell cleanly.
+ */
+suspend fun MyKeepViewModel.moveCapturedToExistingNote(throwawayNoteId: String, targetNoteId: String): String? {
+    if (throwawayNoteId == targetNoteId) return targetNoteId
+    val src = repository.getNoteOnce(throwawayNoteId) ?: return null
+    val dst = repository.getNoteOnce(targetNoteId) ?: return null
+    if (dst.note.isTrashed || dst.note.isPrivate) return null
+    val extraText = src.note.body.trim()
+    val res = if (extraText.isNotEmpty()) com.example.domain.CaptureAppend.appendText(dst, extraText) else null
+    repository.saveNoteEdits(
+        note = dst.note.copy(body = res?.body ?: dst.note.body),
+        checklistItems = res?.checklist ?: dst.sortedChecklist,
+        recordVersion = true,
+        versionLabel = "Added capture to note",
+        forceVersion = true,
+    )
+    src.attachments.forEach { att ->
+        repository.addAttachment(att.copy(id = java.util.UUID.randomUUID().toString(), noteId = targetNoteId))
+    }
+    repository.deleteNotePermanently(throwawayNoteId)
+    preferencesRepository.addSyncTombstones(listOf(throwawayNoteId))
+    emitMessage("Added to ${com.example.domain.CaptureAppend.targetLabel(dst)}")
+    return targetNoteId
 }
 
 /** Intent that opens the Google Photos picker; null when Google Photos isn't installed. */

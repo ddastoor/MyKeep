@@ -125,6 +125,8 @@ fun DrawingCanvasScreen(
     onDone: () -> Unit,
     /** Leaving without saving (back arrow or system back). Defaults to [onDone]. */
     onCancel: () -> Unit = onDone,
+    /** Optional secondary action (from Home in New-note mode) to attach this sketch to an existing note instead. */
+    onSaveToExisting: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -134,6 +136,24 @@ fun DrawingCanvasScreen(
     var selectedColor by remember { mutableStateOf(InkPalette.first()) }
     var strokeWidth by remember { mutableFloatStateOf(8f) }
     var canvasSize by remember { mutableStateOf(IntSize(900, 900)) }
+
+    suspend fun saveSketchAttachment() {
+        val file = renderStrokesToPng(
+            context = context,
+            width = canvasSize.width.coerceAtLeast(600),
+            height = canvasSize.height.coerceAtLeast(600),
+            strokes = strokes.toList(),
+        )
+        viewModel.repository.addAttachment(
+            AttachmentEntity(
+                noteId = noteId,
+                type = AttachmentType.DRAWING,
+                localPath = file.absolutePath,
+                caption = "Sketch (${strokes.size} strokes)",
+                mimeType = "image/png",
+            ),
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -173,21 +193,7 @@ fun DrawingCanvasScreen(
                 Button(
                     onClick = {
                         scope.launch {
-                            val file = renderStrokesToPng(
-                                context = context,
-                                width = canvasSize.width.coerceAtLeast(600),
-                                height = canvasSize.height.coerceAtLeast(600),
-                                strokes = strokes.toList(),
-                            )
-                            viewModel.repository.addAttachment(
-                                AttachmentEntity(
-                                    noteId = noteId,
-                                    type = AttachmentType.DRAWING,
-                                    localPath = file.absolutePath,
-                                    caption = "Sketch (${strokes.size} strokes)",
-                                    mimeType = "image/png",
-                                )
-                            )
+                            saveSketchAttachment()
                             viewModel.emitMessage("Sketch attached to note")
                             onDone()
                         }
@@ -214,6 +220,20 @@ fun DrawingCanvasScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (onSaveToExisting != null) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    saveSketchAttachment()
+                                    onSaveToExisting()
+                                }
+                            },
+                            enabled = strokes.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().testTag("drawing_save_existing_button"),
+                        ) {
+                            Text("Add to existing note…")
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -365,6 +385,8 @@ fun VoiceNoteScreen(
     onDone: () -> Unit,
     /** Leaving without attaching anything (back arrow or system back). Defaults to [onDone]. */
     onCancel: () -> Unit = onDone,
+    /** Optional secondary action (from Home in New-note mode) to attach this voice note to an existing note instead. */
+    onSaveToExisting: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -568,47 +590,69 @@ fun VoiceNoteScreen(
                     .testTag("voice_transcript_input"),
             )
 
+            suspend fun persistVoiceCapture() {
+                val current = viewModel.repository.getNoteOnce(noteId)
+                if (current != null && transcript.isNotBlank()) {
+                    val res = com.example.domain.CaptureAppend.appendText(current, transcript)
+                    viewModel.repository.saveNoteEdits(
+                        current.note.copy(body = res.body),
+                        res.checklist,
+                        recordVersion = true,
+                        versionLabel = "Added voice transcript",
+                    )
+                }
+                val file = recordedFile
+                if (file != null && file.exists()) {
+                    val attachment = AttachmentEntity(
+                        noteId = noteId,
+                        type = AttachmentType.VOICE,
+                        localPath = file.absolutePath,
+                        caption = transcript.take(40).ifBlank { "Voice Recording" },
+                        mimeType = "audio/mp4",
+                        durationMs = elapsedMs,
+                        transcript = transcript.trim(),
+                    )
+                    viewModel.repository.addAttachment(attachment)
+                    // Nothing was dictated: transcribe the recording itself so search can find it.
+                    if (transcript.isBlank() && viewModel.canTranscribeRecordings()) {
+                        viewModel.transcribeVoiceAttachment(attachment, quiet = true)
+                    }
+                }
+            }
+
+            val canSaveVoice = transcript.isNotBlank() || (recordedFile?.exists() == true)
             Button(
                 onClick = {
                     stopRecording()
                     scope.launch {
-                        val current = viewModel.repository.getNoteOnce(noteId)
-                        if (current != null && transcript.isNotBlank()) {
-                            val combined = if (current.note.body.isBlank()) transcript else "${current.note.body}\n\n$transcript"
-                            viewModel.repository.saveNoteEdits(
-                                current.note.copy(body = combined),
-                                current.sortedChecklist,
-                                recordVersion = true,
-                                versionLabel = "Added voice transcript",
-                            )
-                        }
-                        val file = recordedFile
-                        if (file != null && file.exists()) {
-                            val attachment = AttachmentEntity(
-                                noteId = noteId,
-                                type = AttachmentType.VOICE,
-                                localPath = file.absolutePath,
-                                caption = transcript.take(40).ifBlank { "Voice Recording" },
-                                mimeType = "audio/mp4",
-                                durationMs = elapsedMs,
-                                transcript = transcript.trim(),
-                            )
-                            viewModel.repository.addAttachment(attachment)
-                            // Nothing was dictated: transcribe the recording itself so search can find it.
-                            if (transcript.isBlank() && viewModel.canTranscribeRecordings()) {
-                                viewModel.transcribeVoiceAttachment(attachment, quiet = true)
-                            }
-                        }
+                        persistVoiceCapture()
                         viewModel.emitMessage("Voice note saved")
                         onDone()
                     }
                 },
-                enabled = transcript.isNotBlank() || (recordedFile?.exists() == true),
+                enabled = canSaveVoice,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("voice_save_button"),
             ) {
                 Text("Attach voice note")
+            }
+            if (onSaveToExisting != null) {
+                OutlinedButton(
+                    onClick = {
+                        stopRecording()
+                        scope.launch {
+                            persistVoiceCapture()
+                            onSaveToExisting()
+                        }
+                    },
+                    enabled = canSaveVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_save_existing_button"),
+                ) {
+                    Text("Add to existing note…")
+                }
             }
         }
     }

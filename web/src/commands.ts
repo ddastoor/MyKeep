@@ -145,7 +145,7 @@ export function searchCommands(query: string, opts: { ai?: boolean; limit?: numb
 export interface CommandHost {
   go: (path: string) => void
   newNote: (type: 'TEXT' | 'CHECKLIST') => void
-  capture: (kind: 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video') => void
+  capture: (kind: 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video' | 'webimages') => void
   pickImage: () => void
   photoText: () => void
   daily: () => void
@@ -200,6 +200,7 @@ export function runCommand(id: string, host: CommandHost): boolean {
     case 'new_camera': host.capture('camera'); return true
     case 'new_video': host.capture('video'); return true
     case 'new_image': host.pickImage(); return true
+    case 'new_web_images': host.capture('webimages'); return true
     case 'scan_document': host.capture('scan'); return true
     case 'text_from_photo': host.photoText(); return true
     case 'google_photos': host.capture('gphotos'); return true

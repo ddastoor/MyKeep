@@ -4,22 +4,28 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.67.0** (1:1 Android & Web **Conversational Deeper Insights**:
-the note's **Insights** panel now turns **Deeper insights** into an ongoing multi-turn research chat
-with both one-tap full web-grounded research and a direct custom-question composer; every follow-up
-turn receives the latest live note content + compact summary of prior turns and returns a direct
-**Answer** with one-tap **Add answer to note** & **Copy** plus fresh actionable **Key facts**,
-**Useful links**, **Suggestions** (including one-tap **Add to note** for tips), **To-dos**, **Dates**,
-**Tags**, **Related notes**, and **2–3 tappable follow-up question chips**; includes a **Web search:
-On/Off** toggle (`research()` when ON, `callModel()` when OFF), an **Expand** full-height modal for
-longer threads, **Mask personal details** covering follow-up prompts too, and device-local per-note
-thread persistence (`localStorage` `mykeep_deep_threads_v1` on Web, app-private
-`deep_insights_threads.json` on Android — zero Room DB / Google Drive sync schema changes) with
-automatic cleanup on Vault lock, sensitive lock, or permanent delete; builds on v1.66.2 web deploy
-blank-screen fix, v1.66.1 AI assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo reconstruction &
-unified multi-select Rich Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1 multiline checklist
-editing, and v1.64.0 Rich Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full
-headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.68.0** (1:1 Android & Web **Web Image Search** & **Append Any
+Capture Bar Item to an Existing Note**:
+(1) **Search web images** (`WebImageSearch.kt` / `WebImageSearchDialog.kt` ↔ `webImages.ts` /
+`WebImageDialog.tsx`, `new_web_images` in `testdata/commands.json`) from both the bottom capture bar
+and inside any open note's editor toolbar: zero-setup free search via **Openverse + Wikimedia
+Commons / Wikipedia**, optional real **Google Images** via a device-local **Serper.dev** BYOK key
+(encrypted in Android Keystore `WebImageKeyStore` / Web `localStorage`, never synced to Drive),
+plus **Open Google Images** shortcut and **Paste image (`Ctrl+V` / URL)**, multi-select numbered
+grid downloading offline `IMAGE` attachments synced via Google Drive;
+(2) **Sticky bottom-bar target switcher & searchable Existing Note Picker** (`CaptureAppend.kt` /
+`CaptureAppendDialogs.kt` ↔ `captureAppend.ts` / `CaptureAppendDialogs.tsx`): defaults to `New note`,
+pins any chosen existing note (`Adding to: <Note> · Change ×`) across captures until `×` is tapped,
+offers Text/Checklist mini-composers and **Add to existing note…** right inside capture dialogs
+(Sketch, Voice, Camera, Web Images, Scan, Place, WhatsApp), excludes Trash/locked/sensitive notes
+with an optional **Include archived** toggle, preserves cancel safety via explicit
+`throwawayCaptureNoteId`, records Version History + triggers Drive auto-sync, and immediately opens
+the note scrolled to the newly appended content; zero Room DB / Google Drive sync schema changes;
+builds on v1.67.0 Conversational Deeper Insights, v1.66.2 web deploy blank-screen fix, v1.66.1 AI
+assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo reconstruction & unified multi-select Rich
+Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1 multiline checklist editing, and v1.64.0 Rich
+Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full headless Android + Wear + Web +
+Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

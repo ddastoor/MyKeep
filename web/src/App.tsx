@@ -20,7 +20,10 @@ import { flattenTags } from './ui/pickers'
 import { newChecklistItem, noteColor, uuid, type Attachment, type NoteType } from './model'
 import { recognizeText } from './docText'
 import * as db from './db'
-import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, createPlaceNote, newNoteFromImages } from './ui/capture'
+import { ExpiryScreen, GooglePhotosDialog, PlaceDialog, QrReceiveScreen, WhatsAppImportDialog, appendImagesToNote, createPlaceNote, newNoteFromImages } from './ui/capture'
+import { ExistingNotePickerDialog, QuickAppendChecklistDialog, QuickAppendTextDialog } from './ui/CaptureAppendDialogs'
+import { appendTargetLabel } from './domain/captureAppend'
+import { isPrivate, type Note } from './model'
 import { parseMapsShare } from './domain/capture'
 import { useSearchEverywhere } from './ui/SearchEverywhere'
 import { commandsOnly, runCommand, type CommandHost } from './commands'
@@ -48,6 +51,7 @@ const HabitsScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ defa
 const MapScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.MapScreen })))
 const StatsScreen = lazyRetry(() => import('./ui/insights').then((m) => ({ default: m.StatsScreen })))
 const SpendingScreen = lazyRetry(() => import('./ui/SpendingScreen').then((m) => ({ default: m.SpendingScreen })))
+const WebImageDialog = lazyRetry(() => import('./ui/WebImageDialog').then((m) => ({ default: m.WebImageDialog })))
 
 const openJournalLazy = () => import('./ui/insights').then((m) => m.openJournal())
 const openRandomLazy = () => import('./ui/insights').then((m) => m.openRandom(store.displayNotes()))
@@ -74,8 +78,19 @@ export function App() {
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
   const [searchFocus, setSearchFocus] = useState(false)
-  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video'>(null)
+  const [capture, setCapture] = useState<null | 'drawing' | 'voice' | 'scan' | 'whatsapp' | 'place' | 'gphotos' | 'camera' | 'video' | 'webimages'>(null)
+  const [appendTargetId, setAppendTargetId] = useState<string | null>(null)
+  const [pickingTarget, setPickingTarget] = useState(false)
+  const [quickAppend, setQuickAppend] = useState<null | 'text' | 'checklist'>(null)
+  const [pendingExistingAction, setPendingExistingAction] = useState<null | { subtitle: string; run: (note: Note) => Promise<void> }>(null)
   const [overlay, setOverlay] = useState<null | 'switcher' | 'commands' | 'shortcuts'>(null)
+  const allDisplayNotes = store.useNotes()
+  const appendTargetNote = appendTargetId
+    ? allDisplayNotes.find((n) => n.id === appendTargetId && !n.isTrashed && !isPrivate(n)) ?? null
+    : null
+  useEffect(() => {
+    if (appendTargetId && !appendTargetNote) setAppendTargetId(null)
+  }, [appendTargetId, appendTargetNote])
   const imageInput = useRef<HTMLInputElement>(null)
   const ocrInput = useRef<HTMLInputElement>(null)
   const install = useInstall()
@@ -396,72 +411,291 @@ export function App() {
           {!NAV.some((n) => n.id === view) && view !== 'tag' && view !== 'qr' && <div className="empty"><h2>Page not found</h2><a href="#/notes">Back to notes</a></div>}
         </main>
         {(view === 'notes' || view === 'tag' || view === 'reminders') && (
-          <div className="capture" role="group" aria-label="Take a note">
-            <button type="button" className="take" data-testid="take-note" onClick={() => void newNote('TEXT')}>Take a note…</button>
-            <button type="button" className="icon-btn" aria-label="New checklist" title="New checklist (l)" data-testid="new-checklist" onClick={() => void newNote('CHECKLIST')}><Icon name="checkbox" /></button>
-            <button type="button" className="icon-btn" aria-label="New drawing note" title="New sketch" onClick={() => setCapture('drawing')}><Icon name="brush" /></button>
-            <button type="button" className="icon-btn" aria-label="New voice note" title="New voice note" onClick={() => setCapture('voice')}><Icon name="mic" /></button>
-            <button type="button" className="icon-btn capture-camera" aria-label="New note with camera" title="New note with camera (photo or video)" data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
-            <label className="icon-btn" title="New note with image" style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label="New note with image" onKeyDown={keyOpensFilePicker}>
-              <Icon name="image" />
-              <input type="file" accept="image/*" multiple hidden onChange={imagesPicked} />
-            </label>
-            <button type="button" className="fab" aria-label="Create new note" title="New note (c)" data-testid="fab" onClick={(e) => menu.open(e.currentTarget, [
-              { label: 'Text note', icon: 'text', onClick: () => void newNote('TEXT') },
-              { label: 'Checklist', icon: 'checkbox', onClick: () => void newNote('CHECKLIST') },
-              { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
-              { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
-              { label: 'Photo or video', icon: 'camera', testId: 'fab-camera', onClick: () => setCapture('camera') },
-              { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
-              { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
-              { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
-              { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
-              { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournalLazy() },
-              { label: 'New habit', icon: 'habit', onClick: () => go('habits') },
-              { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
-              { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
-              { label: 'Import a WhatsApp chat', icon: 'upload', testId: 'fab-whatsapp', onClick: () => setCapture('whatsapp') },
-            ])}><Icon name="add" size={28} /></button>
+          <div className="capture-dock" data-testid="capture-dock">
+            <div className="capture-target-bar" role="group" aria-label="Capture destination" data-testid="capture-target-bar">
+              {appendTargetNote ? (
+                <>
+                  <span className="capture-target-pill active" data-testid="capture-target-pill">
+                    <Icon name={appendTargetNote.noteType === 'CHECKLIST' ? 'checkbox' : 'text'} size={14} />
+                    <span>Adding to: <strong>{appendTargetLabel(appendTargetNote)}</strong></span>
+                  </span>
+                  <button type="button" className="btn text sm" data-testid="capture-target-change" onClick={() => setPickingTarget(true)}>Change</button>
+                  <button type="button" className="icon-btn sm" aria-label="Switch back to new note" title="Back to New note" data-testid="capture-target-clear" onClick={() => setAppendTargetId(null)}><Icon name="close" size={15} /></button>
+                </>
+              ) : (
+                <>
+                  <span className="capture-target-pill" data-testid="capture-target-new">New note</span>
+                  <button type="button" className="btn text sm" data-testid="capture-pick-existing" onClick={() => setPickingTarget(true)}>
+                    <Icon name="add" size={14} />Append to existing…
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="capture" role="group" aria-label="Take a note">
+              <button
+                type="button"
+                className="take"
+                data-testid="take-note"
+                onClick={() => (appendTargetNote ? setQuickAppend('text') : void newNote('TEXT'))}
+              >
+                {appendTargetNote ? `Append to ${appendTargetLabel(appendTargetNote)}…` : 'Take a note…'}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={appendTargetNote ? 'Append checklist items' : 'New checklist'}
+                title={appendTargetNote ? 'Add checklist items to note' : 'New checklist (l)'}
+                data-testid="new-checklist"
+                onClick={() => (appendTargetNote ? setQuickAppend('checklist') : void newNote('CHECKLIST'))}
+              ><Icon name="checkbox" /></button>
+              <button type="button" className="icon-btn" aria-label={appendTargetNote ? 'Append sketch' : 'New drawing note'} title={appendTargetNote ? 'Append sketch' : 'New sketch'} onClick={() => setCapture('drawing')}><Icon name="brush" /></button>
+              <button type="button" className="icon-btn" aria-label={appendTargetNote ? 'Append voice note' : 'New voice note'} title={appendTargetNote ? 'Append voice note' : 'New voice note'} onClick={() => setCapture('voice')}><Icon name="mic" /></button>
+              <button type="button" className="icon-btn capture-camera" aria-label={appendTargetNote ? 'Append camera photo or video' : 'New note with camera'} title={appendTargetNote ? 'Append photo or video' : 'New note with camera (photo or video)'} data-testid="new-camera-note" onClick={() => setCapture('camera')}><Icon name="camera" /></button>
+              <button type="button" className="icon-btn capture-webimg" aria-label="Search web images" title="Search web images" data-testid="new-web-images" onClick={() => setCapture('webimages')}><Icon name="image_search" /></button>
+              <label className="icon-btn" title={appendTargetNote ? 'Append image' : 'New note with image'} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={appendTargetNote ? 'Append image' : 'New note with image'} onKeyDown={keyOpensFilePicker}>
+                <Icon name="image" />
+                <input type="file" accept="image/*" multiple hidden onChange={imagesPicked} />
+              </label>
+              <button type="button" className="fab" aria-label="Create new note" title="New note (c)" data-testid="fab" onClick={(e) => menu.open(e.currentTarget, [
+                { label: appendTargetNote ? 'Append text' : 'Text note', icon: 'text', onClick: () => (appendTargetNote ? setQuickAppend('text') : void newNote('TEXT')) },
+                { label: appendTargetNote ? 'Append checklist items' : 'Checklist', icon: 'checkbox', onClick: () => (appendTargetNote ? setQuickAppend('checklist') : void newNote('CHECKLIST')) },
+                { label: 'Sketch', icon: 'brush', onClick: () => setCapture('drawing') },
+                { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
+                { label: 'Photo or video', icon: 'camera', testId: 'fab-camera', onClick: () => setCapture('camera') },
+                { label: 'Search web images', icon: 'image_search', testId: 'fab-web-images', onClick: () => setCapture('webimages') },
+                { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
+                { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
+                { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
+                { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
+                { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournalLazy() },
+                { label: 'New habit', icon: 'habit', onClick: () => go('habits') },
+                { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
+                { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
+                { label: 'Import a WhatsApp chat', icon: 'upload', testId: 'fab-whatsapp', onClick: () => setCapture('whatsapp') },
+              ])}><Icon name="add" size={28} /></button>
+            </div>
           </div>
         )}
       </div>
       <Suspense fallback={null}>
         {route.note && <NoteEditor id={route.note} dark={dark} onClose={closeNote} />}
-        {capture === 'drawing' && <DrawingDialog onClose={() => setCapture(null)} onSave={async (png, strokes) => {
-          const a: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
-          await db.putBlob(a.id, png)
-          setCapture(null)
-          await newNote('TEXT', { attachments: [a] }, false)
-        }} />}
-        {capture === 'voice' && <VoiceDialog onClose={() => setCapture(null)} onSave={async (blob, ms, transcript) => {
-          const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
-          await db.putBlob(a.id, blob)
-          setCapture(null)
-          await newNote('TEXT', { body: transcript, attachments: [a] }, false)
-        }} />}
-        {(capture === 'camera' || capture === 'video') && <CameraDialog initialMode={capture === 'video' ? 'video' : 'photo'} onClose={() => setCapture(null)} onSave={async (shot) => {
-          const isVideo = shot.kind === 'video'
-          const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
-          await db.putBlob(a.id, shot.blob)
-          setCapture(null)
-          await newNote('TEXT', { attachments: [a] }, false)
-        }} />}
-        {capture === 'scan' && <ScanDialog onClose={() => setCapture(null)} onSave={async (pages) => {
-          const atts: Attachment[] = []
-          for (const [i, b] of pages.entries()) {
-            const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
-            await db.putBlob(a.id, b)
-            atts.push(a)
-          }
-          setCapture(null)
-          const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-          await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
-          store.toast(pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`)
-        }} />}
-        {capture === 'whatsapp' && <WhatsAppImportDialog onClose={() => setCapture(null)} />}
-        {capture === 'place' && <PlaceDialog onClose={() => setCapture(null)} />}
-        {capture === 'gphotos' && <GooglePhotosDialog onClose={() => setCapture(null)} onFiles={async (files) => { const n = await newNoteFromImages(files); if (n) openNote(n.id) }} />}
+        {capture === 'drawing' && <DrawingDialog
+          onClose={() => setCapture(null)}
+          saveLabel={appendTargetNote ? `Add to ${appendTargetLabel(appendTargetNote)}` : 'Attach sketch'}
+          onSave={async (png, strokes) => {
+            const a: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
+            await db.putBlob(a.id, png)
+            setCapture(null)
+            if (appendTargetNote) await finishAppend(appendTargetNote.id, { attachments: [a], label: 'Appended sketch' }, 'Sketch added')
+            else await newNote('TEXT', { attachments: [a] }, false)
+          }}
+          onSaveToExisting={appendTargetNote ? undefined : (png, strokes) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: 'Pick the note to append this sketch to.',
+              run: async (target) => {
+                const a: Attachment = { id: uuid(), type: 'DRAWING', caption: `Sketch (${strokes} strokes)`, mimeType: 'image/png', durationMs: 0, createdAt: Date.now(), transcript: '' }
+                await db.putBlob(a.id, png)
+                await finishAppend(target.id, { attachments: [a], label: 'Appended sketch' }, 'Sketch added')
+              },
+            })
+          }}
+        />}
+        {capture === 'voice' && <VoiceDialog
+          onClose={() => setCapture(null)}
+          saveLabel={appendTargetNote ? `Add to ${appendTargetLabel(appendTargetNote)}` : 'Save voice note'}
+          onSave={async (blob, ms, transcript) => {
+            const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
+            await db.putBlob(a.id, blob)
+            setCapture(null)
+            if (appendTargetNote) await finishAppend(appendTargetNote.id, { attachments: [a], text: transcript, label: 'Appended voice note' }, 'Voice note added')
+            else await newNote('TEXT', { body: transcript, attachments: [a] }, false)
+          }}
+          onSaveToExisting={appendTargetNote ? undefined : (blob, ms, transcript) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: 'Pick the note to append this voice recording to.',
+              run: async (target) => {
+                const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
+                await db.putBlob(a.id, blob)
+                await finishAppend(target.id, { attachments: [a], text: transcript, label: 'Appended voice note' }, 'Voice note added')
+              },
+            })
+          }}
+        />}
+        {(capture === 'camera' || capture === 'video') && <CameraDialog
+          initialMode={capture === 'video' ? 'video' : 'photo'}
+          onClose={() => setCapture(null)}
+          onSave={async (shot) => {
+            const isVideo = shot.kind === 'video'
+            const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
+            await db.putBlob(a.id, shot.blob)
+            setCapture(null)
+            if (appendTargetNote) await finishAppend(appendTargetNote.id, { attachments: [a], label: isVideo ? 'Appended video' : 'Appended photo' }, isVideo ? 'Video added' : 'Photo added')
+            else await newNote('TEXT', { attachments: [a] }, false)
+          }}
+          onSaveToExisting={appendTargetNote ? undefined : (shot) => {
+            const isVideo = shot.kind === 'video'
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: isVideo ? 'Pick the note to append this video to.' : 'Pick the note to append this photo to.',
+              run: async (target) => {
+                const a: Attachment = { id: uuid(), type: isVideo ? 'VIDEO' : 'IMAGE', caption: isVideo ? 'Video' : 'Photo', mimeType: shot.blob.type || (isVideo ? 'video/webm' : 'image/jpeg'), durationMs: isVideo ? shot.durationMs : 0, createdAt: Date.now(), transcript: '' }
+                await db.putBlob(a.id, shot.blob)
+                await finishAppend(target.id, { attachments: [a], label: isVideo ? 'Appended video' : 'Appended photo' }, isVideo ? 'Video added' : 'Photo added')
+              },
+            })
+          }}
+        />}
+        {capture === 'webimages' && <WebImageDialog
+          onClose={() => setCapture(null)}
+          targetLabel={appendTargetNote ? appendTargetLabel(appendTargetNote) : null}
+          onAdd={async (images) => {
+            const atts = await saveSelectedWebImageBlobs(images)
+            setCapture(null)
+            if (!atts.length) return
+            const lbl = atts.length === 1 ? 'Added 1 web image' : `Added ${atts.length} web images`
+            if (appendTargetNote) await finishAppend(appendTargetNote.id, { attachments: atts, label: lbl }, lbl)
+            else {
+              await newNote('TEXT', { attachments: atts }, false)
+              store.toast(lbl)
+            }
+          }}
+          onAddToExisting={appendTargetNote ? undefined : (images) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: `Pick the note to append ${images.length === 1 ? 'this image' : `these ${images.length} images`} to.`,
+              run: async (target) => {
+                const atts = await saveSelectedWebImageBlobs(images)
+                if (!atts.length) return
+                const lbl = atts.length === 1 ? 'Added 1 web image' : `Added ${atts.length} web images`
+                await finishAppend(target.id, { attachments: atts, label: lbl }, lbl)
+              },
+            })
+          }}
+        />}
+        {capture === 'scan' && <ScanDialog
+          onClose={() => setCapture(null)}
+          onSave={async (pages) => {
+            const atts: Attachment[] = []
+            for (const [i, b] of pages.entries()) {
+              const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+              await db.putBlob(a.id, b)
+              atts.push(a)
+            }
+            setCapture(null)
+            const msg = pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`
+            if (appendTargetNote) {
+              await finishAppend(appendTargetNote.id, { attachments: atts, label: msg }, msg)
+            } else {
+              const stamp = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+              await newNote('TEXT', { title: `Scan · ${stamp}`, attachments: atts }, false)
+              store.toast(msg)
+            }
+          }}
+          onSaveToExisting={appendTargetNote ? undefined : (pages) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: `Pick the note to append ${pages.length === 1 ? 'this scanned page' : `these ${pages.length} scanned pages`} to.`,
+              run: async (target) => {
+                const atts: Attachment[] = []
+                for (const [i, b] of pages.entries()) {
+                  const a: Attachment = { id: uuid(), type: 'IMAGE', caption: `Scanned page ${i + 1}`, mimeType: b.type || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+                  await db.putBlob(a.id, b)
+                  atts.push(a)
+                }
+                const msg = pages.length === 1 ? 'Scanned 1 page' : `Scanned ${pages.length} pages`
+                await finishAppend(target.id, { attachments: atts, label: msg }, msg)
+              },
+            })
+          }}
+        />}
+        {capture === 'whatsapp' && <WhatsAppImportDialog
+          onClose={() => setCapture(null)}
+          targetNoteId={appendTargetNote?.id ?? null}
+          onSaveToExisting={appendTargetNote ? undefined : (payload) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: 'Pick the note to append this WhatsApp chat to.',
+              run: async (target) => {
+                await finishAppend(target.id, payload, 'WhatsApp chat appended')
+              },
+            })
+          }}
+        />}
+        {capture === 'place' && <PlaceDialog
+          onClose={() => setCapture(null)}
+          targetNoteId={appendTargetNote?.id ?? null}
+          onSaveToExisting={appendTargetNote ? undefined : (place) => {
+            setCapture(null)
+            setPendingExistingAction({
+              subtitle: 'Pick the note to append this place to.',
+              run: async (target) => {
+                await finishAppend(
+                  target.id,
+                  { place: { name: place.name, address: [place.address, place.url].filter(Boolean).join('\n'), lat: place.lat, lng: place.lng }, label: 'Added place from Google Maps' },
+                  'Place added',
+                )
+              },
+            })
+          }}
+        />}
+        {capture === 'gphotos' && <GooglePhotosDialog
+          onClose={() => setCapture(null)}
+          onFiles={async (files) => {
+            if (appendTargetNote) {
+              await appendImagesToNote(appendTargetNote.id, files, 'Added from Google Photos')
+              openNote(appendTargetNote.id, { scrollToBottom: true })
+            } else {
+              const n = await newNoteFromImages(files)
+              if (n) openNote(n.id)
+            }
+          }}
+        />}
       </Suspense>
+      {pickingTarget && (
+        <ExistingNotePickerDialog
+          title="Append captures to an existing note"
+          subtitle="Stays selected on the capture bar until you tap × to switch back to New note."
+          onClose={() => setPickingTarget(false)}
+          onPick={(n) => {
+            setAppendTargetId(n.id)
+            setPickingTarget(false)
+          }}
+        />
+      )}
+      {pendingExistingAction && (
+        <ExistingNotePickerDialog
+          title="Add to existing note"
+          subtitle={pendingExistingAction.subtitle}
+          onClose={() => setPendingExistingAction(null)}
+          onPick={(n) => {
+            const action = pendingExistingAction
+            setPendingExistingAction(null)
+            void action.run(n)
+          }}
+        />
+      )}
+      {quickAppend === 'text' && appendTargetNote && (
+        <QuickAppendTextDialog
+          note={appendTargetNote}
+          onClose={() => setQuickAppend(null)}
+          onAppend={async (text) => {
+            setQuickAppend(null)
+            await finishAppend(appendTargetNote.id, { text, label: 'Appended text' }, 'Added to note')
+          }}
+        />
+      )}
+      {quickAppend === 'checklist' && appendTargetNote && (
+        <QuickAppendChecklistDialog
+          note={appendTargetNote}
+          onClose={() => setQuickAppend(null)}
+          onAppend={async (items) => {
+            setQuickAppend(null)
+            await finishAppend(appendTargetNote.id, { checklistItems: items, label: 'Added checklist items' }, 'Checklist items added')
+          }}
+        />
+      )}
       {(overlay === 'switcher' || overlay === 'commands') && <QuickSwitcher initial={overlay === 'commands' ? '>' : ''} ai={aiConfigured} onRun={(id) => runCommand(id, commandHost)} onClose={() => setOverlay(null)} onCreate={(title) => void newNote('TEXT', { title })} />}
       {overlay === 'shortcuts' && <ShortcutsDialog onClose={() => setOverlay(null)} />}
       <ReminderAlerts />
@@ -474,22 +708,53 @@ export function App() {
     </div>
   )
 
-  /** New note with the images picked in a file chooser. */
+  /** Saves selected downloaded web images into IndexedDB and returns their Attachment metadata. */
+  async function saveSelectedWebImageBlobs(images: { blob: Blob; mimeType: string; caption: string }[]): Promise<Attachment[]> {
+    const atts: Attachment[] = []
+    for (const [i, img] of images.entries()) {
+      const prepared = await prepareImage(new File([img.blob], `web-${i}.jpg`, { type: img.mimeType || 'image/jpeg' }))
+      const a: Attachment = { id: uuid(), type: 'IMAGE', caption: img.caption || 'Web image', mimeType: prepared.type || img.mimeType || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+      await db.putBlob(a.id, prepared)
+      atts.push(a)
+    }
+    return atts
+  }
+
+  /** Appends to [noteId], toasts cleanly, and immediately opens the note scrolled to the bottom. */
+  async function finishAppend(
+    noteId: string,
+    payload: Parameters<typeof store.appendToNote>[1],
+    toastMsg: string,
+  ) {
+    const updated = await store.appendToNote(noteId, payload)
+    if (!updated) {
+      store.toast("Couldn't append to that note")
+      return
+    }
+    store.toast(toastMsg)
+    openNote(updated.id, { scrollToBottom: true })
+  }
+
+  /** New note (or append to pinned note) with the images picked in a file chooser. */
   async function imagesPicked(e: ChangeEvent<HTMLInputElement>) {
     const files = [...(e.target.files ?? [])]
     e.target.value = ''
     if (!files.length) return
     const atts: Attachment[] = []
-    for (const f of files) {
+    for (const [i, f] of files.entries()) {
       const b = await prepareImage(f)
-      const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now(), transcript: '' }
+      const a: Attachment = { id: uuid(), type: 'IMAGE', caption: f.name, mimeType: b.type, durationMs: 0, createdAt: Date.now() + i, transcript: '' }
       await db.putBlob(a.id, b)
       atts.push(a)
     }
-    void newNote('TEXT', { attachments: atts })
+    if (appendTargetNote) {
+      await finishAppend(appendTargetNote.id, { attachments: atts, label: atts.length === 1 ? 'Added 1 image' : `Added ${atts.length} images` }, atts.length === 1 ? 'Image added' : `${atts.length} images added`)
+    } else {
+      void newNote('TEXT', { attachments: atts })
+    }
   }
 
-  /** Text from photo (OCR): attaches the image and reads its text into a new note. */
+  /** Text from photo (OCR): attaches the image and reads its text into a new note (or pinned existing note). */
   async function ocrImagePicked(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
     e.target.value = ''
@@ -500,6 +765,14 @@ export function App() {
     await db.putBlob(a.id, b)
     let text = ''
     try { text = await recognizeText(b) } catch { /* attach photo even if OCR fails */ }
+    if (appendTargetNote) {
+      await finishAppend(
+        appendTargetNote.id,
+        { attachments: [a], text, label: 'Added text from photo' },
+        text ? 'Text from photo appended' : 'Photo appended (no readable text found)',
+      )
+      return
+    }
     await newNote('TEXT', { title: text ? 'Text from photo' : f.name, body: text, attachments: [a] }, false)
     store.toast(text ? 'Text copied from photo' : 'Photo saved (no readable text found)')
   }

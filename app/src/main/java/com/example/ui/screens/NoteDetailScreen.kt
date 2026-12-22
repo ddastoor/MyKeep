@@ -86,6 +86,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Alarm
@@ -215,6 +216,7 @@ import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.integrations.CrossAppSyncModule
 import com.example.ui.MyKeepViewModel
+import com.example.ui.saveWebImages
 import com.example.ui.components.MarkdownEntityReader
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.ViewerImage
@@ -272,6 +274,8 @@ fun NoteDetailScreen(
     onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit = { _, _ -> },
     /** Opens the AI assistant (after ✨ "Ask the assistant about this note"). */
     onOpenAiAssistant: () -> Unit = {},
+    /** When true, scrolls smoothly to the bottom once loaded (e.g. immediately after appending). */
+    scrollToBottom: Boolean = false,
 ) {
     val details by viewModel.repository.observeNote(noteId).collectAsStateWithLifecycle(initialValue = null)
     val vault by VaultSession.state.collectAsStateWithLifecycle()
@@ -297,6 +301,7 @@ fun NoteDetailScreen(
         modifier = modifier,
         onOpenNote = onOpenNote,
         onOpenAiAssistant = onOpenAiAssistant,
+        scrollToBottom = scrollToBottom,
     )
 }
 
@@ -313,6 +318,7 @@ private fun NoteDetailContent(
     modifier: Modifier,
     onOpenNote: (noteId: String, startInEditMode: Boolean) -> Unit,
     onOpenAiAssistant: () -> Unit,
+    scrollToBottom: Boolean,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -428,8 +434,18 @@ private fun NoteDetailContent(
     val allTagsForAi by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var aiSheet by remember { mutableStateOf<IntRange?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var showWebImageSearch by remember(noteId) { mutableStateOf(false) }
+    var didAutoScrollBottom by remember(noteId, scrollToBottom) { mutableStateOf(false) }
     var bodySelection by remember(noteId) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
     val bodyScroll = rememberScrollState()
+
+    LaunchedEffect(scrollToBottom, details?.note?.updatedAt, details?.attachments?.size) {
+        if (scrollToBottom && !didAutoScrollBottom && details != null) {
+            kotlinx.coroutines.delay(100L)
+            bodyScroll.animateScrollTo(bodyScroll.maxValue)
+            didAutoScrollBottom = true
+        }
+    }
 
     val sharedLists by viewModel.sharedLists.collectAsStateWithLifecycle()
     val transcribingIds by viewModel.transcribingAttachmentIds.collectAsStateWithLifecycle()
@@ -1489,6 +1505,15 @@ private fun NoteDetailContent(
                                 modifier = Modifier.testTag("dock_photo_button"),
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add image")
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitEdits(recordVersion = false)
+                                    showWebImageSearch = true
+                                },
+                                modifier = Modifier.testTag("dock_web_images_button"),
+                            ) {
+                                Icon(Icons.Default.ImageSearch, contentDescription = "Search web images")
                             }
                             Box {
                                 IconButton(
@@ -2611,6 +2636,18 @@ private fun NoteDetailContent(
                 }
             },
             modifier = Modifier.testTag("unsaved_changes_dialog"),
+        )
+    }
+
+    if (showWebImageSearch) {
+        com.example.ui.components.WebImageSearchDialog(
+            keyStore = viewModel.webImageKeys,
+            destDir = viewModel.attachmentsDir(),
+            onDismiss = { showWebImageSearch = false },
+            onAdd = { downloaded ->
+                showWebImageSearch = false
+                viewModel.saveWebImages(downloaded, targetNoteId = noteId)
+            },
         )
     }
 

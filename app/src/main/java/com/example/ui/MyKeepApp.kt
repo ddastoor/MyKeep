@@ -133,7 +133,7 @@ import kotlinx.coroutines.withContext
 
 object Routes {
     const val HOME = "home"
-    const val NOTE_DETAIL = "note/{noteId}?edit={edit}"
+    const val NOTE_DETAIL = "note/{noteId}?edit={edit}&bottom={bottom}"
     const val TAGS = "tags"
     const val TEMPLATES = "templates"
     const val TAKEOUT = "takeout"
@@ -169,8 +169,8 @@ object Routes {
 
     fun organise(tab: String? = null): String = if (tab == null) "organise" else "organise?tab=$tab"
 
-    fun noteDetail(noteId: String, startInEditMode: Boolean): String =
-        "note/$noteId?edit=$startInEditMode"
+    fun noteDetail(noteId: String, startInEditMode: Boolean, scrollToBottom: Boolean = false): String =
+        "note/$noteId?edit=$startInEditMode&bottom=$scrollToBottom"
 
     fun drawing(noteId: String): String = "drawing/$noteId"
     fun voice(noteId: String): String = "voice/$noteId"
@@ -204,19 +204,39 @@ fun MyKeepApp(
 
     val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
     val aiKeyState by viewModel.aiKeys.state.collectAsStateWithLifecycle()
+    val allNotesForSwitcher by viewModel.allNotes.collectAsStateWithLifecycle()
+    val allTagsForAppend by viewModel.repository.allTagsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var appendTargetId by remember { mutableStateOf<String?>(null) }
+    val appendTargetNote = remember(appendTargetId, allNotesForSwitcher) {
+        appendTargetId?.let { id -> allNotesForSwitcher.firstOrNull { it.note.id == id && !it.note.isTrashed && !it.note.isPrivate } }
+    }
+    LaunchedEffect(appendTargetId, appendTargetNote) {
+        if (appendTargetId != null && appendTargetNote == null) appendTargetId = null
+    }
+    var throwawayCaptureNoteId by remember { mutableStateOf<String?>(null) }
+    var showPickAppendTarget by remember { mutableStateOf(false) }
+    var quickAppendMode by remember { mutableStateOf<String?>(null) }
+    var showHomeWebImages by remember { mutableStateOf(false) }
+    var pendingMoveFromNoteId by remember { mutableStateOf<String?>(null) }
+    var pendingWebImagesForExisting by remember { mutableStateOf<List<com.example.capture.DownloadedWebImage>?>(null) }
+
     val launchHomeScanner = rememberDocumentScanner(
         onPages = { pages ->
+            val target = appendTargetNote?.note?.id
             scope.launch {
-                val id = viewModel.createNoteFromScan(pages)
+                val id = viewModel.createNoteFromScan(pages, targetNoteId = target)
                 withContext(Dispatchers.Main.immediate) {
-                    navController.navigate(Routes.noteDetail(id, startInEditMode = false))
+                    navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = target != null))
                 }
             }
         },
         onError = { viewModel.emitMessage(it) },
     )
-    val cameraNote = rememberCameraNoteActions(viewModel) { id ->
-        navController.navigate(Routes.noteDetail(id, startInEditMode = false)) { popUpTo(Routes.HOME) }
+    val cameraNote = rememberCameraNoteActions(
+        viewModel = viewModel,
+        targetNoteId = { appendTargetNote?.note?.id },
+    ) { id, wasAppend ->
+        navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = wasAppend)) { popUpTo(Routes.HOME) }
     }
     val templates by viewModel.templatesFlow.collectAsStateWithLifecycle()
     val syncLogs by viewModel.syncLogsFlow.collectAsStateWithLifecycle()
@@ -227,7 +247,6 @@ fun MyKeepApp(
     var showSwitcher by remember { mutableStateOf(false) }
     var switcherCommandsOnly by remember { mutableStateOf(false) }
     var showShortcuts by remember { mutableStateOf(false) }
-    val allNotesForSwitcher by viewModel.allNotes.collectAsStateWithLifecycle()
 
     val darkTheme = when (homeState.preferences.themeMode) {
         "LIGHT" -> false
@@ -358,10 +377,11 @@ fun MyKeepApp(
     // Text from photos: pick an image, read its text on the device, and open the new note.
     val pickPhotoForText = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            val target = appendTargetNote?.note?.id
             scope.launch {
-                val id = viewModel.captureTextFromPhoto(uri)
+                val id = viewModel.captureTextFromPhoto(uri, targetNoteId = target)
                 withContext(Dispatchers.Main.immediate) {
-                    navController.navigate(Routes.noteDetail(id, startInEditMode = false)) {
+                    navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = target != null)) {
                         popUpTo(Routes.HOME)
                     }
                 }
@@ -390,17 +410,20 @@ fun MyKeepApp(
      */
     fun cancelCapture(noteId: String) {
         scope.launch(Dispatchers.Main.immediate) {
-            // Only notes started from the Home capture bar are throwaway; a capture opened from an
-            // existing note's editor must never delete that note.
-            val startedFromHome = navController.previousBackStackEntry?.destination?.route == Routes.HOME
-            val details = viewModel.repository.getNoteOnce(noteId)
-            val isEmpty = startedFromHome && details != null &&
+            // Only notes explicitly created as a temporary shell for a Home capture are throwaway;
+            // a capture opened for an existing note (from editor OR Home's pinned target) must NEVER delete it.
+            val isThrowaway = noteId == throwawayCaptureNoteId
+            if (isThrowaway) throwawayCaptureNoteId = null
+            val details = if (isThrowaway) viewModel.repository.getNoteOnce(noteId) else null
+            val isEmpty = isThrowaway && details != null &&
                 details.attachments.isEmpty() &&
                 details.note.body.isBlank() &&
                 details.checklistItems.isEmpty()
             val popped = navController.popBackStack()
             if (isEmpty) {
                 viewModel.repository.deleteNotePermanently(noteId)
+            } else if (!isThrowaway && (!popped || navController.currentDestination?.route == Routes.HOME)) {
+                // Returning from a cancelled existing-note capture stays on Home.
             } else if (!popped || navController.currentDestination?.route == Routes.HOME) {
                 navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
             }
@@ -477,20 +500,35 @@ fun MyKeepApp(
         }
         override fun newNote(type: String) = createAndOpen(type)
         override fun sketch() {
+            val target = appendTargetNote?.note?.id
+            if (target != null) {
+                throwawayCaptureNoteId = null
+                navController.navigate(Routes.drawing(target))
+                return
+            }
             scope.launch {
                 val id = viewModel.createNewNote(title = "Sketch", noteType = NoteType.TEXT)
+                throwawayCaptureNoteId = id
                 withContext(Dispatchers.Main.immediate) { navController.navigate(Routes.drawing(id)) }
             }
         }
         override fun voice() {
+            val target = appendTargetNote?.note?.id
+            if (target != null) {
+                throwawayCaptureNoteId = null
+                navController.navigate(Routes.voice(target))
+                return
+            }
             scope.launch {
                 val id = viewModel.createNewNote(title = "Voice Note", noteType = NoteType.TEXT)
+                throwawayCaptureNoteId = id
                 withContext(Dispatchers.Main.immediate) { navController.navigate(Routes.voice(id)) }
             }
         }
         override fun camera() = cameraNote.takePhoto()
         override fun video() = cameraNote.recordVideo()
         override fun pickImages() = cameraNote.pickImages()
+        override fun webImages() { showHomeWebImages = true }
         override fun scan() = launchHomeScanner()
         override fun photoText() = launchPhotoTextPicker()
         override fun daily() = openDailyNote()
@@ -599,34 +637,56 @@ fun MyKeepApp(
                                 onNoteClick = ::openNoteRespectingVault,
                                 onNoteLongPress = viewModel::toggleNoteSelection,
                                 onCreateTextNote = {
-                                    scope.launch {
-                                        val id = viewModel.createNewNote(noteType = NoteType.TEXT)
-                                        withContext(Dispatchers.Main.immediate) {
-                                            navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                    if (appendTargetNote != null) {
+                                        quickAppendMode = "text"
+                                    } else {
+                                        scope.launch {
+                                            val id = viewModel.createNewNote(noteType = NoteType.TEXT)
+                                            withContext(Dispatchers.Main.immediate) {
+                                                navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                            }
                                         }
                                     }
                                 },
                                 onCreateChecklistNote = {
-                                    scope.launch {
-                                        val id = viewModel.createNewNote(noteType = NoteType.CHECKLIST)
-                                        withContext(Dispatchers.Main.immediate) {
-                                            navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                    if (appendTargetNote != null) {
+                                        quickAppendMode = "checklist"
+                                    } else {
+                                        scope.launch {
+                                            val id = viewModel.createNewNote(noteType = NoteType.CHECKLIST)
+                                            withContext(Dispatchers.Main.immediate) {
+                                                navController.navigate(Routes.noteDetail(id, startInEditMode = true))
+                                            }
                                         }
                                     }
                                 },
                                 onCreateDrawingNote = {
-                                    scope.launch {
-                                        val id = viewModel.createNewNote(title = "Sketch", noteType = NoteType.TEXT)
-                                        withContext(Dispatchers.Main.immediate) {
-                                            navController.navigate(Routes.drawing(id))
+                                    val target = appendTargetNote?.note?.id
+                                    if (target != null) {
+                                        throwawayCaptureNoteId = null
+                                        navController.navigate(Routes.drawing(target))
+                                    } else {
+                                        scope.launch {
+                                            val id = viewModel.createNewNote(title = "Sketch", noteType = NoteType.TEXT)
+                                            throwawayCaptureNoteId = id
+                                            withContext(Dispatchers.Main.immediate) {
+                                                navController.navigate(Routes.drawing(id))
+                                            }
                                         }
                                     }
                                 },
                                 onCreateVoiceNote = {
-                                    scope.launch {
-                                        val id = viewModel.createNewNote(title = "Voice Note", noteType = NoteType.TEXT)
-                                        withContext(Dispatchers.Main.immediate) {
-                                            navController.navigate(Routes.voice(id))
+                                    val target = appendTargetNote?.note?.id
+                                    if (target != null) {
+                                        throwawayCaptureNoteId = null
+                                        navController.navigate(Routes.voice(target))
+                                    } else {
+                                        scope.launch {
+                                            val id = viewModel.createNewNote(title = "Voice Note", noteType = NoteType.TEXT)
+                                            throwawayCaptureNoteId = id
+                                            withContext(Dispatchers.Main.immediate) {
+                                                navController.navigate(Routes.voice(id))
+                                            }
                                         }
                                     }
                                 },
@@ -635,6 +695,10 @@ fun MyKeepApp(
                                 onCameraPhotoNote = cameraNote.takePhoto,
                                 onCameraVideoNote = cameraNote.recordVideo,
                                 onImageNote = cameraNote.pickImages,
+                                onWebImageSearch = { showHomeWebImages = true },
+                                appendTargetNote = appendTargetNote,
+                                onPickAppendTarget = { showPickAppendTarget = true },
+                                onClearAppendTarget = { appendTargetId = null },
                                 onOpenDriveSync = { navController.navigate(Routes.SYNC) },
                                 onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
                                 onClearSelection = viewModel::clearSelection,
@@ -687,13 +751,16 @@ fun MyKeepApp(
                             arguments = listOf(
                                 navArgument("noteId") { type = NavType.StringType },
                                 navArgument("edit") { type = NavType.BoolType; defaultValue = false },
+                                navArgument("bottom") { type = NavType.BoolType; defaultValue = false },
                             )
                         ) { backStackEntry ->
                             val noteId = backStackEntry.arguments?.getString("noteId") ?: return@composable
                             val startEdit = backStackEntry.arguments?.getBoolean("edit") ?: false
+                            val scrollToBottom = backStackEntry.arguments?.getBoolean("bottom") ?: false
                             NoteDetailScreen(
                                 noteId = noteId,
                                 startInEditMode = startEdit,
+                                scrollToBottom = scrollToBottom,
                                 viewModel = viewModel,
                                 onNavigateBack = {
                                     scope.launch(Dispatchers.Main.immediate) {
@@ -1021,19 +1088,23 @@ fun MyKeepApp(
                             arguments = listOf(navArgument("noteId") { type = NavType.StringType })
                         ) { entry ->
                             val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            val isThrowaway = noteId == throwawayCaptureNoteId
                             BackHandler { cancelCapture(noteId) }
                             DrawingCanvasScreen(
                                 noteId = noteId,
                                 viewModel = viewModel,
                                 onDone = {
+                                    val wasAppend = !isThrowaway && navController.previousBackStackEntry?.destination?.route == Routes.HOME
+                                    if (isThrowaway) throwawayCaptureNoteId = null
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val popped = navController.popBackStack()
                                         if (!popped || navController.currentDestination?.route == Routes.HOME) {
-                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
+                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false, scrollToBottom = wasAppend))
                                         }
                                     }
                                 },
                                 onCancel = { cancelCapture(noteId) },
+                                onSaveToExisting = if (isThrowaway) ({ pendingMoveFromNoteId = noteId }) else null,
                             )
                         }
 
@@ -1042,21 +1113,139 @@ fun MyKeepApp(
                             arguments = listOf(navArgument("noteId") { type = NavType.StringType })
                         ) { entry ->
                             val noteId = entry.arguments?.getString("noteId") ?: return@composable
+                            val isThrowaway = noteId == throwawayCaptureNoteId
                             BackHandler { cancelCapture(noteId) }
                             VoiceNoteScreen(
                                 noteId = noteId,
                                 viewModel = viewModel,
                                 onDone = {
+                                    val wasAppend = !isThrowaway && navController.previousBackStackEntry?.destination?.route == Routes.HOME
+                                    if (isThrowaway) throwawayCaptureNoteId = null
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val popped = navController.popBackStack()
                                         if (!popped || navController.currentDestination?.route == Routes.HOME) {
-                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false))
+                                            navController.navigate(Routes.noteDetail(noteId, startInEditMode = false, scrollToBottom = wasAppend))
                                         }
                                     }
                                 },
                                 onCancel = { cancelCapture(noteId) },
+                                onSaveToExisting = if (isThrowaway) ({ pendingMoveFromNoteId = noteId }) else null,
                             )
                         }
+                    }
+
+                    if (showPickAppendTarget) {
+                        com.example.ui.components.ExistingNotePickerDialog(
+                            notes = allNotesForSwitcher,
+                            tags = allTagsForAppend,
+                            title = "Append captures to an existing note",
+                            subtitle = "Stays selected on the capture bar until you tap × to switch back to New note.",
+                            onPick = { picked ->
+                                appendTargetId = picked.note.id
+                                showPickAppendTarget = false
+                            },
+                            onDismiss = { showPickAppendTarget = false },
+                        )
+                    }
+                    if (quickAppendMode == "text" && appendTargetNote != null) {
+                        com.example.ui.components.QuickAppendTextDialog(
+                            target = appendTargetNote,
+                            onDismiss = { quickAppendMode = null },
+                            onAppend = { text ->
+                                val id = appendTargetNote.note.id
+                                quickAppendMode = null
+                                scope.launch {
+                                    val updatedId = viewModel.appendTextToExistingNote(id, text)
+                                    if (updatedId != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(updatedId, startInEditMode = false, scrollToBottom = true))
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (quickAppendMode == "checklist" && appendTargetNote != null) {
+                        com.example.ui.components.QuickAppendChecklistDialog(
+                            target = appendTargetNote,
+                            onDismiss = { quickAppendMode = null },
+                            onAppend = { items ->
+                                val id = appendTargetNote.note.id
+                                quickAppendMode = null
+                                scope.launch {
+                                    val updatedId = viewModel.appendChecklistItemsToExistingNote(id, items)
+                                    if (updatedId != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(updatedId, startInEditMode = false, scrollToBottom = true))
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (showHomeWebImages) {
+                        val target = appendTargetNote
+                        com.example.ui.components.WebImageSearchDialog(
+                            keyStore = viewModel.webImageKeys,
+                            destDir = viewModel.attachmentsDir(),
+                            targetLabel = target?.let { com.example.domain.CaptureAppend.targetLabel(it) },
+                            onDismiss = { showHomeWebImages = false },
+                            onAdd = { downloaded ->
+                                showHomeWebImages = false
+                                val savedId = viewModel.saveWebImages(downloaded, targetNoteId = target?.note?.id)
+                                if (savedId != null) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = target != null))
+                                    }
+                                }
+                            },
+                            onAddToExisting = if (target == null) ({ downloaded ->
+                                showHomeWebImages = false
+                                pendingWebImagesForExisting = downloaded
+                            }) else null,
+                        )
+                    }
+                    pendingWebImagesForExisting?.let { pendingImgs ->
+                        com.example.ui.components.ExistingNotePickerDialog(
+                            notes = allNotesForSwitcher,
+                            tags = allTagsForAppend,
+                            title = "Add to existing note",
+                            subtitle = "Pick the note to append ${if (pendingImgs.size == 1) "this web image" else "these ${pendingImgs.size} web images"} to.",
+                            onDismiss = { pendingWebImagesForExisting = null },
+                            onPick = { picked ->
+                                pendingWebImagesForExisting = null
+                                scope.launch {
+                                    val savedId = viewModel.saveWebImages(pendingImgs, targetNoteId = picked.note.id)
+                                    if (savedId != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = true))
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    pendingMoveFromNoteId?.let { srcId ->
+                        com.example.ui.components.ExistingNotePickerDialog(
+                            notes = allNotesForSwitcher.filter { it.note.id != srcId },
+                            tags = allTagsForAppend,
+                            title = "Add to existing note",
+                            subtitle = "Pick the note to append this capture to.",
+                            onDismiss = { pendingMoveFromNoteId = null },
+                            onPick = { picked ->
+                                pendingMoveFromNoteId = null
+                                throwawayCaptureNoteId = null
+                                scope.launch {
+                                    val dstId = viewModel.moveCapturedToExistingNote(srcId, picked.note.id)
+                                    if (dstId != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            navController.popBackStack()
+                                            navController.navigate(Routes.noteDetail(dstId, startInEditMode = false, scrollToBottom = true))
+                                        }
+                                    }
+                                }
+                            },
+                        )
                     }
 
                     briefingText?.let { text ->
