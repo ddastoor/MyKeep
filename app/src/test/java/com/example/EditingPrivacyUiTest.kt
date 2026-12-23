@@ -154,8 +154,8 @@ class EditingPrivacyUiTest {
         composeRule.onNodeWithTag("find_input").performTextInput("cat")
         composeRule.onNodeWithTag("replace_input").performTextInput("dog")
         composeRule.waitForIdle()
-        // Title "Cat" counts too: case-insensitive by default.
-        composeRule.onNodeWithTag("find_count").assertTextEquals("3")
+        // Title "Cat" counts too: case-insensitive by default (shows active match position / total).
+        composeRule.onNodeWithTag("find_count").assertTextEquals("1 / 3")
         clickTag("replace_all")
         clickTag("mode_toggle_read")
         val saved = idleUntil({ repository.getNoteOnce(id)!!.note }) { it.body.contains("dog") }

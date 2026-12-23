@@ -598,7 +598,17 @@ fun MyKeepApp(
         }
     }
 
+    val noteTypography = remember(homeState.preferences.noteFontScale, homeState.preferences.noteFontWeight) {
+        com.example.ui.theme.NoteTypographyPrefs(
+            fontScale = homeState.preferences.noteFontScale,
+            fontWeight = homeState.preferences.noteFontWeight,
+        )
+    }
+
     MyKeepTheme(darkTheme = darkTheme) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalNoteTypography provides noteTypography,
+        ) {
         // Organising and list power features: trash heads-up, quick add, Gmail label, screenshots, live links.
         com.example.power.PowerBackgroundEffects(
             viewModel = viewModel,
@@ -724,6 +734,15 @@ fun MyKeepApp(
                                 onRunCommand = { id ->
                                     viewModel.setSearchQuery("")
                                     runCommand(id)
+                                },
+                                onPullToSync = {
+                                    if (homeState.preferences.signedInEmail != null) {
+                                        viewModel.triggerDriveSyncNow()
+                                    } else {
+                                        viewModel.emitMessage("Sign in to Google Drive to sync", "Sync") {
+                                            navController.navigate(Routes.SYNC)
+                                        }
+                                    }
                                 },
                                 onSelectAll = viewModel::selectAllVisible,
                                 onBulkReminder = viewModel::bulkSetReminder,
@@ -992,6 +1011,8 @@ fun MyKeepApp(
                                     )
                                 },
                                 onSetThemeMode = viewModel::setThemeMode,
+                                onSetNoteFontScale = { viewModel.updateEditorPrefs(noteFontScale = it) },
+                                onSetNoteFontWeight = { viewModel.updateEditorPrefs(noteFontWeight = it) },
                                 onSetClipboardCatcher = viewModel::setClipboardCatcherEnabled,
                                 onSetLinkPreviews = viewModel::setLinkPreviewsEnabled,
                                 onSetGrabImageText = viewModel::setGrabImageTextOnShare,
@@ -1499,6 +1520,7 @@ fun MyKeepApp(
                 },
                 onDismiss = { pendingLockedNote = null },
             )
+        }
         }
         }
     }

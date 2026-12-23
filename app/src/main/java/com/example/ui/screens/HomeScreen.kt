@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package com.example.ui.screens
 
@@ -128,16 +131,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.ui.theme.LocalNoteTypography
+import com.example.ui.theme.withNoteTypography
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.Modifier
@@ -227,6 +234,7 @@ fun HomeScreen(
     onMoveSelected: ((Int) -> Unit)? = null,
     aiConfigured: Boolean = false,
     onRunCommand: (String) -> Unit = {},
+    onPullToSync: (() -> Unit)? = null,
 ) {
     val isDark = LocalIsDarkTheme.current
     var searchFocused by remember { mutableStateOf(false) }
@@ -250,7 +258,19 @@ fun HomeScreen(
     var showBulkMergeDialog by remember { mutableStateOf(false) }
     var showBulkTagDialog by remember { mutableStateOf(false) }
     var showColorFilterStrip by remember { mutableStateOf(false) }
-    val inSelectionMode = uiState.selectedNoteIds.isNotEmpty()
+    var selectToMergeMode by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.filter.section) { selectToMergeMode = false }
+    val inSelectionMode = uiState.selectedNoteIds.isNotEmpty() || selectToMergeMode
+    var pullRequested by remember { mutableStateOf(false) }
+    val isDriveSyncing = uiState.driveSyncStatus is DriveSyncStatus.Syncing
+    LaunchedEffect(pullRequested, isDriveSyncing) {
+        if (pullRequested && !isDriveSyncing) {
+            kotlinx.coroutines.delay(250)
+            if (uiState.driveSyncStatus !is DriveSyncStatus.Syncing) pullRequested = false
+        }
+    }
+    val pullSyncEligible = !inSelectionMode &&
+        uiState.filter.section in setOf(NavSection.NOTES, NavSection.REMINDERS, NavSection.ARCHIVE)
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
@@ -278,7 +298,10 @@ fun HomeScreen(
                     MultiSelectBar(
                         count = uiState.selectedNoteIds.size,
                         isArchiveSection = uiState.filter.section == NavSection.ARCHIVE,
-                        onClear = onClearSelection,
+                        onClear = {
+                            selectToMergeMode = false
+                            onClearSelection()
+                        },
                         onPin = onBulkPin,
                         onColor = { showBulkColorDialog = true },
                         onTag = { showBulkTagDialog = true },
@@ -463,6 +486,22 @@ fun HomeScreen(
                             label = { Text(if (uiState.filter.customOrder) "My order" else "Recent first", maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             modifier = Modifier.testTag("sort_custom_chip"),
+                        )
+                    }
+                    if (uiState.filter.section != NavSection.TRASH && (uiState.pinnedNotes.size + uiState.otherNotes.size) >= 2) {
+                        FilterChip(
+                            selected = selectToMergeMode,
+                            onClick = {
+                                if (selectToMergeMode) {
+                                    selectToMergeMode = false
+                                    onClearSelection()
+                                } else {
+                                    selectToMergeMode = true
+                                }
+                            },
+                            label = { Text("Select to merge", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("home_select_merge_chip"),
                         )
                     }
                     NoteTypeFilter.entries.forEach { typeFilter ->
@@ -802,6 +841,7 @@ fun HomeScreen(
     ) { innerPadding ->
         val allVisibleEmpty = uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty()
 
+        val mainContent: @Composable () -> Unit = {
         if (allVisibleEmpty) {
             EmptyNotesState(
                 section = uiState.filter.section,
@@ -809,14 +849,12 @@ fun HomeScreen(
                 onCreateTextNote = onCreateTextNote,
                 onOpenTakeoutImport = onOpenTakeoutImport,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                    .fillMaxSize(),
             )
         } else {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
             ) {
                 // Columns follow the available width *and* the user's font scale, so large text gets
                 // fewer, wider cards instead of one word per line.
@@ -851,6 +889,7 @@ fun HomeScreen(
                                     modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
+                                    inSelectionMode = inSelectionMode,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
                                     inTrash = uiState.filter.section == NavSection.TRASH,
                                     hidePreview = uiState.preferences.hidePreviews,
@@ -875,10 +914,11 @@ fun HomeScreen(
                                 modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
+                                inSelectionMode = inSelectionMode,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
                                 inTrash = uiState.filter.section == NavSection.TRASH,
-                                    hidePreview = uiState.preferences.hidePreviews,
-                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
+                                hidePreview = uiState.preferences.hidePreviews,
+                                syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                 onClick = {
                                     if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                 },
@@ -911,6 +951,7 @@ fun HomeScreen(
                                     modifier = Modifier.animateItem(),
                                     tagBreadcrumbs = uiState.tagBreadcrumbs,
                                     isSelected = details.note.id in uiState.selectedNoteIds,
+                                    inSelectionMode = inSelectionMode,
                                     vaultUnlocked = uiState.vaultSessionUnlocked,
                                     inTrash = uiState.filter.section == NavSection.TRASH,
                                     hidePreview = uiState.preferences.hidePreviews,
@@ -935,10 +976,11 @@ fun HomeScreen(
                                 modifier = Modifier.animateItem(),
                                 tagBreadcrumbs = uiState.tagBreadcrumbs,
                                 isSelected = details.note.id in uiState.selectedNoteIds,
+                                inSelectionMode = inSelectionMode,
                                 vaultUnlocked = uiState.vaultSessionUnlocked,
                                 inTrash = uiState.filter.section == NavSection.TRASH,
-                                    hidePreview = uiState.preferences.hidePreviews,
-                                    syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
+                                hidePreview = uiState.preferences.hidePreviews,
+                                syncState = noteSyncState(details.note.isDirty, uiState.driveSyncStatus),
                                 onClick = {
                                     if (inSelectionMode) onNoteLongPress(details.note.id) else onNoteClick(details)
                                 },
@@ -949,6 +991,34 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+        }
+
+        val pullAction = onPullToSync
+        if (pullSyncEligible && pullAction != null) {
+            PullToRefreshBox(
+                isRefreshing = isDriveSyncing || pullRequested,
+                onRefresh = {
+                    if (uiState.preferences.signedInEmail != null) {
+                        pullRequested = true
+                    }
+                    pullAction()
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .testTag("home_pull_refresh"),
+            ) {
+                mainContent()
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                mainContent()
             }
         }
     }
@@ -978,6 +1048,7 @@ fun HomeScreen(
             defaultTitle = selected.firstOrNull { it.note.title.isNotBlank() }?.note?.title ?: "Merged note",
             onMerge = { title, keepOriginals ->
                 showBulkMergeDialog = false
+                selectToMergeMode = false
                 onBulkMerge(title, keepOriginals)
             },
             onDismiss = { showBulkMergeDialog = false },
@@ -1209,7 +1280,11 @@ private fun MultiSelectBar(
             // One line only: with large text or narrow screens the label shortens to just the
             // number instead of wrapping a letter per line.
             Text(
-                text = if (isTextCramped(440)) "$count" else "$count selected",
+                text = when {
+                    count == 0 -> if (isTextCramped(440)) "Pick 2+" else "Tap 2+ notes to merge"
+                    isTextCramped(440) -> "$count"
+                    else -> "$count selected"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 softWrap = false,
@@ -1219,13 +1294,18 @@ private fun MultiSelectBar(
                     .padding(start = 4.dp)
                     .testTag("multi_select_count"),
             )
-            IconButton(onClick = onPin, modifier = Modifier.testTag("bulk_pin_button")) {
+            if (count >= 2) {
+                IconButton(onClick = onMerge, modifier = Modifier.testTag("multi_select_merge_button")) {
+                    Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = "Merge selected notes", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            IconButton(onClick = onPin, enabled = count > 0, modifier = Modifier.testTag("bulk_pin_button")) {
                 Icon(Icons.Default.PushPin, contentDescription = "Pin selected")
             }
-            IconButton(onClick = onColor, modifier = Modifier.testTag("bulk_color_button")) {
+            IconButton(onClick = onColor, enabled = count > 0, modifier = Modifier.testTag("bulk_color_button")) {
                 Icon(Icons.Default.Palette, contentDescription = "Color selected")
             }
-            IconButton(onClick = onArchive, modifier = Modifier.testTag("bulk_archive_button")) {
+            IconButton(onClick = onArchive, enabled = count > 0, modifier = Modifier.testTag("bulk_archive_button")) {
                 Icon(
                     if (isArchiveSection) Icons.Default.Unarchive else Icons.Default.Archive,
                     contentDescription = if (isArchiveSection) "Unarchive selected" else "Archive selected",
@@ -1341,11 +1421,13 @@ private fun EditorialNoteCard(
     onLongClick: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
+    inSelectionMode: Boolean = false,
     hidePreview: Boolean = false,
     syncState: com.example.domain.NoteSyncState? = null,
     modifier: Modifier = Modifier,
 ) {
     val isDark = LocalIsDarkTheme.current
+    val noteTypo = LocalNoteTypography.current
     // Note colors by rule: notes left in the default color take the first matching rule's color.
     val colorRules by com.example.power.PowerPrefs.get(androidx.compose.ui.platform.LocalContext.current).colorRules.collectAsState()
     val tint = NoteColorTint.fromKey(remember(details, colorRules) { com.example.domain.ColorRule.effectiveColor(details, colorRules) })
@@ -1410,16 +1492,27 @@ private fun EditorialNoteCard(
                 }
             }
 
-            // Title row with pin / lock indicator
+            // Title row with selection checkbox & pin / lock indicator
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                if (inSelectionMode) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(20.dp)
+                            .testTag("note_card_checkbox_${details.note.id}"),
+                    )
+                }
                 if (details.note.title.isNotBlank() || hidePreview) {
                     Text(
                         text = details.note.title.ifBlank { "Untitled" },
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp),
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp).withNoteTypography(noteTypo),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1527,7 +1620,7 @@ private fun EditorialNoteCard(
                                 text = item.text,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
-                                ),
+                                ).withNoteTypography(noteTypo),
                                 color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1546,7 +1639,7 @@ private fun EditorialNoteCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = details.note.body,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.withNoteTypography(noteTypo),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,

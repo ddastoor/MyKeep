@@ -27,7 +27,7 @@
     { "id": "go_templates", "title": "Templates", "group": "Go to", "keywords": ["from a template", "new note from a template", "snippets", "reusable text"] },
     { "id": "go_vault", "title": "Private vault", "group": "Go to", "keywords": ["vault", "locked notes", "pin", "secret"] },
     { "id": "go_sync", "title": "Google Drive sync", "group": "Go to", "keywords": ["sync", "backup", "drive", "sign in"] },
-    { "id": "go_duplicates", "title": "Duplicates & merges", "group": "Go to", "keywords": ["duplicates", "merge"] },
+    { "id": "go_duplicates", "title": "Duplicates & merges", "group": "Go to", "keywords": ["duplicates", "merge", "pick notes", "select notes to merge"] },
     { "id": "go_timeline", "title": "Timeline", "group": "Go to", "keywords": ["history", "by date", "on this day"] },
     { "id": "go_tasks", "title": "Open tasks", "group": "Go to", "keywords": ["tasks", "to-do", "todo", "inbox", "unchecked", "checklist items"] },
     { "id": "go_dashboard", "title": "Dashboard", "group": "Go to", "keywords": ["overview", "insights"] },
@@ -48,7 +48,7 @@
     { "id": "go_expiry", "title": "Capture & expiry", "group": "Go to", "keywords": ["expiry tracker", "expiry", "best before", "warranty"] },
     { "id": "go_ai", "title": "AI assistant", "group": "Go to", "keywords": ["ai", "add an ai key", "chat", "assistant"], "shortcut": { "web": "Ctrl+J", "android": "Ctrl+J" } },
     { "id": "go_ask", "title": "Ask MyKeep", "group": "Go to", "keywords": ["ask", "question", "answer from my notes"] },
-    { "id": "go_settings", "title": "Settings", "group": "Go to", "keywords": ["preferences", "options", "writing & privacy"] },
+    { "id": "go_settings", "title": "Settings", "group": "Go to", "keywords": ["preferences", "options", "writing & privacy", "font size", "bold", "text size", "typography"] },
     { "id": "go_connect", "title": "Connected apps", "group": "Go to", "keywords": ["integrations", "other apps"], "platforms": ["android"] },
     { "id": "go_meeting_notes", "title": "Meeting notes from Calendar", "group": "Go to", "keywords": ["meeting", "meeting notes", "calendar events"] },
 

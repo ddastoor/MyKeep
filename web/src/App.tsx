@@ -69,11 +69,26 @@ function useTheme(): boolean {
   return dark
 }
 
+function useNoteTypography() {
+  const scale = store.useStore((s) => s.settings.noteFontScale)
+  const weight = store.useStore((s) => s.settings.noteFontWeight)
+  useEffect(() => {
+    const s = store.clampNoteFontScale(scale)
+    const w = store.clampNoteFontWeight(weight)
+    const strong = Math.min(800, w + 200)
+    const root = document.documentElement.style
+    root.setProperty('--note-font-scale', String(s))
+    root.setProperty('--note-font-weight', String(w))
+    root.setProperty('--note-strong-weight', String(strong))
+  }, [scale, weight])
+}
+
 export function App() {
   const ready = store.useStore((s) => s.ready)
   const needsSignIn = store.useStore((s) => !s.settings.signInPromptDone && !s.account.email) && !drive.hasValidToken()
   const route = useRoute()
   const dark = useTheme()
+  useNoteTypography()
   const wide = useMediaQuery('(min-width: 840px)')
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')

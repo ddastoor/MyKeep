@@ -48,6 +48,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -104,6 +105,8 @@ fun LinkingBodyField(
     currentNoteTitle: String = "",
     /** Checklist item texts in the same note, so notes linked there aren't offered again. */
     checklistTexts: List<String> = emptyList(),
+    /** Optional visual transformation (e.g., in-note find highlights). */
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     var field by rememberSyncedFieldValue(value)
     if (onSelectionChange != null) {
@@ -153,6 +156,7 @@ fun LinkingBodyField(
                 field = newValue
                 if (textChanged) onValueChange(newValue.text)
             },
+            visualTransformation = visualTransformation,
             label = label,
             placeholder = placeholder,
             minLines = minLines,

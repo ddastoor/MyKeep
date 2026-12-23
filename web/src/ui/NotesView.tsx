@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
 import * as store from '../store'
 import { NOTE_COLORS, hasLocation, isPrivate, newNote, noteColor, uuid, type Note } from '../model'
 import { DATE_RANGES, inDateRange, suggestSearchName, type DateRange, type SavedSearch } from '../domain/timeSavers'
@@ -50,7 +50,12 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
   const [date, setDate] = useState<DateRange>('any')
   const [tagFilter, setTagFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [pickMode, setPickMode] = useState(false)
+  const [pullDist, setPullDist] = useState(0)
+  const pullDistRef = useRef(0)
+  const pullStartY = useRef<number | null>(null)
   const [dialog, setDialog] = useState<'color' | 'tags' | 'empty' | 'merge' | 'reminder' | 'save-search' | null>(null)
+  useEffect(() => { setPickMode(false) }, [mode])
   const [searchName, setSearchName] = useState('')
   const menu = useMenu()
   const scopeTag = tagId ?? tagFilter
@@ -96,10 +101,10 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
   // A tag view has its own pinned notes (pinned in that tag); everywhere else uses the main pin.
   const pinned = mode === 'tag' && tagId ? visible.filter((n) => isPinnedInTag(n, tagId)) : mode === 'notes' ? visible.filter((n) => n.isPinned) : []
   const others = visible.filter((n) => !pinned.includes(n))
-  const selecting = selected.size > 0
+  const selecting = selected.size > 0 || pickMode
   const toggleSelect = (n: Note) => setSelected((prev) => { const x = new Set(prev); if (x.has(n.id)) x.delete(n.id); else x.add(n.id); return x })
   const ids = [...selected]
-  const clear = () => setSelected(new Set())
+  const clear = () => { setSelected(new Set()); setPickMode(false) }
   const openFor = (n: Note) => openNote(n.id)
   const storedById = new Map(s.stored.map((n) => [n.id, n]))
   const group = (n: Note) => (pinned.includes(n) ? pinned : others)
@@ -174,27 +179,81 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
     return () => window.removeEventListener('keydown', k)
   })
 
+  const pullEnabled = !selecting && !dragId && (mode === 'notes' || mode === 'reminders' || mode === 'archive' || mode === 'tag')
+  const PULL_THRESHOLD = 56
+  const atScrollTop = () => {
+    const main = document.querySelector<HTMLElement>('.main')
+    return (main ? main.scrollTop : 0) <= 1 && window.scrollY <= 1
+  }
+  const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (!pullEnabled || e.touches.length !== 1 || !atScrollTop()) { pullStartY.current = null; return }
+    pullStartY.current = e.touches[0].clientY
+  }
+  const onTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (pullStartY.current == null || !pullEnabled || e.touches.length !== 1) return
+    const dy = e.touches[0].clientY - pullStartY.current
+    if (dy <= 0 || !atScrollTop()) { pullDistRef.current = 0; setPullDist(0); return }
+    const dist = Math.min(76, Math.round(dy * 0.55))
+    pullDistRef.current = dist
+    setPullDist(dist)
+  }
+  const onTouchEnd = () => {
+    if (pullStartY.current == null) return
+    pullStartY.current = null
+    const triggered = pullDistRef.current >= PULL_THRESHOLD
+    pullDistRef.current = 0
+    setPullDist(0)
+    if (!triggered) return
+    if (connected) {
+      void drive.syncNow()
+    } else {
+      store.toast('Sign in to Google Drive to sync', { label: 'Sync', run: () => { location.hash = '#/sync' } })
+    }
+  }
+
   return (
-    <div className={selecting ? 'selecting' : ''}>
+    <div
+      className={selecting ? 'selecting' : ''}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={() => { pullStartY.current = null; pullDistRef.current = 0; setPullDist(0) }}
+    >
+      {(pullDist > 12 || (pullEnabled && s.sync.kind === 'syncing')) && (
+        <div
+          className={`pull-sync-pill${pullDist >= PULL_THRESHOLD || s.sync.kind === 'syncing' ? ' ready' : ''}`}
+          role="status"
+          data-testid="pull-sync-indicator"
+          style={pullDist > 12 ? { transform: `translateY(${Math.min(10, Math.round((pullDist - 12) / 6))}px)` } : undefined}
+        >
+          <Icon name="sync" size={16} />
+          <span>{s.sync.kind === 'syncing' ? 'Syncing…' : pullDist >= PULL_THRESHOLD ? 'Release to sync' : 'Pull down to sync'}</span>
+        </div>
+      )}
       {mode === 'notes' && !query && !selecting && <OnThisDayCard />}
       {selecting && (
         <div className="selbar" data-testid="selection-bar">
           <button type="button" className="icon-btn" aria-label="Cancel selection" onClick={clear}><Icon name="close" /></button>
-          <span className="count">{selected.size} selected</span>
+          <span className="count">{selected.size ? `${selected.size} selected` : 'Tap 2+ notes to merge'}</span>
           {mode === 'trash' ? (
             <>
-              <button type="button" className="icon-btn" aria-label="Restore" title="Restore" onClick={() => { store.setFlags(ids, { isTrashed: false }); clear() }}><Icon name="restore" /></button>
-              <button type="button" className="icon-btn" aria-label="Delete forever" title="Delete forever" onClick={() => { store.deleteForever(ids); clear() }}><Icon name="delete_forever" /></button>
+              <button type="button" className="icon-btn" aria-label="Restore" title="Restore" disabled={!ids.length} onClick={() => { store.setFlags(ids, { isTrashed: false }); clear() }}><Icon name="restore" /></button>
+              <button type="button" className="icon-btn" aria-label="Delete forever" title="Delete forever" disabled={!ids.length} onClick={() => { store.deleteForever(ids); clear() }}><Icon name="delete_forever" /></button>
             </>
           ) : (
             <>
-              <button type="button" className="icon-btn" aria-label={allPinned ? 'Unpin selected' : mode === 'tag' ? 'Pin selected in this tag' : 'Pin selected'} title={allPinned ? 'Unpin' : mode === 'tag' ? 'Pin in this tag' : 'Pin'} data-testid="bulk-pin"
+              {ids.length >= 2 && (
+                <button type="button" className="btn primary sm" data-testid="selbar-merge" onClick={() => setDialog('merge')}>
+                  <Icon name="merge" size={16} /><span>Merge</span>
+                </button>
+              )}
+              <button type="button" className="icon-btn" aria-label={allPinned ? 'Unpin selected' : mode === 'tag' ? 'Pin selected in this tag' : 'Pin selected'} title={allPinned ? 'Unpin' : mode === 'tag' ? 'Pin in this tag' : 'Pin'} disabled={!ids.length} data-testid="bulk-pin"
                 onClick={() => { void pinSelected(); clear() }}><Icon name={allPinned ? 'pin' : 'pin_outline'} /></button>
-              <button type="button" className="icon-btn" aria-label="Color selected" title="Color" onClick={() => setDialog('color')}><Icon name="palette" /></button>
-              <button type="button" className="icon-btn" aria-label="Tag selected" title="Tags" onClick={() => setDialog('tags')}><Icon name="label" /></button>
-              <button type="button" className="icon-btn" aria-label={mode === 'archive' ? 'Unarchive selected' : 'Archive selected'} title="Archive"
+              <button type="button" className="icon-btn" aria-label="Color selected" title="Color" disabled={!ids.length} onClick={() => setDialog('color')}><Icon name="palette" /></button>
+              <button type="button" className="icon-btn" aria-label="Tag selected" title="Tags" disabled={!ids.length} onClick={() => setDialog('tags')}><Icon name="label" /></button>
+              <button type="button" className="icon-btn" aria-label={mode === 'archive' ? 'Unarchive selected' : 'Archive selected'} title="Archive" disabled={!ids.length}
                 onClick={() => { store.archiveNotes(ids, mode !== 'archive'); clear() }}><Icon name={mode === 'archive' ? 'unarchive' : 'archive'} /></button>
-              <button type="button" className="icon-btn" aria-label="Move selected to Trash" title="Trash" onClick={() => { store.trashNotes(ids); clear() }}><Icon name="delete" /></button>
+              <button type="button" className="icon-btn" aria-label="Move selected to Trash" title="Trash" disabled={!ids.length} onClick={() => { store.trashNotes(ids); clear() }}><Icon name="delete" /></button>
               {custom && ids.length === 1 && <>
                 <button type="button" className="icon-btn" aria-label="Move earlier" title="Move earlier" data-testid="move-earlier" onClick={() => void moveSelected(-1)}>↑</button>
                 <button type="button" className="icon-btn" aria-label="Move later" title="Move later" data-testid="move-later" onClick={() => void moveSelected(1)}>↓</button>
@@ -239,6 +298,17 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
             { label: 'Custom order (drag notes, or select one and use the arrows)', testId: 'sort-custom', onClick: () => void prefsStore.updatePrefs({ sortMode: 'custom' }) },
           ])}>
             <Icon name="sort" size={16} />{custom ? 'Custom order' : 'Last edited'}
+          </button>
+        )}
+        {mode !== 'trash' && visible.length >= 2 && (
+          <button
+            type="button"
+            className={`chip${pickMode ? ' selected' : ''}`}
+            aria-pressed={pickMode}
+            data-testid="home-select-merge"
+            onClick={() => { if (pickMode) clear(); else setPickMode(true) }}
+          >
+            <Icon name="merge" size={16} />Select to merge
           </button>
         )}
         <button type="button" className={`chip${color ? ' selected' : ''}`} data-testid="color-filter" onClick={(e) => menu.open(e.currentTarget, [

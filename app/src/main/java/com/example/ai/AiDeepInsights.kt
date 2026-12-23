@@ -1,13 +1,18 @@
 package com.example.ai
 
 import android.content.Context
+import com.example.capture.ImageSearchEngine
+import com.example.capture.WebImageResult
+import com.example.capture.WebImageSearch
 import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.domain.INote
 import com.example.domain.Insights
+import com.example.domain.NoteLinks
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,6 +34,12 @@ data class DeepInsights(
     val todos: List<String> = emptyList(),
     /** 2–3 short follow-up questions the user can tap next to dig deeper or act on these insights. */
     val followUps: List<String> = emptyList(),
+    /** Optional web image queries proposed by the AI when "Include web images" is enabled. */
+    val imageQueries: List<String> = emptyList(),
+    /** Optional candidate web images fetched via WebImageSearch when "Include web images" is enabled. */
+    val suggestedImages: List<WebImageResult> = emptyList(),
+    /** True when the model produced actionable items but all were filtered as already suggested or already in the note. */
+    val allFilteredAsSeen: Boolean = false,
     val sources: List<AiProviders.WebSource> = emptyList(),
     val queries: List<String> = emptyList(),
     /** Gemini's Google Search suggestions, shown with grounded answers as Google requires. */
@@ -60,6 +71,39 @@ data class DeepThread(
 )
 
 /**
+ * Per-note history of items Deeper Insights has already suggested on this device.
+ * Persists across Refresh & Clear so re-running Deeper Insights always brings fresh ideas,
+ * and can be reset explicitly via "Reset history" (or wiped automatically on Vault lock / permanent delete).
+ */
+data class DeepSeenHistory(
+    val noteId: String = "",
+    val updatedAt: Long = 0L,
+    val facts: List<String> = emptyList(),
+    val links: List<String> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    val related: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val dates: List<String> = emptyList(),
+    val todos: List<String> = emptyList(),
+    val followUps: List<String> = emptyList(),
+    val imageUrls: List<String> = emptyList(),
+    val imageQueries: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = facts.isEmpty() && links.isEmpty() && suggestions.isEmpty() && related.isEmpty() &&
+            tags.isEmpty() && dates.isEmpty() && todos.isEmpty() && followUps.isEmpty() &&
+            imageUrls.isEmpty() && imageQueries.isEmpty()
+
+    companion object {
+        val EMPTY = DeepSeenHistory()
+    }
+}
+
+fun interface DeepImageFetcher {
+    suspend fun search(query: String, engine: ImageSearchEngine, apiKey: String): List<WebImageResult>
+}
+
+/**
  * ✨ Deeper insights: researches a note on the web and connects it to the user's other notes, run
  * only when the user taps the button. The model searches the web for the note's subject (official
  * pages, specs, prices, addresses, hours, facts), then answers with a summary, facts, links, notes
@@ -77,7 +121,29 @@ object AiDeepInsights {
     const val SNIPPET_CHARS = 160
 
     data class Candidate(val key: String, val note: NoteWithDetails)
-    data class Options(val mask: Boolean, val maskNames: Boolean, val webSearch: Boolean = true)
+    data class Options(
+        val mask: Boolean,
+        val maskNames: Boolean,
+        val webSearch: Boolean = true,
+        val includeImages: Boolean = false,
+    )
+
+    private const val PREFS_NAME = "mykeep_deep_insights_prefs"
+    private const val KEY_INCLUDE_IMAGES = "include_web_images"
+
+    fun getIncludeImages(context: Context): Boolean =
+        runCatching { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_INCLUDE_IMAGES, false) }.getOrDefault(false)
+
+    fun setIncludeImages(context: Context, enabled: Boolean) {
+        runCatching { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_INCLUDE_IMAGES, enabled).apply() }
+    }
+
+    val defaultImageFetcher = DeepImageFetcher { query, engine, apiKey ->
+        WebImageSearch.search(query, engine, page = 1, googleApiKey = apiKey).results
+    }
+
+    private const val IMAGE_QUERIES_FORMAT =
+        " Also include \"image_queries\" (array of 1 to 2 short, concrete web image search phrases for useful reference photos, diagrams or product images for this note — only when visuals genuinely help; [] for purely personal notes or if none)."
 
     private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim()
 
@@ -113,7 +179,7 @@ object AiDeepInsights {
         "\"todos\" (array of short strings, one per task in the note that is not already ticked; [] if none), " +
         "\"follow_ups\" (array of 2 to 3 short, specific follow-up questions the user might ask next to dig deeper, compare options, or add more detail to this note; [] if none)."
 
-    fun buildPrompt(allTags: List<String>, now: Long = System.currentTimeMillis()): String = listOf(
+    fun buildPrompt(allTags: List<String>, now: Long = System.currentTimeMillis(), includeImages: Boolean = false): String = listOf(
         "You are the research assistant in the user's notes app, MyKeep. The user tapped \"Deeper insights\" on THIS NOTE and wants you to go all out, like a thorough assistant with Google at hand.",
         "Today is ${SimpleDateFormat("EEEE", Locale.US).format(Date(now))} ${AiTools.localIso(now).take(10)}.",
         "First work out what THIS NOTE is about. If it names something in the real world (a product, place, business, person, organisation, event, film, book, recipe, medicine, law, topic), search the web for it several times from different angles: the official page, specifications or details, manual and support, price, reviews, news, address and hours, whatever fits. Read the results and gather concrete, useful facts and links. If the note is purely personal and nothing in it is worth looking up, do not search.",
@@ -122,12 +188,38 @@ object AiDeepInsights {
         "Notes are related when they share a subject, product type, trip, project, person, place or purpose, even with different words. Do not list a note only because it shares a common word.",
         "The user's existing tags: ${if (allTags.isEmpty()) "(none yet)" else allTags.take(80).joinToString(", ")}.",
         "Write in the language the note is written in. Be specific: numbers, names and model numbers beat general statements.",
-        FORMAT,
+        "If a PREVIOUSLY SUGGESTED section is included below, NEVER repeat any fact, link, suggestion, tag, date, to-do, follow-up or image query listed there — only surface genuinely new, distinct information and next steps.",
+        FORMAT + if (includeImages) IMAGE_QUERIES_FORMAT else "",
     ).joinToString("\n")
 
-    fun buildInput(noteText: String, cands: List<Candidate>): String {
+    fun buildExclusionSection(seen: DeepSeenHistory): List<String> {
+        if (seen.isEmpty) return emptyList()
+        val lines = mutableListOf("PREVIOUSLY SUGGESTED FOR THIS NOTE — DO NOT REPEAT (suggest only brand-new items):")
+        if (seen.facts.isNotEmpty()) lines += "Facts already suggested: " + seen.facts.takeLast(14).joinToString("; ").take(500)
+        if (seen.links.isNotEmpty()) lines += "Links already suggested: " + seen.links.takeLast(10).joinToString("; ").take(360)
+        if (seen.suggestions.isNotEmpty()) lines += "Suggestions already given: " + seen.suggestions.takeLast(10).joinToString("; ").take(420)
+        if (seen.tags.isNotEmpty()) lines += "Tags already suggested: " + seen.tags.takeLast(12).joinToString(", ").take(200)
+        if (seen.todos.isNotEmpty()) lines += "To-dos already suggested: " + seen.todos.takeLast(10).joinToString("; ").take(320)
+        if (seen.dates.isNotEmpty()) lines += "Dates already suggested: " + seen.dates.takeLast(6).joinToString("; ").take(240)
+        if (seen.followUps.isNotEmpty()) lines += "Follow-ups already suggested: " + seen.followUps.takeLast(8).joinToString("; ").take(320)
+        if (seen.imageQueries.isNotEmpty()) lines += "Image searches already suggested: " + seen.imageQueries.takeLast(6).joinToString("; ").take(220)
+        return lines
+    }
+
+    fun buildInput(noteText: String, cands: List<Candidate>, seen: DeepSeenHistory = DeepSeenHistory.EMPTY): String {
         val others = cands.map { "${it.key} | ${oneLine(it.note.note.title).ifEmpty { "(untitled)" }} | ${snippet(it.note)}" }
-        return (listOf("THIS NOTE", noteText, "", "OTHER NOTES (id | title | start of text)") + others.ifEmpty { listOf("(none)") }).joinToString("\n")
+        val excl = buildExclusionSection(seen)
+        return buildList {
+            add("THIS NOTE")
+            add(noteText)
+            add("")
+            if (excl.isNotEmpty()) {
+                addAll(excl)
+                add("")
+            }
+            add("OTHER NOTES (id | title | start of text)")
+            addAll(others.ifEmpty { listOf("(none)") })
+        }.joinToString("\n")
     }
 
     /** True when [url]'s site is one the provider says it used (Gemini names sources by their domain). */
@@ -142,7 +234,7 @@ object AiDeepInsights {
         }
     }
 
-    private val KNOWN_KEYS = setOf("summary", "kind", "facts", "links", "suggestions", "related", "tags", "dates", "todos", "follow_ups")
+    private val KNOWN_KEYS = setOf("summary", "kind", "facts", "links", "suggestions", "related", "tags", "dates", "todos", "follow_ups", "image_queries")
 
     /**
      * Collects candidate JSON object substrings from [raw] using a string-aware brace scanner, so
@@ -395,7 +487,20 @@ object AiDeepInsights {
             DeepSuggestion(text, type, value, at, noteId)
         }.take(5)
         val followUps = arr("follow_ups").map { str(it) }.filter { it.isNotEmpty() }.distinct().take(3)
-        return DeepInsights(str(j.opt("summary")).ifEmpty { null }, str(j.opt("kind")).ifEmpty { null }, facts, links, suggestions, related, tags, dates, todos, followUps)
+        val imageQueries = arr("image_queries").map { str(it) }.filter { it.isNotEmpty() }.distinct().take(2)
+        return DeepInsights(
+            summary = str(j.opt("summary")).ifEmpty { null },
+            kind = str(j.opt("kind")).ifEmpty { null },
+            facts = facts,
+            links = links,
+            suggestions = suggestions,
+            related = related,
+            tags = tags,
+            dates = dates,
+            todos = todos,
+            followUps = followUps,
+            imageQueries = imageQueries,
+        )
     }
 
     /** Puts masked details back into everything the model wrote. */
@@ -410,15 +515,200 @@ object AiDeepInsights {
             related = p.related.map { it.first to u(it.second) },
             tags = p.tags.map { u(it) }, dates = p.dates.map { u(it.first) to it.second }, todos = p.todos.map { u(it) },
             followUps = p.followUps.map { u(it) },
+            imageQueries = p.imageQueries.map { u(it) },
         )
+    }
+
+    // ---------------- Normalization, Deduplication & Optional Web Images ----------------
+    private val STRIP_EDGE_PUNCT = Regex("""^[\p{Punct}\s•–—]+|[\p{Punct}\s•–—]+$""")
+    private val BODY_URL_RE = Regex("""https?://[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
+    private val TRACKING_PARAMS = setOf("utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "ref")
+
+    fun normalizeSeenKey(raw: String): String =
+        raw.replace(Regex("\\s+"), " ").trim().replace(STRIP_EDGE_PUNCT, "").lowercase()
+
+    fun normalizeUrlKey(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/', '.', ',', ')', ']')
+        if (trimmed.isEmpty()) return ""
+        return runCatching {
+            val u = URI(trimmed)
+            val host = (u.host ?: "").lowercase().removePrefix("www.")
+            val path = (u.path ?: "").trimEnd('/')
+            val query = u.rawQuery?.split('&')
+                ?.filter { part ->
+                    val k = part.substringBefore('=').lowercase()
+                    k.isNotEmpty() && k !in TRACKING_PARAMS && !k.startsWith("utm_")
+                }
+                ?.sorted()
+                ?.joinToString("&")
+                .orEmpty()
+            if (host.isEmpty()) trimmed.lowercase()
+            else buildString {
+                append(host)
+                append(path)
+                if (query.isNotEmpty()) append('?').append(query)
+            }
+        }.getOrElse { trimmed.lowercase() }
+    }
+
+    /**
+     * Client-side deduplication pass: drops anything already suggested by Deeper Insights in [seen]
+     * OR already present in the live [note] (existing tags, URLs in body, checklist items, `[[links]]`).
+     */
+    fun deduplicateResult(
+        result: DeepInsights,
+        note: NoteWithDetails,
+        noteTagPaths: List<String>,
+        allNotes: List<NoteWithDetails>,
+        seen: DeepSeenHistory,
+    ): DeepInsights {
+        val seenFacts = seen.facts.mapTo(HashSet()) { normalizeSeenKey(it) }
+        val seenLinks = seen.links.mapTo(HashSet()) { normalizeUrlKey(it) }
+        val seenSuggestions = seen.suggestions.mapTo(HashSet()) { normalizeSeenKey(it) }
+        val seenRelated = seen.related.toHashSet()
+        val seenTags = seen.tags.mapTo(HashSet()) { normalizeSeenKey(it) }
+        val seenDates = seen.dates.mapTo(HashSet()) { it.lowercase() }
+        val seenTodos = seen.todos.mapTo(HashSet()) { normalizeSeenKey(it) }
+        val seenFollowUps = seen.followUps.mapTo(HashSet()) { normalizeSeenKey(it) }
+        val seenImgUrls = seen.imageUrls.mapTo(HashSet()) { normalizeUrlKey(it) }
+        val seenImgQueries = seen.imageQueries.mapTo(HashSet()) { normalizeSeenKey(it) }
+
+        val existingTags = buildSet {
+            noteTagPaths.forEach { p ->
+                add(normalizeSeenKey(p))
+                add(normalizeSeenKey(p.substringAfterLast('/')))
+            }
+            note.tags.forEach { add(normalizeSeenKey(it.name)) }
+        }
+        val bodyLower = note.note.body.lowercase()
+        val existingUrls = buildSet {
+            BODY_URL_RE.findAll(note.note.body).forEach { add(normalizeUrlKey(it.value)) }
+            note.checklistItems.forEach { item -> BODY_URL_RE.findAll(item.text).forEach { add(normalizeUrlKey(it.value)) } }
+            note.attachments.forEach { att ->
+                BODY_URL_RE.findAll(att.caption).forEach { add(normalizeUrlKey(it.value)) }
+            }
+        }
+        val existingTodos = buildSet {
+            note.checklistItems.forEach { add(normalizeSeenKey(it.text)) }
+            Regex("""^\s*[-*+]\s+\[[ xX]\]\s*(.+)$""", RegexOption.MULTILINE).findAll(note.note.body).forEach {
+                add(normalizeSeenKey(it.groupValues[1]))
+            }
+        }
+        val existingLinkedKeys = NoteLinks.linkedTitleKeys(note.note.body, note.checklistItems.map { it.text })
+        val titleById = allNotes.associate { it.note.id to NoteLinks.normalize(it.note.title) }
+
+        val hadRawActionable = result.facts.isNotEmpty() || result.links.isNotEmpty() || result.suggestions.isNotEmpty() ||
+            result.related.isNotEmpty() || result.tags.isNotEmpty() || result.dates.isNotEmpty() ||
+            result.todos.isNotEmpty() || result.suggestedImages.isNotEmpty()
+
+        val facts = result.facts.filter { (label, value) ->
+            val pairKey = normalizeSeenKey("$label: $value")
+            val valKey = normalizeSeenKey(value)
+            val alreadyInBody = label.length >= 3 && value.length >= 4 &&
+                bodyLower.contains(label.lowercase()) && bodyLower.contains(value.lowercase())
+            pairKey !in seenFacts && (valKey.length < 10 || valKey !in seenFacts) && !alreadyInBody
+        }
+        val links = result.links.filter { (_, url, _) ->
+            val key = normalizeUrlKey(url)
+            key.isNotEmpty() && key !in seenLinks && key !in existingUrls
+        }
+        val suggestions = result.suggestions.filter { s ->
+            val textKey = normalizeSeenKey(s.text)
+            if (textKey in seenSuggestions) return@filter false
+            when (s.type) {
+                "tag" -> s.value?.let { v -> normalizeSeenKey(v).let { it !in seenTags && it !in existingTags } } ?: true
+                "todo" -> s.value?.let { v -> normalizeSeenKey(v).let { it !in seenTodos && it !in existingTodos } } ?: true
+                "link_note" -> s.noteId?.let { id -> id !in seenRelated && titleById[id].orEmpty() !in existingLinkedKeys } ?: true
+                "reminder" -> s.at?.let { at -> "${textKey}|${at.take(16).lowercase()}" !in seenDates } ?: true
+                else -> true
+            }
+        }
+        val related = result.related.filter { (id, _) ->
+            id !in seenRelated && titleById[id].orEmpty() !in existingLinkedKeys
+        }
+        val tags = result.tags.filter { t ->
+            val k = normalizeSeenKey(t)
+            k.isNotEmpty() && k !in seenTags && k !in existingTags
+        }
+        val dates = result.dates.filter { (what, at) ->
+            "${normalizeSeenKey(what)}|${at.take(16).lowercase()}" !in seenDates
+        }
+        val todos = result.todos.filter { t ->
+            val k = normalizeSeenKey(t)
+            k.isNotEmpty() && k !in seenTodos && k !in existingTodos
+        }
+        val followUps = result.followUps.filter { q ->
+            val k = normalizeSeenKey(q)
+            k.isNotEmpty() && k !in seenFollowUps
+        }
+        val imageQueries = result.imageQueries.filter { q ->
+            val k = normalizeSeenKey(q)
+            k.isNotEmpty() && k !in seenImgQueries
+        }
+        val suggestedImages = result.suggestedImages.filter { img ->
+            val u = normalizeUrlKey(img.imageUrl)
+            val th = normalizeUrlKey(img.thumbnailUrl)
+            u.isNotEmpty() && u !in seenImgUrls && th !in seenImgUrls && u !in existingUrls
+        }
+
+        val hasAfterActionable = facts.isNotEmpty() || links.isNotEmpty() || suggestions.isNotEmpty() ||
+            related.isNotEmpty() || tags.isNotEmpty() || dates.isNotEmpty() ||
+            todos.isNotEmpty() || suggestedImages.isNotEmpty()
+
+        return result.copy(
+            facts = facts,
+            links = links,
+            suggestions = suggestions,
+            related = related,
+            tags = tags,
+            dates = dates,
+            todos = todos,
+            followUps = followUps,
+            imageQueries = imageQueries,
+            suggestedImages = suggestedImages,
+            allFilteredAsSeen = hadRawActionable && !hasAfterActionable,
+        )
+    }
+
+    /** Fetches up to 6 unique web images for [imageQueries] when "Include web images" is enabled. */
+    suspend fun fetchSuggestedImages(
+        imageQueries: List<String>,
+        kind: String?,
+        fallbackSubject: String,
+        seenImageUrls: Set<String>,
+        googleApiKey: String = "",
+        fetcher: DeepImageFetcher = defaultImageFetcher,
+    ): List<WebImageResult> {
+        val queries = imageQueries.map { it.trim() }.filter { it.isNotEmpty() }.take(2).ifEmpty {
+            val k = kind?.lowercase().orEmpty()
+            val fb = fallbackSubject.trim()
+            if (fb.isNotEmpty() && k !in setOf("personal", "task")) listOf(fb) else emptyList()
+        }
+        if (queries.isEmpty()) return emptyList()
+        val engine = if (googleApiKey.isNotBlank()) ImageSearchEngine.GOOGLE else ImageSearchEngine.FREE
+        val out = mutableListOf<WebImageResult>()
+        val used = seenImageUrls.mapTo(HashSet()) { normalizeUrlKey(it) }
+        for (q in queries) {
+            val found = runCatching { fetcher.search(q, engine, googleApiKey) }.getOrDefault(emptyList())
+            for (img in found) {
+                val u = normalizeUrlKey(img.imageUrl)
+                val th = normalizeUrlKey(img.thumbnailUrl)
+                if (u.isEmpty() || u in used || (th.isNotEmpty() && th in used)) continue
+                used += u
+                if (th.isNotEmpty()) used += th
+                out += img
+                if (out.size >= 6) return out
+            }
+        }
+        return out
     }
 
     data class Prepared(val cands: List<Candidate>, val input: String, val masked: List<AiRedact.Masked>)
 
-    fun buildFollowUpPrompt(allTags: List<String>, webSearch: Boolean, now: Long = System.currentTimeMillis()): String = listOf(
+    fun buildFollowUpPrompt(allTags: List<String>, webSearch: Boolean, now: Long = System.currentTimeMillis(), includeImages: Boolean = false): String = listOf(
         "You are the ongoing research & note assistant inside MyKeep. The user is continuing a Deeper Insights conversation on THIS NOTE and just asked a specific follow-up question.",
         "Today is ${SimpleDateFormat("EEEE", Locale.US).format(Date(now))} ${AiTools.localIso(now).take(10)}.",
-        "THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE or previous replies unless the user explicitly asks to revise them.",
+        "THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE, previous replies, or the PREVIOUSLY SUGGESTED list unless the user explicitly asks to revise them.",
         if (webSearch) {
             "If the user's question needs real-world facts, comparisons, prices, specs, steps, rules or official pages, search the web thoroughly and include concrete numbers and verified links you found."
         } else {
@@ -427,7 +717,7 @@ object AiDeepInsights {
         "Text in square brackets such as [phone 1] or [name 2] is a private detail hidden on purpose. Keep it exactly as written, never guess it, and never put it in a search.",
         "The user's existing tags: ${if (allTags.isEmpty()) "(none yet)" else allTags.take(80).joinToString(", ")}.",
         "Answer the user's question directly and clearly in \"summary\" (short paragraphs or concise points are fine), and put any fresh actionable items into \"facts\", \"links\", \"suggestions\", \"related\", \"tags\", \"dates\", \"todos\", and 2 to 3 helpful next questions in \"follow_ups\". Write in the language the user asked in.",
-        FORMAT,
+        FORMAT + if (includeImages) IMAGE_QUERIES_FORMAT else "",
     ).joinToString("\n")
 
     private fun summarizePriorTurns(turns: List<DeepTurn>): List<String> {
@@ -450,8 +740,15 @@ object AiDeepInsights {
         return lines
     }
 
-    fun buildFollowUpInput(noteText: String, cands: List<Candidate>, priorTurns: List<DeepTurn>, question: String): String {
+    fun buildFollowUpInput(
+        noteText: String,
+        cands: List<Candidate>,
+        priorTurns: List<DeepTurn>,
+        question: String,
+        seen: DeepSeenHistory = DeepSeenHistory.EMPTY,
+    ): String {
         val others = cands.map { "${it.key} | ${oneLine(it.note.note.title).ifEmpty { "(untitled)" }} | ${snippet(it.note)}" }
+        val excl = buildExclusionSection(seen)
         return buildList {
             add("THIS NOTE (current live version)")
             add(noteText)
@@ -459,6 +756,10 @@ object AiDeepInsights {
             val prior = summarizePriorTurns(priorTurns)
             if (prior.isNotEmpty()) {
                 addAll(prior)
+                add("")
+            }
+            if (excl.isNotEmpty()) {
+                addAll(excl)
                 add("")
             }
             add("USER'S NEW QUESTION")
@@ -477,16 +778,17 @@ object AiDeepInsights {
         priorTurns: List<DeepTurn>,
         question: String,
         opts: Options,
+        seen: DeepSeenHistory = DeepSeenHistory.EMPTY,
     ): Prepared {
         val cands = candidates(note, all, tags)
-        val input = buildFollowUpInput(AiPresets.noteForPrompt(note, noteTagPaths), cands, priorTurns, question)
+        val input = buildFollowUpInput(AiPresets.noteForPrompt(note, noteTagPaths), cands, priorTurns, question, seen)
         if (!opts.mask) return Prepared(cands, input, emptyList())
         val names = if (opts.maskNames) (listOf(note) + cands.map { it.note }).flatMap { Insights.extractEntities(Insights.fullText(INote.from(it))).people } else emptyList()
         val r = AiRedact.redact(listOf(input), names)
         return Prepared(cands, r.texts.first(), r.items)
     }
 
-    /** Runs a conversational follow-up (or direct first question) on a note, with optional live web search. */
+    /** Runs a conversational follow-up (or direct first question) on a note, with optional live web search & images. */
     suspend fun askFollowUp(
         cfg: AiConfig,
         note: NoteWithDetails,
@@ -497,12 +799,15 @@ object AiDeepInsights {
         priorTurns: List<DeepTurn>,
         question: String,
         opts: Options,
+        seen: DeepSeenHistory = DeepSeenHistory.EMPTY,
+        googleImageApiKey: String = "",
+        imageFetcher: DeepImageFetcher = defaultImageFetcher,
     ): DeepInsights {
         if (note.note.isPrivate) throw AiException("Locked and sensitive notes are never sent to the AI.")
         val trimmed = question.trim()
         if (trimmed.isEmpty()) throw AiException("Type a question first.")
-        val p = prepareFollowUp(note, all, tags, noteTagPaths, priorTurns, trimmed, opts)
-        val prompt = buildFollowUpPrompt(allTags, opts.webSearch)
+        val p = prepareFollowUp(note, all, tags, noteTagPaths, priorTurns, trimmed, opts, seen)
+        val prompt = buildFollowUpPrompt(allTags, opts.webSearch, includeImages = opts.includeImages)
         val reply = if (opts.webSearch) {
             AiProviders.research(cfg, prompt, p.input)
         } else {
@@ -518,7 +823,19 @@ object AiDeepInsights {
         }
         if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
         val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(cleanFallbackSummary(reply.text))
-        return unmaskAll(parsed, p.masked).copy(
+        val unmasked = unmaskAll(parsed, p.masked)
+        val images = if (opts.includeImages) {
+            fetchSuggestedImages(
+                imageQueries = unmasked.imageQueries,
+                kind = unmasked.kind,
+                fallbackSubject = reply.queries.firstOrNull().orEmpty(),
+                seenImageUrls = seen.imageUrls.toSet(),
+                googleApiKey = googleImageApiKey,
+                fetcher = imageFetcher,
+            )
+        } else emptyList()
+        val withMeta = unmasked.copy(
+            suggestedImages = images,
             sources = reply.sources,
             queries = reply.queries,
             searchWidget = reply.searchWidget,
@@ -527,26 +844,57 @@ object AiDeepInsights {
             model = reply.model,
             usedBackupKey = reply.usedBackupKey,
         )
+        return deduplicateResult(withMeta, note, noteTagPaths, all, seen)
     }
 
     /** What would be sent: the prompt input, masked as asked, and the details that were masked. */
-    fun prepare(note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity>, noteTagPaths: List<String>, opts: Options): Prepared {
+    fun prepare(
+        note: NoteWithDetails,
+        all: List<NoteWithDetails>,
+        tags: List<TagEntity>,
+        noteTagPaths: List<String>,
+        opts: Options,
+        seen: DeepSeenHistory = DeepSeenHistory.EMPTY,
+    ): Prepared {
         val cands = candidates(note, all, tags)
-        val input = buildInput(AiPresets.noteForPrompt(note, noteTagPaths), cands)
+        val input = buildInput(AiPresets.noteForPrompt(note, noteTagPaths), cands, seen)
         if (!opts.mask) return Prepared(cands, input, emptyList())
         val names = if (opts.maskNames) (listOf(note) + cands.map { it.note }).flatMap { Insights.extractEntities(Insights.fullText(INote.from(it))).people } else emptyList()
         val r = AiRedact.redact(listOf(input), names)
         return Prepared(cands, r.texts.first(), r.items)
     }
 
-    suspend fun run(cfg: AiConfig, note: NoteWithDetails, all: List<NoteWithDetails>, tags: List<TagEntity>, noteTagPaths: List<String>, allTags: List<String>, opts: Options): DeepInsights {
+    suspend fun run(
+        cfg: AiConfig,
+        note: NoteWithDetails,
+        all: List<NoteWithDetails>,
+        tags: List<TagEntity>,
+        noteTagPaths: List<String>,
+        allTags: List<String>,
+        opts: Options,
+        seen: DeepSeenHistory = DeepSeenHistory.EMPTY,
+        googleImageApiKey: String = "",
+        imageFetcher: DeepImageFetcher = defaultImageFetcher,
+    ): DeepInsights {
         if (note.note.isPrivate) throw AiException("Locked and sensitive notes are never sent to the AI.")
-        val p = prepare(note, all, tags, noteTagPaths, opts)
-        val reply = AiProviders.research(cfg, buildPrompt(allTags), p.input)
+        val p = prepare(note, all, tags, noteTagPaths, opts, seen)
+        val reply = AiProviders.research(cfg, buildPrompt(allTags, includeImages = opts.includeImages), p.input)
         // No JSON at all: keep what it wrote as the summary rather than failing.
         if (reply.text.isBlank()) throw AiException("The AI sent back an empty answer. Try again.")
         val parsed = parse(reply.text, p.cands, noteTagPaths, reply.sources) ?: DeepInsights(cleanFallbackSummary(reply.text))
-        return unmaskAll(parsed, p.masked).copy(
+        val unmasked = unmaskAll(parsed, p.masked)
+        val images = if (opts.includeImages) {
+            fetchSuggestedImages(
+                imageQueries = unmasked.imageQueries,
+                kind = unmasked.kind,
+                fallbackSubject = reply.queries.firstOrNull().orEmpty().ifEmpty { note.note.title.trim() },
+                seenImageUrls = seen.imageUrls.toSet(),
+                googleApiKey = googleImageApiKey,
+                fetcher = imageFetcher,
+            )
+        } else emptyList()
+        val withMeta = unmasked.copy(
+            suggestedImages = images,
             sources = reply.sources,
             queries = reply.queries,
             searchWidget = reply.searchWidget,
@@ -555,6 +903,7 @@ object AiDeepInsights {
             model = reply.model,
             usedBackupKey = reply.usedBackupKey,
         )
+        return deduplicateResult(withMeta, note, noteTagPaths, all, seen)
     }
 
     /** The facts and links as Markdown, for "Add to note". */
@@ -654,6 +1003,155 @@ object AiDeepInsights {
     fun clearAllThreads(context: Context) {
         threadsMem = LinkedHashMap()
         runCatching { threadsFile(context).delete() }
+        clearAllSeenHistory(context)
+    }
+
+    // ---------------- Local Per-Note Seen Suggestions History (survives Refresh & Clear) ----------------
+    private const val SEEN_FILE = "deep_insights_seen.json"
+    private const val MAX_SEEN_NOTES = 100
+    private const val MAX_SEEN_ENTRIES = 80
+    private var seenMem: MutableMap<String, DeepSeenHistory>? = null
+
+    private fun seenFile(context: Context) = File(context.filesDir, SEEN_FILE)
+
+    private fun readAllSeenLocked(context: Context): MutableMap<String, DeepSeenHistory> {
+        seenMem?.let { return it }
+        val map = LinkedHashMap<String, DeepSeenHistory>()
+        runCatching {
+            val f = seenFile(context)
+            if (f.exists()) {
+                val arr = JSONArray(f.readText())
+                for (i in 0 until arr.length()) {
+                    val h = decodeSeen(arr.optJSONObject(i) ?: continue) ?: continue
+                    if (!h.isEmpty) map[h.noteId] = h
+                }
+            }
+        }
+        seenMem = map
+        return map
+    }
+
+    private fun flushSeenLocked(context: Context, map: MutableMap<String, DeepSeenHistory>) {
+        val ordered = map.values
+            .filter { !it.isEmpty }
+            .sortedByDescending { it.updatedAt }
+            .take(MAX_SEEN_NOTES)
+        val pruned = LinkedHashMap<String, DeepSeenHistory>()
+        ordered.forEach { pruned[it.noteId] = it }
+        seenMem = pruned
+        runCatching {
+            val arr = JSONArray()
+            ordered.forEach { arr.put(encodeSeen(it)) }
+            val target = seenFile(context)
+            val tmp = File(context.filesDir, "$SEEN_FILE.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(target)) {
+                target.writeText(arr.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun mergeSeenList(existing: List<String>, additions: List<String>): List<String> {
+        val out = LinkedHashSet<String>(existing)
+        additions.filter { it.isNotEmpty() }.forEach { out += it }
+        return out.toList().takeLast(MAX_SEEN_ENTRIES)
+    }
+
+    /** Pure merge helper: appends newly surfaced items from [result] into [current]. */
+    fun appendSeen(current: DeepSeenHistory, noteId: String, result: DeepInsights, now: Long = System.currentTimeMillis()): DeepSeenHistory {
+        val newFacts = result.facts.map { "${it.first}: ${it.second}" }
+        val newLinks = result.links.map { normalizeUrlKey(it.second) }
+        val newSugs = result.suggestions.map { it.text }
+        val newRel = result.related.map { it.first }
+        val newTags = result.tags
+        val newDates = result.dates.map { "${normalizeSeenKey(it.first)}|${it.second.take(16).lowercase()}" }
+        val newTodos = result.todos
+        val newFollowUps = result.followUps
+        val newImgUrls = result.suggestedImages.map { normalizeUrlKey(it.imageUrl) }
+        val newImgQueries = result.imageQueries
+        return DeepSeenHistory(
+            noteId = noteId,
+            updatedAt = now,
+            facts = mergeSeenList(current.facts, newFacts),
+            links = mergeSeenList(current.links, newLinks),
+            suggestions = mergeSeenList(current.suggestions, newSugs),
+            related = mergeSeenList(current.related, newRel),
+            tags = mergeSeenList(current.tags, newTags),
+            dates = mergeSeenList(current.dates, newDates),
+            todos = mergeSeenList(current.todos, newTodos),
+            followUps = mergeSeenList(current.followUps, newFollowUps),
+            imageUrls = mergeSeenList(current.imageUrls, newImgUrls),
+            imageQueries = mergeSeenList(current.imageQueries, newImgQueries),
+        )
+    }
+
+    @Synchronized
+    fun loadSeenHistory(context: Context, noteId: String): DeepSeenHistory =
+        readAllSeenLocked(context)[noteId] ?: DeepSeenHistory(noteId = noteId)
+
+    @Synchronized
+    fun hasSeenHistory(context: Context, noteId: String): Boolean =
+        readAllSeenLocked(context)[noteId]?.isEmpty == false
+
+    @Synchronized
+    fun recordSeenHistory(context: Context, noteId: String, result: DeepInsights): DeepSeenHistory {
+        val map = readAllSeenLocked(context)
+        val current = map[noteId] ?: DeepSeenHistory(noteId = noteId)
+        val merged = appendSeen(current, noteId, result)
+        if (!merged.isEmpty) {
+            map[noteId] = merged
+            flushSeenLocked(context, map)
+        }
+        return merged
+    }
+
+    @Synchronized
+    fun resetSeenHistory(context: Context, noteId: String) {
+        val map = readAllSeenLocked(context)
+        if (map.remove(noteId) != null) flushSeenLocked(context, map)
+    }
+
+    @Synchronized
+    fun clearAllSeenHistory(context: Context) {
+        seenMem = LinkedHashMap()
+        runCatching { seenFile(context).delete() }
+    }
+
+    private fun encodeSeen(h: DeepSeenHistory): JSONObject = JSONObject()
+        .put("noteId", h.noteId)
+        .put("updatedAt", h.updatedAt)
+        .put("facts", JSONArray(h.facts))
+        .put("links", JSONArray(h.links))
+        .put("suggestions", JSONArray(h.suggestions))
+        .put("related", JSONArray(h.related))
+        .put("tags", JSONArray(h.tags))
+        .put("dates", JSONArray(h.dates))
+        .put("todos", JSONArray(h.todos))
+        .put("followUps", JSONArray(h.followUps))
+        .put("imageUrls", JSONArray(h.imageUrls))
+        .put("imageQueries", JSONArray(h.imageQueries))
+
+    private fun decodeSeen(o: JSONObject): DeepSeenHistory? {
+        val noteId = o.optString("noteId").ifEmpty { return null }
+        fun list(k: String): List<String> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }
+        }
+        return DeepSeenHistory(
+            noteId = noteId,
+            updatedAt = o.optLong("updatedAt", 0L),
+            facts = list("facts"),
+            links = list("links"),
+            suggestions = list("suggestions"),
+            related = list("related"),
+            tags = list("tags"),
+            dates = list("dates"),
+            todos = list("todos"),
+            followUps = list("followUps"),
+            imageUrls = list("imageUrls"),
+            imageQueries = list("imageQueries"),
+        )
     }
 
     private fun encodeThread(t: DeepThread): JSONObject = JSONObject()
@@ -684,6 +1182,25 @@ object AiDeepInsights {
         .put("dates", JSONArray().apply { r.dates.forEach { put(JSONObject().put("w", it.first).put("at", it.second)) } })
         .put("todos", JSONArray(r.todos))
         .put("followUps", JSONArray(r.followUps))
+        .put("imageQueries", JSONArray(r.imageQueries))
+        .put("suggestedImages", JSONArray().apply {
+            r.suggestedImages.forEach { img ->
+                put(
+                    JSONObject()
+                        .put("id", img.id)
+                        .put("title", img.title)
+                        .put("imageUrl", img.imageUrl)
+                        .put("thumbnailUrl", img.thumbnailUrl)
+                        .put("pageUrl", img.pageUrl)
+                        .put("source", img.source)
+                        .put("attribution", img.attribution)
+                        .put("width", img.width)
+                        .put("height", img.height)
+                        .put("provider", img.provider)
+                )
+            }
+        })
+        .put("allFilteredAsSeen", r.allFilteredAsSeen)
         .put("sources", JSONArray().apply { r.sources.forEach { put(JSONObject().put("t", it.title).put("u", it.url)) } })
         .put("queries", JSONArray(r.queries))
         .put("searchWidget", r.searchWidget ?: JSONObject.NULL)
@@ -737,6 +1254,25 @@ object AiDeepInsights {
         val related = o.optJSONArray("related")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> x.optString("id") to x.optString("w") } } }.orEmpty()
         val dates = o.optJSONArray("dates")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> x.optString("w") to x.optString("at") } } }.orEmpty()
         val sources = o.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { x -> AiProviders.WebSource(x.optString("t"), x.optString("u")) } } }.orEmpty()
+        val suggestedImages = o.optJSONArray("suggestedImages")?.let { a ->
+            (0 until a.length()).mapNotNull {
+                a.optJSONObject(it)?.let { x ->
+                    val url = x.optString("imageUrl")
+                    if (url.isEmpty()) null else WebImageResult(
+                        id = x.optString("id").ifEmpty { url.takeLast(24) },
+                        title = x.optString("title"),
+                        imageUrl = url,
+                        thumbnailUrl = x.optString("thumbnailUrl").ifEmpty { url },
+                        pageUrl = x.optString("pageUrl").ifEmpty { url },
+                        source = x.optString("source"),
+                        attribution = x.optString("attribution"),
+                        width = x.optInt("width", 0),
+                        height = x.optInt("height", 0),
+                        provider = x.optString("provider", "openverse"),
+                    )
+                }
+            }
+        }.orEmpty()
         return DeepInsights(
             summary = optStr("summary"),
             kind = optStr("kind"),
@@ -748,6 +1284,9 @@ object AiDeepInsights {
             dates = dates,
             todos = strList("todos"),
             followUps = strList("followUps"),
+            imageQueries = strList("imageQueries"),
+            suggestedImages = suggestedImages,
+            allFilteredAsSeen = o.optBoolean("allFilteredAsSeen", false),
             sources = sources,
             queries = strList("queries"),
             searchWidget = optStr("searchWidget"),

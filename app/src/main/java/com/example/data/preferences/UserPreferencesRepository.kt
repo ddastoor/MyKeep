@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -68,6 +69,9 @@ data class UserPreferences(
     val lastBackupVerifiedAt: Long = 0L,
     val lastBackupVerifyOk: Boolean = false,
     val lastBackupVerifyMessage: String = "",
+    /** Device-local note text scale (0.80f..1.60f) and base boldness (400..700). */
+    val noteFontScale: Float = com.example.ui.theme.NoteTypographyPrefs.DEFAULT_FONT_SCALE,
+    val noteFontWeight: Int = com.example.ui.theme.NoteTypographyPrefs.DEFAULT_FONT_WEIGHT,
 ) {
     /** The Google account MyKeep is signed in with, when one is known. */
     val signedInEmail: String? get() = driveAccountEmail?.takeIf { it.contains("@") }
@@ -132,6 +136,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val BACKUP_VERIFY_OK = booleanPreferencesKey("backup_verify_ok")
         val BACKUP_VERIFY_MESSAGE = stringPreferencesKey("backup_verify_message")
         val TEXT_SNIPPETS = stringPreferencesKey("text_snippets_json")
+        val NOTE_FONT_SCALE = floatPreferencesKey("note_font_scale")
+        val NOTE_FONT_WEIGHT = intPreferencesKey("note_font_weight")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -165,6 +171,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             lastBackupVerifiedAt = prefs[Keys.BACKUP_VERIFIED_AT] ?: 0L,
             lastBackupVerifyOk = prefs[Keys.BACKUP_VERIFY_OK] ?: false,
             lastBackupVerifyMessage = prefs[Keys.BACKUP_VERIFY_MESSAGE] ?: "",
+            noteFontScale = com.example.ui.theme.NoteTypographyPrefs.clampFontScale(
+                prefs[Keys.NOTE_FONT_SCALE] ?: com.example.ui.theme.NoteTypographyPrefs.DEFAULT_FONT_SCALE
+            ),
+            noteFontWeight = com.example.ui.theme.NoteTypographyPrefs.clampFontWeight(
+                prefs[Keys.NOTE_FONT_WEIGHT] ?: com.example.ui.theme.NoteTypographyPrefs.DEFAULT_FONT_WEIGHT
+            ),
         )
     }
 
@@ -172,6 +184,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setAutoCapitalize(on: Boolean) { dataStore.edit { it[Keys.AUTO_CAPITALIZE] = on } }
     suspend fun setHidePreviews(on: Boolean) { dataStore.edit { it[Keys.HIDE_PREVIEWS] = on } }
     suspend fun setAutoLockMinutes(minutes: Int) { dataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = minutes } }
+    suspend fun setNoteFontScale(scale: Float) {
+        dataStore.edit { it[Keys.NOTE_FONT_SCALE] = com.example.ui.theme.NoteTypographyPrefs.clampFontScale(scale) }
+    }
+    suspend fun setNoteFontWeight(weight: Int) {
+        dataStore.edit { it[Keys.NOTE_FONT_WEIGHT] = com.example.ui.theme.NoteTypographyPrefs.clampFontWeight(weight) }
+    }
     suspend fun setBackupWeekly(on: Boolean) { dataStore.edit { it[Keys.BACKUP_WEEKLY] = on } }
     suspend fun setBackupFolder(name: String) { dataStore.edit { it[Keys.BACKUP_FOLDER] = name } }
     suspend fun setBackupResult(at: Long?, error: String) {

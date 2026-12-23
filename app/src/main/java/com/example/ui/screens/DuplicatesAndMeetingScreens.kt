@@ -5,16 +5,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,20 +28,29 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,14 +61,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.NoteType
 import com.example.data.local.NoteWithDetails
 import com.example.domain.DuplicateFinder
 import com.example.domain.MergeSuggestions
 import com.example.ui.components.FormMaxWidth
 import com.example.ui.components.MergeNotesDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import com.example.integrations.MeetingEvent
 import com.example.ui.MyKeepViewModel
 import kotlinx.coroutines.launch
@@ -111,12 +123,17 @@ fun DuplicateFinderScreen(
                     Icon(Icons.Default.Refresh, contentDescription = "Scan again")
                 }
             }
-            TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Duplicates") }, modifier = Modifier.testTag("duplicates_tab"))
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Suggested merges") }, modifier = Modifier.testTag("merge_suggestions_tab"))
+            PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Duplicates", maxLines = 1, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.testTag("duplicates_tab"))
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Suggested merges", maxLines = 1, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.testTag("merge_suggestions_tab"))
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Pick notes", maxLines = 1, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.testTag("pick_merge_tab"))
             }
             if (tab == 1) {
                 MergeSuggestionsList(viewModel = viewModel, refreshKey = refreshKey, onOpenNote = onOpenNote)
+                return@Column
+            }
+            if (tab == 2) {
+                PickNotesToMergeList(viewModel = viewModel, onOpenNote = onOpenNote)
                 return@Column
             }
             val current = groups
@@ -277,6 +294,281 @@ private fun MergeSuggestionsList(viewModel: MyKeepViewModel, refreshKey: Int, on
             onDismiss = { merging = null },
         )
     }
+    }
+}
+
+/**
+ * Browsable list of all active non-private notes with checkboxes so the user can pick any notes
+ * to merge without typing keywords.
+ */
+@Composable
+private fun PickNotesToMergeList(
+    viewModel: MyKeepViewModel,
+    onOpenNote: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val selectedIds = remember { mutableStateListOf<String>() }
+    var kindFilter by remember { mutableStateOf("ALL") } // ALL, PINNED, CHECKLIST, or tag:<id>
+    var sortAlpha by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+
+    val activeNotes = remember(allNotes) {
+        allNotes.filter { !it.note.isTrashed && !it.note.isPrivate }
+    }
+    val topTags = remember(activeNotes) {
+        activeNotes
+            .flatMap { it.tags }
+            .groupingBy { it.id }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .mapNotNull { entry -> activeNotes.firstNotNullOfOrNull { n -> n.tags.firstOrNull { it.id == entry.key } } }
+    }
+    val filtered = remember(activeNotes, kindFilter, sortAlpha) {
+        val list = activeNotes.filter { n ->
+            when {
+                kindFilter == "PINNED" -> n.note.isPinned
+                kindFilter == "CHECKLIST" -> n.note.noteType == NoteType.CHECKLIST || n.checklistItems.isNotEmpty()
+                kindFilter.startsWith("tag:") -> {
+                    val tid = kindFilter.removePrefix("tag:")
+                    n.tags.any { it.id == tid }
+                }
+                else -> true
+            }
+        }
+        if (sortAlpha) {
+            list.sortedBy { it.note.title.ifBlank { it.note.body }.lowercase() }
+        } else {
+            list.sortedByDescending { it.note.updatedAt }
+        }
+    }
+
+    // Drop stale selections if a note disappeared.
+    LaunchedEffect(activeNotes) {
+        val valid = activeNotes.mapTo(HashSet()) { it.note.id }
+        selectedIds.removeAll { it !in valid }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Quick clickable filter & sort chips — no keyboard typing needed.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = kindFilter == "ALL",
+                    onClick = { kindFilter = "ALL" },
+                    label = { Text("All (${activeNotes.size})", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("pick_merge_filter_all"),
+                )
+                FilterChip(
+                    selected = kindFilter == "PINNED",
+                    onClick = { kindFilter = if (kindFilter == "PINNED") "ALL" else "PINNED" },
+                    label = { Text("Pinned", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("pick_merge_filter_pinned"),
+                )
+                FilterChip(
+                    selected = kindFilter == "CHECKLIST",
+                    onClick = { kindFilter = if (kindFilter == "CHECKLIST") "ALL" else "CHECKLIST" },
+                    label = { Text("Checklists", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("pick_merge_filter_checklists"),
+                )
+                FilterChip(
+                    selected = sortAlpha,
+                    onClick = { sortAlpha = !sortAlpha },
+                    label = { Text(if (sortAlpha) "A–Z" else "Recent", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("pick_merge_sort"),
+                )
+                topTags.forEach { tag ->
+                    val key = "tag:${tag.id}"
+                    FilterChip(
+                        selected = kindFilter == key,
+                        onClick = { kindFilter = if (kindFilter == key) "ALL" else key },
+                        label = { Text(tag.name, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("pick_merge_filter_tag_${tag.id}"),
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (activeNotes.isEmpty()) "No notes available to merge." else "No notes match this filter.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("pick_merge_empty"),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .wrapContentWidth(Alignment.CenterHorizontally)
+                        .widthIn(max = FormMaxWidth)
+                        .testTag("pick_merge_list"),
+                ) {
+                    item {
+                        Text(
+                            "Tick any 2 or more notes below to merge them into one note — no search needed.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    items(filtered, key = { it.note.id }) { details ->
+                        val id = details.note.id
+                        val checked = id in selectedIds
+                        val toggle = {
+                            if (checked) selectedIds.remove(id) else selectedIds.add(id)
+                            Unit
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (checked) 2.dp else 1.dp,
+                                color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            ),
+                            color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = toggle)
+                                .testTag("pick_merge_row_$id"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { toggle() },
+                                    modifier = Modifier.testTag("pick_merge_check_$id"),
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                ) {
+                                    Text(
+                                        text = details.note.title.ifBlank { "Untitled" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val snippet = (listOf(details.note.body) + details.sortedChecklist.map { it.text })
+                                        .joinToString(" ")
+                                        .replace(Regex("\\s+"), " ")
+                                        .trim()
+                                    if (snippet.isNotEmpty()) {
+                                        Text(
+                                            text = snippet,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val metaParts = buildList {
+                                        add(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(details.note.updatedAt)))
+                                        if (details.note.isArchived) add("Archived")
+                                        details.tags.take(2).forEach { add("#${it.name}") }
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .testTag("pick_merge_bar"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (selectedIds.isEmpty()) "Pick 2+ notes" else "${selectedIds.size} selected",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selectedIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = { selectedIds.clear() },
+                            modifier = Modifier.testTag("pick_merge_clear"),
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    Button(
+                        onClick = { showMergeDialog = true },
+                        enabled = selectedIds.size >= 2,
+                        modifier = Modifier.testTag("pick_merge_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (selectedIds.size >= 2) "Merge ${selectedIds.size}…" else "Merge…")
+                    }
+                }
+            }
+        }
+
+        if (showMergeDialog && selectedIds.size >= 2) {
+            val chosen = selectedIds.toList()
+            val byId = activeNotes.associateBy { it.note.id }
+            val ordered = chosen.mapNotNull { byId[it] }
+            val defaultTitle = ordered.firstOrNull { it.note.title.isNotBlank() }?.note?.title ?: "Merged note"
+            MergeNotesDialog(
+                noteCount = chosen.size,
+                defaultTitle = defaultTitle,
+                onMerge = { title, keepOriginals ->
+                    showMergeDialog = false
+                    scope.launch {
+                        val newId = viewModel.mergeIntoNewNote(chosen, title, keepOriginals)
+                        if (newId != null) {
+                            selectedIds.clear()
+                            onOpenNote(newId)
+                        }
+                    }
+                },
+                onDismiss = { showMergeDialog = false },
+            )
+        }
     }
 }
 

@@ -2,8 +2,46 @@
 // bullets, numbered lists, tasks you can tick, **bold**, *italic*, `code`, links and [[note links]].
 import { Fragment, type ReactNode } from 'react'
 import { Icon } from './Icon'
-import { splitRow } from '../domain/editing'
+import { findMatches, splitRow, type FindOptions } from '../domain/editing'
 import { parseInlineSpans } from '../domain/richMarkdown'
+
+export interface FindHighlightSpec {
+  query: string
+  opts: FindOptions
+  activeIndex: number
+}
+
+/** Splits [text] into plain spans and `<mark className="find-hit [active]">` elements while advancing [cursor.n]. */
+export function renderFindHighlighted(text: string, find: FindHighlightSpec | null | undefined, cursor: { n: number }, keyPrefix = 'fh'): ReactNode {
+  if (!find?.query || !text) return text
+  const hits = findMatches(text, find.query, find.opts)
+  if (!hits.length) return text
+  const parts: ReactNode[] = []
+  let last = 0
+  hits.forEach((h, i) => {
+    if (h.start > last) parts.push(text.slice(last, h.start))
+    const globalIdx = cursor.n++
+    const isActive = globalIdx === find.activeIndex
+    parts.push(
+      <mark
+        key={`${keyPrefix}-${i}-${globalIdx}`}
+        className={isActive ? 'find-hit active' : 'find-hit'}
+        data-find-hit={globalIdx}
+        data-find-active={isActive ? 'true' : undefined}
+      >
+        {text.slice(h.start, h.end)}
+      </mark>,
+    )
+    last = h.end
+  })
+  if (last < text.length) parts.push(text.slice(last))
+  return <>{parts}</>
+}
+
+export function HighlightText({ text, find, startIndex = 0 }: { text: string; find?: FindHighlightSpec | null; startIndex?: number }) {
+  const cursor = { n: startIndex }
+  return <>{renderFindHighlighted(text, find, cursor, 'ht')}</>
+}
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/
 const TABLE_DIVIDER = /^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/
@@ -68,36 +106,41 @@ export function parseBlocks(raw: string): Block[] {
 
 const BARE_URL = /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g
 
-function linkifyBareUrls(text: string, plain?: boolean): ReactNode[] {
+function linkifyBareUrls(text: string, plain?: boolean, find?: FindHighlightSpec | null, cursor?: { n: number }): ReactNode[] {
   const parts: ReactNode[] = []
   let last = 0
   let key = 0
+  const renderPiece = (seg: string, k: string) => (find?.query && cursor ? renderFindHighlighted(seg, find, cursor, k) : seg)
   for (const m of text.matchAll(BARE_URL)) {
-    if (m.index > last) parts.push(text.slice(last, m.index))
+    if (m.index > last) parts.push(<Fragment key={`t${key++}`}>{renderPiece(text.slice(last, m.index), `ut${key}`)}</Fragment>)
     const url = m[0]
-    if (plain) parts.push(<span key={`u${key++}`} className="md-plain-link">{url}</span>)
-    else parts.push(<a key={`u${key++}`} href={url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{url}</a>)
+    const inner = renderPiece(url, `uu${key}`)
+    if (plain) parts.push(<span key={`u${key++}`} className="md-plain-link">{inner}</span>)
+    else parts.push(<a key={`u${key++}`} href={url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{inner}</a>)
     last = m.index + url.length
   }
-  if (last < text.length) parts.push(text.slice(last))
+  if (last < text.length) parts.push(<Fragment key={`t${key++}`}>{renderPiece(text.slice(last), `ue${key}`)}</Fragment>)
   return parts
 }
 
-export function Inline({ text, onOpenLink, plain }: { text: string; onOpenLink?: (title: string) => void; plain?: boolean }) {
+export function Inline({ text, onOpenLink, plain, find, cursor }: { text: string; onOpenLink?: (title: string) => void; plain?: boolean; find?: FindHighlightSpec | null; cursor?: { n: number } }) {
   const spans = parseInlineSpans(text)
   return (
     <>
       {spans.map((s, i) => {
         if (s.noteLink) {
-          if (plain) return <span key={i} className="md-plain-link">{s.text}</span>
+          const content = find?.query && cursor ? renderFindHighlighted(s.text, find, cursor, `nl${i}`) : s.text
+          if (plain) return <span key={i} className="md-plain-link">{content}</span>
           return (
             <button key={i} type="button" className="md-note-link" onClick={(e) => { e.stopPropagation(); onOpenLink?.(s.noteLink!) }}>
-              {s.text}
+              {content}
             </button>
           )
         }
         const marks = new Set(s.marks)
-        let node: ReactNode = s.linkUrl || marks.has('CODE') ? s.text : linkifyBareUrls(s.text, plain)
+        let node: ReactNode = s.linkUrl || marks.has('CODE')
+          ? (find?.query && cursor ? renderFindHighlighted(s.text, find, cursor, `sp${i}`) : s.text)
+          : linkifyBareUrls(s.text, plain, find, cursor)
         if (marks.has('CODE')) node = <code className="md-inline-code">{node}</code>
         if (marks.has('BOLD')) node = <strong>{node}</strong>
         if (marks.has('ITALIC')) node = <em>{node}</em>
@@ -115,7 +158,7 @@ export function Inline({ text, onOpenLink, plain }: { text: string; onOpenLink?:
   )
 }
 
-export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, plain }: {
+export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, plain, find, findStartIndex = 0 }: {
   text: string
   /** READ mode: tapping a table's edit button (the table's index among the note's tables). */
   onEditTable?: (index: number) => void
@@ -124,8 +167,12 @@ export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, 
   onOpenLink?: (title: string) => void
   onToggleTask?: (line: number) => void
   onCopy?: (code: string) => void
+  /** Optional in-note find highlights in READ mode. */
+  find?: FindHighlightSpec | null
+  findStartIndex?: number
 }) {
   const blocks = parseBlocks(text)
+  const cursor = { n: findStartIndex }
   let tableIndex = 0
   return (
     <div className="md">
@@ -133,15 +180,15 @@ export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, 
         switch (b.k) {
           case 'h': {
             const Tag = (`h${Math.min(b.level + 1, 6)}`) as 'h2'
-            return <Tag key={i} className={`md-h md-h${b.level}`} data-line={b.line}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></Tag>
+            return <Tag key={i} className={`md-h md-h${b.level}`} data-line={b.line}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></Tag>
           }
           case 'table': {
             const index = tableIndex++
             return (
               <div key={i} className="md-table-wrap" data-testid="md-table">
                 <table className="md-table">
-                  <thead><tr>{b.rows[0].map((c, j) => <th key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} /></th>)}</tr></thead>
-                  <tbody>{b.rows.slice(1).map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} /></td>)}</tr>)}</tbody>
+                  <thead><tr>{b.rows[0].map((c, j) => <th key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></th>)}</tr></thead>
+                  <tbody>{b.rows.slice(1).map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}><Inline text={c} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></td>)}</tr>)}</tbody>
                 </table>
                 {onEditTable && (
                   <button type="button" className="icon-btn sm md-table-edit" aria-label="Edit table" title="Edit table" data-testid="edit-table" onClick={(e) => { e.stopPropagation(); onEditTable(index) }}>
@@ -151,12 +198,12 @@ export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, 
               </div>
             )
           }
-          case 'quote': return <blockquote key={i}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></blockquote>
+          case 'quote': return <blockquote key={i}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></blockquote>
           case 'code':
             return (
               <div key={i} className="md-code" data-testid="md-code">
                 {b.lang && <span className="md-code-lang">{b.lang}</span>}
-                <pre><code>{b.code}</code></pre>
+                <pre><code>{find?.query ? renderFindHighlighted(b.code, find, cursor, `code${i}`) : b.code}</code></pre>
                 {onCopy && (
                   <button type="button" className="icon-btn md-copy" aria-label="Copy code" title="Copy" onClick={(e) => { e.stopPropagation(); onCopy(b.code) }}>
                     <Icon name="copy" />
@@ -168,18 +215,18 @@ export function Markdown({ text, onOpenLink, onToggleTask, onCopy, onEditTable, 
             return (
               <div key={i} className="md-li" style={{ paddingInlineStart: `${b.indent * 1.25}rem` }}>
                 <span className="md-bullet" aria-hidden="true">{b.ordered ? `${b.ordered}.` : '•'}</span>
-                <span><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></span>
+                <span><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></span>
               </div>
             )
           case 'task':
             return (
               <label key={i} className={`md-li md-task${b.checked ? ' done' : ''}`} style={{ paddingInlineStart: `${b.indent * 1.25}rem` }} onClick={(e) => { if (onToggleTask) e.stopPropagation() }}>
                 <input type="checkbox" checked={b.checked} disabled={!onToggleTask} onChange={() => onToggleTask?.(b.line)} />
-                <span><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></span>
+                <span><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></span>
               </label>
             )
           case 'hr': return <hr key={i} />
-          default: return <p key={i}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} /></p>
+          default: return <p key={i}><Inline text={b.text} onOpenLink={onOpenLink} plain={plain} find={find} cursor={cursor} /></p>
         }
       })}
     </div>

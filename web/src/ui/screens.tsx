@@ -4,7 +4,7 @@ import { buildMeetingDraft, meetingStatus, type MeetingEvent } from '../domain/i
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
-import { DEFAULT_TAG_COLOR, NOTE_COLORS, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
+import { DEFAULT_TAG_COLOR, NOTE_COLORS, isPrivate, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
 import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
 import { suggest as suggestMerges, type Suggestion } from '../domain/mergeSuggestions'
 import { DRIVE_READONLY_SCOPE, downloadDriveFile, findTakeoutFiles, formatSize, type DriveZip } from '../sync/driveTakeout'
@@ -239,13 +239,42 @@ export function MergeNotesDialog({ noteIds, defaultTitle, onClose, onMerged }: {
 export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
-  const [tab, setTab] = useState<'duplicates' | 'suggestions'>('duplicates')
+  const [tab, setTab] = useState<'duplicates' | 'suggestions' | 'pick'>('duplicates')
   const [threshold, setThreshold] = useState(0.8)
   const [merging, setMerging] = useState<Suggestion | null>(null)
+  const [pickedIds, setPickedIds] = useState<string[]>([])
+  const [pickFilter, setPickFilter] = useState<string>('all')
+  const [pickSortAlpha, setPickSortAlpha] = useState(false)
+  const [pickingMergeOpen, setPickingMergeOpen] = useState(false)
   const groups = useMemo(() => findDuplicates(notes, threshold), [notes, threshold])
   const suggestions = useMemo(() => suggestMerges(notes, s.tags), [notes, s.tags])
   const settings = s.settings
   const stale = useMemo(() => staleNotes(notes, settings.autoArchiveMonths), [notes, settings.autoArchiveMonths])
+  const activeMergeable = useMemo(() => notes.filter((n) => !n.isTrashed && !isPrivate(n)), [notes])
+  const topPickTags = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const n of activeMergeable) for (const tid of n.tagIds) counts.set(tid, (counts.get(tid) ?? 0) + 1)
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([tid]) => s.tags.find((t) => t.id === tid))
+      .filter((t): t is NonNullable<typeof t> => !!t)
+  }, [activeMergeable, s.tags])
+  const filteredPickNotes = useMemo(() => {
+    const list = activeMergeable.filter((n) => {
+      if (pickFilter === 'pinned') return n.isPinned
+      if (pickFilter === 'checklists') return n.noteType === 'CHECKLIST' || n.checklist.length > 0
+      if (pickFilter.startsWith('tag:')) return n.tagIds.includes(pickFilter.slice(4))
+      return true
+    })
+    return [...list].sort((a, b) => (pickSortAlpha
+      ? (a.title || a.body || '').toLowerCase().localeCompare((b.title || b.body || '').toLowerCase())
+      : b.updatedAt - a.updatedAt))
+  }, [activeMergeable, pickFilter, pickSortAlpha])
+  const validPickSet = useMemo(() => new Set(activeMergeable.map((n) => n.id)), [activeMergeable])
+  const cleanPickedIds = pickedIds.filter((id) => validPickSet.has(id))
+  const togglePicked = (id: string) => setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  const tagById = useMemo(() => new Map(s.tags.map((t) => [t.id, t])), [s.tags])
   const card = (n: Note, selected = false) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={selected} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />
   return (
     <div>
@@ -253,6 +282,7 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
       <div className="chips" role="tablist" style={{ marginBottom: 12 }}>
         <button type="button" role="tab" aria-selected={tab === 'duplicates'} className={`chip${tab === 'duplicates' ? ' selected' : ''}`} data-testid="duplicates-tab" onClick={() => setTab('duplicates')}>Duplicates</button>
         <button type="button" role="tab" aria-selected={tab === 'suggestions'} className={`chip${tab === 'suggestions' ? ' selected' : ''}`} data-testid="merge-suggestions-tab" onClick={() => setTab('suggestions')}>Suggested merges{suggestions.length ? ` (${suggestions.length})` : ''}</button>
+        <button type="button" role="tab" aria-selected={tab === 'pick'} className={`chip${tab === 'pick' ? ' selected' : ''}`} data-testid="pick-merge-tab" onClick={() => setTab('pick')}>Pick notes</button>
       </div>
       {tab === 'duplicates' ? (<>
         <p className="page-sub">Notes that say (nearly) the same thing. Merging keeps everything: lines and items only in the copies are added to the note you keep, and the copies go to Trash.</p>
@@ -271,7 +301,7 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
             </div>
           </div>
         ))}
-      </>) : (<>
+      </>) : tab === 'suggestions' ? (<>
         <p className="page-sub">Notes that belong together: they share a number (Aadhaar, PAN, an account), an email address, a word in their titles, or a small tag. Merging makes one new note with everything in them.</p>
         {suggestions.length === 0 && <div className="panel"><p className="muted">No suggestions right now.</p></div>}
         {suggestions.map((sg) => (
@@ -284,6 +314,60 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
           </div>
         ))}
         {merging && <MergeNotesDialog noteIds={merging.notes.map((n) => n.id)} defaultTitle={merging.defaultTitle} onClose={() => setMerging(null)} onMerged={(id) => openNote(id)} />}
+      </>) : (<>
+        <p className="page-sub">Tick any 2 or more notes below to merge them into one note — no keyword search required.</p>
+        <div className="chips" style={{ marginBottom: 8 }}>
+          <button type="button" className={`chip${pickFilter === 'all' ? ' selected' : ''}`} data-testid="pick-merge-filter-all" onClick={() => setPickFilter('all')}>All ({activeMergeable.length})</button>
+          <button type="button" className={`chip${pickFilter === 'pinned' ? ' selected' : ''}`} data-testid="pick-merge-filter-pinned" onClick={() => setPickFilter(pickFilter === 'pinned' ? 'all' : 'pinned')}>Pinned</button>
+          <button type="button" className={`chip${pickFilter === 'checklists' ? ' selected' : ''}`} data-testid="pick-merge-filter-checklists" onClick={() => setPickFilter(pickFilter === 'checklists' ? 'all' : 'checklists')}>Checklists</button>
+          <button type="button" className={`chip${pickSortAlpha ? ' selected' : ''}`} data-testid="pick-merge-sort" onClick={() => setPickSortAlpha((v) => !v)}><Icon name="sort" size={16} />{pickSortAlpha ? 'A–Z' : 'Recent'}</button>
+          {topPickTags.map((t) => {
+            const key = `tag:${t.id}`
+            return <button key={t.id} type="button" className={`chip${pickFilter === key ? ' selected' : ''}`} onClick={() => setPickFilter(pickFilter === key ? 'all' : key)}>{t.name}</button>
+          })}
+        </div>
+        {filteredPickNotes.length === 0 ? (
+          <div className="panel" data-testid="pick-merge-empty"><p className="muted">{activeMergeable.length === 0 ? 'No notes available to merge.' : 'No notes match this filter.'}</p></div>
+        ) : (
+          <div className="pick-merge-list" data-testid="pick-merge-list">
+            {filteredPickNotes.map((n) => {
+              const checked = cleanPickedIds.includes(n.id)
+              const snippet = [n.body, ...n.checklist.map((c) => c.text)].join(' ').replace(/\s+/g, ' ').trim().slice(0, 140)
+              const meta = [
+                new Date(n.updatedAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+                ...(n.isArchived ? ['Archived'] : []),
+                ...n.tagIds.slice(0, 2).map((tid) => tagById.get(tid)?.name).filter(Boolean).map((name) => `#${name}`),
+              ].join(' · ')
+              return (
+                <label key={n.id} className={`pick-merge-row${checked ? ' selected' : ''}`} data-testid="pick-merge-row" data-note-id={n.id}>
+                  <input type="checkbox" checked={checked} onChange={() => togglePicked(n.id)} aria-label={`Select ${n.title || 'Untitled'}`} />
+                  <span className="pick-merge-body">
+                    <strong className="pick-merge-title">{n.title.trim() || 'Untitled'}</strong>
+                    {snippet && <span className="pick-merge-snippet muted small">{snippet}</span>}
+                    <span className="muted small">{meta}</span>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+        )}
+        <div className="pick-merge-bar" data-testid="pick-merge-bar">
+          <span className="muted small pick-merge-count">{cleanPickedIds.length ? `${cleanPickedIds.length} selected` : 'Pick 2+ notes'}</span>
+          <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+            {cleanPickedIds.length > 0 && <button type="button" className="btn text sm" data-testid="pick-merge-clear" onClick={() => setPickedIds([])}>Clear</button>}
+            <button type="button" className="btn primary sm" disabled={cleanPickedIds.length < 2} data-testid="pick-merge-button" onClick={() => setPickingMergeOpen(true)}>
+              <Icon name="merge" size={16} /><span>{cleanPickedIds.length >= 2 ? `Merge ${cleanPickedIds.length}…` : 'Merge…'}</span>
+            </button>
+          </span>
+        </div>
+        {pickingMergeOpen && cleanPickedIds.length >= 2 && (
+          <MergeNotesDialog
+            noteIds={cleanPickedIds}
+            defaultTitle={activeMergeable.find((n) => cleanPickedIds.includes(n.id) && n.title.trim())?.title ?? 'Merged note'}
+            onClose={() => setPickingMergeOpen(false)}
+            onMerged={(id) => { setPickingMergeOpen(false); setPickedIds([]); openNote(id) }}
+          />
+        )}
       </>)}
       <h2 className="page-title" style={{ fontSize: 22, marginTop: 24 }}>Auto-archive</h2>
       <div className="panel">
@@ -529,7 +613,7 @@ export function SettingsScreen() {
       <div className="panels">
         <AppLockSettings />
         <ClipboardPanel />
-        <div className="panel">
+        <div className="panel" data-testid="appearance-panel">
           <h3>Appearance</h3>
           <label className="field"><span>Theme</span>
             <select className="input" value={settings.theme} onChange={(e) => store.updateSettings({ theme: e.target.value as store.Theme })} data-testid="theme-select">
@@ -541,6 +625,54 @@ export function SettingsScreen() {
               <option value="grid">Grid</option><option value="list">List</option>
             </select>
           </label>
+          <hr style={{ border: 'none', borderTop: '1px solid var(--outline-subtle)', margin: '12px 0' }} />
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong style={{ fontSize: 14 }}>Note text</strong>
+            <button
+              type="button"
+              className="btn text sm"
+              disabled={settings.noteFontScale === 1 && settings.noteFontWeight === 400}
+              data-testid="typography-reset"
+              onClick={() => void store.updateSettings({ noteFontScale: 1, noteFontWeight: 400 })}
+            >Reset to default</button>
+          </div>
+          <label className="field">
+            <span className="row" style={{ justifyContent: 'space-between' }}>
+              <span>Text size</span>
+              <span style={{ color: 'var(--primary)' }} data-testid="font-scale-value">{store.noteFontScaleLabel(settings.noteFontScale)}</span>
+            </span>
+            <input
+              type="range"
+              min={store.NOTE_FONT_SCALE_MIN}
+              max={store.NOTE_FONT_SCALE_MAX}
+              step={store.NOTE_FONT_SCALE_STEP}
+              value={settings.noteFontScale}
+              aria-label="Note text size"
+              data-testid="font-scale-slider"
+              onChange={(e) => void store.updateSettings({ noteFontScale: Number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span className="row" style={{ justifyContent: 'space-between' }}>
+              <span>Boldness</span>
+              <span style={{ color: 'var(--primary)' }} data-testid="font-weight-value">{store.noteFontWeightLabel(settings.noteFontWeight)}</span>
+            </span>
+            <input
+              type="range"
+              min={store.NOTE_FONT_WEIGHT_MIN}
+              max={store.NOTE_FONT_WEIGHT_MAX}
+              step={store.NOTE_FONT_WEIGHT_STEP}
+              value={settings.noteFontWeight}
+              aria-label="Note text boldness"
+              data-testid="font-weight-slider"
+              onChange={(e) => void store.updateSettings({ noteFontWeight: Number(e.target.value) })}
+            />
+          </label>
+          <div className="typography-preview" data-testid="typography-preview">
+            <div className="typography-preview-title">Sample note preview</div>
+            <p className="typography-preview-body">Adjusts open notes, checklists, and Home card previews while <strong>bold words</strong> stay clear.</p>
+            <div className="typography-preview-check"><Icon name="checkbox_blank" size={16} /><span>Checklist item preview</span></div>
+          </div>
         </div>
         <InstallPanel />
         <ClipperPanel />

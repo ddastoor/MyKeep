@@ -161,12 +161,16 @@ fun MyKeepViewModel.updateEditorPrefs(
     autoCapitalize: Boolean? = null,
     hidePreviews: Boolean? = null,
     autoLockMinutes: Int? = null,
+    noteFontScale: Float? = null,
+    noteFontWeight: Int? = null,
 ) {
     viewModelScope.launch {
         spellCheck?.let { preferencesRepository.setSpellCheck(it) }
         autoCapitalize?.let { preferencesRepository.setAutoCapitalize(it) }
         hidePreviews?.let { preferencesRepository.setHidePreviews(it) }
         autoLockMinutes?.let { preferencesRepository.setAutoLockMinutes(it) }
+        noteFontScale?.let { preferencesRepository.setNoteFontScale(it) }
+        noteFontWeight?.let { preferencesRepository.setNoteFontWeight(it) }
     }
 }
 

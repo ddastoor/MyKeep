@@ -95,6 +95,8 @@ fun DriveAndCrossAppSyncScreen(
     onRunCalendarBatchSync: () -> Unit,
     onClearSyncLogs: () -> Unit,
     onSetThemeMode: (String) -> Unit,
+    onSetNoteFontScale: (Float) -> Unit = {},
+    onSetNoteFontWeight: (Int) -> Unit = {},
     onShowMessage: (String) -> Unit,
     onSetClipboardCatcher: (Boolean) -> Unit = {},
     onSetLinkPreviews: (Boolean) -> Unit = {},
@@ -491,7 +493,7 @@ fun DriveAndCrossAppSyncScreen(
                 }
             }
 
-            // 3. Appearance Theme Mode
+            // 3. Appearance (Theme + Note text size & boldness)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -499,7 +501,7 @@ fun DriveAndCrossAppSyncScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Theme", style = MaterialTheme.typography.titleMedium)
+                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("SYSTEM" to "System", "LIGHT" to "Light", "DARK" to "Dark").forEach { (key, label) ->
                             FilterChip(
@@ -510,6 +512,13 @@ fun DriveAndCrossAppSyncScreen(
                             )
                         }
                     }
+                    HorizontalDivider()
+                    com.example.ui.components.NoteTypographySettingsSection(
+                        fontScale = preferences.noteFontScale,
+                        fontWeight = preferences.noteFontWeight,
+                        onScaleChange = onSetNoteFontScale,
+                        onWeightChange = onSetNoteFontWeight,
+                    )
                 }
             }
 

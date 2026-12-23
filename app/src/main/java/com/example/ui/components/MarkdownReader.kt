@@ -48,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.domain.EditingTools
 import com.example.domain.RichMarkdown
 import com.example.integrations.CrossAppSyncModule
 import com.example.integrations.DetectedEntity
@@ -67,6 +70,9 @@ import com.example.integrations.EntityType
 import com.example.ui.theme.EditorialMonoFont
 import com.example.ui.theme.EditorialSerifFont
 import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.LocalNoteTypography
+import com.example.ui.theme.withNoteTypography
+import kotlin.math.roundToInt
 
 /** Opens the note a `[[link]]` points to; provided by [MarkdownEntityReader]. */
 private val LocalNoteLinkHandler = staticCompositionLocalOf<((String) -> Unit)?> { null }
@@ -84,6 +90,7 @@ internal fun buildRichAnnotatedString(
     onOpenNoteLink: ((String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
     forceStrike: Boolean = false,
+    strongFontWeight: FontWeight = FontWeight.Bold,
 ): AnnotatedString = buildAnnotatedString {
     for (span in spans) {
         if (span.text.isEmpty()) continue
@@ -122,7 +129,7 @@ internal fun buildRichAnnotatedString(
         val isHighlight = RichMarkdown.InlineMark.HIGHLIGHT in marks
         val style = SpanStyle(
             fontWeight = when {
-                RichMarkdown.InlineMark.BOLD in marks -> FontWeight.Bold
+                RichMarkdown.InlineMark.BOLD in marks -> strongFontWeight
                 span.linkUrl != null -> FontWeight.Medium
                 else -> null
             },
@@ -159,6 +166,7 @@ private fun renderInlineSpans(spans: List<RichMarkdown.RichSpan>, forceStrike: B
     val primaryColor = MaterialTheme.colorScheme.primary
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val isDark = LocalIsDarkTheme.current
+    val noteTypo = LocalNoteTypography.current
     val highlightBg = highlightBgColor(isDark)
     val noteLinkHandler = LocalNoteLinkHandler.current
     val urlLinkHandler = LocalUrlLinkHandler.current
@@ -166,7 +174,7 @@ private fun renderInlineSpans(spans: List<RichMarkdown.RichSpan>, forceStrike: B
     val latestUrlHandler by rememberUpdatedState(urlLinkHandler)
     val noteLinksEnabled = noteLinkHandler != null
     val urlsEnabled = urlLinkHandler != null
-    return remember(spans, primaryColor, codeBg, highlightBg, noteLinksEnabled, urlsEnabled, forceStrike) {
+    return remember(spans, primaryColor, codeBg, highlightBg, noteLinksEnabled, urlsEnabled, forceStrike, noteTypo.strongFontWeight) {
         buildRichAnnotatedString(
             spans = spans,
             primaryColor = primaryColor,
@@ -175,14 +183,33 @@ private fun renderInlineSpans(spans: List<RichMarkdown.RichSpan>, forceStrike: B
             onOpenNoteLink = if (noteLinksEnabled) ({ latestNoteHandler?.invoke(it) }) else null,
             onOpenUrl = if (urlsEnabled) ({ latestUrlHandler?.invoke(it) }) else null,
             forceStrike = forceStrike,
+            strongFontWeight = noteTypo.strongFontWeight,
         )
     }
 }
 
 @Composable
-private fun renderInlineMarkdown(text: String): AnnotatedString {
+private fun renderInlineSpansHighlighted(
+    spans: List<RichMarkdown.RichSpan>,
+    find: NoteFindState,
+    startGlobalIndex: Int,
+    forceStrike: Boolean = false,
+): AnnotatedString {
+    val base = renderInlineSpans(spans, forceStrike)
+    val isDark = LocalIsDarkTheme.current
+    return remember(base, find, startGlobalIndex, isDark) {
+        applyFindHighlights(base, find, startGlobalIndex, isDark).first
+    }
+}
+
+@Composable
+private fun renderInlineMarkdown(
+    text: String,
+    find: NoteFindState = NoteFindState(),
+    startGlobalIndex: Int = 0,
+): AnnotatedString {
     val spans = remember(text) { RichMarkdown.parseInlineSpans(text) }
-    return renderInlineSpans(spans)
+    return renderInlineSpansHighlighted(spans, find, startGlobalIndex)
 }
 
 /**
@@ -202,6 +229,8 @@ fun MarkdownEntityReader(
     onOpenCoordinates: (Double, Double) -> Unit,
     modifier: Modifier = Modifier,
     onOpenNoteLink: ((String) -> Unit)? = null,
+    findStartIndex: Int = 0,
+    onActiveFindY: ((Int) -> Unit)? = null,
 ) {
     CompositionLocalProvider(
         LocalNoteLinkHandler provides onOpenNoteLink,
@@ -215,6 +244,8 @@ fun MarkdownEntityReader(
             onSendEmail = onSendEmail,
             onOpenUrl = onOpenUrl,
             onOpenCoordinates = onOpenCoordinates,
+            findStartIndex = findStartIndex,
+            onActiveFindY = onActiveFindY,
             modifier = modifier,
         )
     }
@@ -230,12 +261,39 @@ private fun MarkdownEntityReaderContent(
     onSendEmail: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenCoordinates: (Double, Double) -> Unit,
+    findStartIndex: Int,
+    onActiveFindY: ((Int) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val noteTypo = LocalNoteTypography.current
+    val find = LocalNoteFind.current
+    val isDark = LocalIsDarkTheme.current
     val blocks = remember(bodyText) {
         if (bodyText.isBlank()) emptyList()
         else RichMarkdown.fromMarkdown(bodyText).filterNot {
             it.type == RichMarkdown.BlockType.PARAGRAPH && it.plainText.isBlank()
+        }
+    }
+    val blockFindStarts = remember(blocks, find.query, find.options, findStartIndex) {
+        var cursor = findStartIndex
+        blocks.map { block ->
+            val start = cursor
+            if (find.active) {
+                cursor += when (block.type) {
+                    RichMarkdown.BlockType.DIVIDER -> 0
+                    RichMarkdown.BlockType.TABLE -> block.rows.sumOf { row ->
+                        row.sumOf { cell ->
+                            EditingTools.findMatches(
+                                RichMarkdown.parseInlineSpans(cell).joinToString("") { it.text },
+                                find.query,
+                                find.options,
+                            ).size
+                        }
+                    }
+                    else -> EditingTools.findMatches(block.plainText, find.query, find.options).size
+                }
+            }
+            start to cursor
         }
     }
     val entities = remember(bodyText) { CrossAppSyncModule.extractSmartEntities(bodyText) }
@@ -249,12 +307,19 @@ private fun MarkdownEntityReaderContent(
         if (blocks.isEmpty()) {
             Text(
                 text = "No text content yet. Switch to EDIT mode to start writing.",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.withNoteTypography(noteTypo),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontStyle = FontStyle.Italic,
             )
         } else {
             blocks.forEachIndexed { idx, block ->
+                val (blockStartIdx, blockEndIdx) = blockFindStarts.getOrElse(idx) { findStartIndex to findStartIndex }
+                val hasActiveMatch = find.active && find.activeIndex in blockStartIdx until blockEndIdx
+                val trackActiveMod = if (hasActiveMatch && onActiveFindY != null) {
+                    Modifier.onGloballyPositioned { coords -> onActiveFindY(coords.positionInParent().y.roundToInt()) }
+                } else {
+                    Modifier
+                }
                 when (block.type) {
                     RichMarkdown.BlockType.H1,
                     RichMarkdown.BlockType.H2,
@@ -269,15 +334,15 @@ private fun MarkdownEntityReaderContent(
                             else -> MaterialTheme.typography.titleSmall
                         }
                         Text(
-                            text = renderInlineSpans(block.spans),
-                            style = style.copy(fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold),
+                            text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx),
+                            style = style.copy(fontFamily = EditorialSerifFont, fontWeight = FontWeight.SemiBold).withNoteTypography(noteTypo),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(top = if (idx == 0) 0.dp else 6.dp),
+                            modifier = trackActiveMod.padding(top = if (idx == 0) 0.dp else 6.dp),
                         )
                     }
                     RichMarkdown.BlockType.QUOTE -> {
                         Row(
-                            modifier = Modifier
+                            modifier = trackActiveMod
                                 .fillMaxWidth()
                                 .height(IntrinsicSize.Min)
                                 .clip(RoundedCornerShape(8.dp))
@@ -292,19 +357,22 @@ private fun MarkdownEntityReaderContent(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = renderInlineSpans(block.spans),
-                                style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
+                                text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx),
+                                style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic).withNoteTypography(noteTypo),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                     RichMarkdown.BlockType.CODE -> {
                         val codeText = block.plainText
+                        val codeAnnotated = remember(codeText, find, blockStartIdx, isDark) {
+                            applyFindHighlights(AnnotatedString(codeText), find, blockStartIdx, isDark).first
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = trackActiveMod.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 DisableSelection {
@@ -331,8 +399,8 @@ private fun MarkdownEntityReaderContent(
                                     }
                                 }
                                 Text(
-                                    text = codeText,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = EditorialMonoFont),
+                                    text = codeAnnotated,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = EditorialMonoFont).withNoteTypography(noteTypo),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -340,20 +408,20 @@ private fun MarkdownEntityReaderContent(
                     }
                     RichMarkdown.BlockType.BULLET -> {
                         Row(
-                            modifier = Modifier
+                            modifier = trackActiveMod
                                 .fillMaxWidth()
                                 .padding(start = (block.indent * 18).dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text(
                                 text = "•",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(end = 10.dp),
                             )
                             Text(
-                                text = renderInlineSpans(block.spans),
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx),
+                                style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -361,20 +429,20 @@ private fun MarkdownEntityReaderContent(
                     RichMarkdown.BlockType.NUMBERED -> {
                         val num = RichMarkdown.displayNumberAt(blocks, idx)
                         Row(
-                            modifier = Modifier
+                            modifier = trackActiveMod
                                 .fillMaxWidth()
                                 .padding(start = (block.indent * 18).dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text(
                                 text = "$num.",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium).withNoteTypography(noteTypo),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(end = 8.dp),
                             )
                             Text(
-                                text = renderInlineSpans(block.spans),
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx),
+                                style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -383,7 +451,7 @@ private fun MarkdownEntityReaderContent(
                     RichMarkdown.BlockType.TASK_DONE -> {
                         val done = block.type == RichMarkdown.BlockType.TASK_DONE
                         Row(
-                            modifier = Modifier
+                            modifier = trackActiveMod
                                 .fillMaxWidth()
                                 .padding(start = (block.indent * 18).dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -396,8 +464,8 @@ private fun MarkdownEntityReaderContent(
                                 tint = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = renderInlineSpans(block.spans, forceStrike = done),
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx, forceStrike = done),
+                                style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                 color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -408,12 +476,15 @@ private fun MarkdownEntityReaderContent(
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
-                    RichMarkdown.BlockType.TABLE -> MarkdownTable(block.rows)
+                    RichMarkdown.BlockType.TABLE -> Box(modifier = trackActiveMod) {
+                        MarkdownTable(rows = block.rows, find = find, findStartIndex = blockStartIdx)
+                    }
                     RichMarkdown.BlockType.PARAGRAPH -> {
                         Text(
-                            text = renderInlineSpans(block.spans),
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = renderInlineSpansHighlighted(block.spans, find, blockStartIdx),
+                            style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = trackActiveMod,
                         )
                     }
                 }
@@ -507,8 +578,26 @@ private fun EntityActionChips(
 
 /** A Markdown table: header row in bold, scrolls sideways when wide. */
 @Composable
-internal fun MarkdownTable(rows: List<List<String>>) {
+internal fun MarkdownTable(
+    rows: List<List<String>>,
+    find: NoteFindState = NoteFindState(),
+    findStartIndex: Int = 0,
+) {
+    val noteTypo = LocalNoteTypography.current
     val cols = rows.maxOfOrNull { it.size } ?: 0
+    val cellStarts = remember(rows, cols, find.query, find.options, findStartIndex) {
+        var cursor = findStartIndex
+        rows.map { row ->
+            (0 until cols).map { c ->
+                val s = cursor
+                if (find.active) {
+                    val plain = RichMarkdown.parseInlineSpans(row.getOrElse(c) { "" }).joinToString("") { it.text }
+                    cursor += EditingTools.findMatches(plain, find.query, find.options).size
+                }
+                s
+            }
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -525,10 +614,11 @@ internal fun MarkdownTable(rows: List<List<String>>) {
                     ),
                 ) {
                     (0 until cols).forEach { c ->
+                        val cellStart = cellStarts.getOrNull(r)?.getOrNull(c) ?: findStartIndex
                         Text(
-                            text = renderInlineMarkdown(row.getOrElse(c) { "" }),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (r == 0) FontWeight.SemiBold else null,
+                            text = renderInlineMarkdown(row.getOrElse(c) { "" }, find, cellStart),
+                            style = MaterialTheme.typography.bodyMedium.withNoteTypography(noteTypo),
+                            fontWeight = if (r == 0) noteTypo.strongFontWeight else null,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .widthIn(min = 72.dp, max = 220.dp)

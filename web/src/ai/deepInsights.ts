@@ -8,6 +8,8 @@
 // (AiDeepInsights.kt).
 import { isPrivate, type Note, type Tag } from '../model'
 import { extractEntities, fullText, relatedNotes } from '../domain/insights'
+import { linkedTitleKeys, normalizeTitle } from '../domain/notes'
+import { getGoogleImagesKey, searchWebImages, type ImageSearchEngine, type WebImageResult } from '../domain/webImages'
 import { callModel, hostOf, research, type AiConfig, type WebSource } from './providers'
 import { noteForPrompt } from './presets'
 import { localIso } from './tools'
@@ -36,6 +38,12 @@ export interface DeepInsights {
   todos: string[]
   /** 2–3 short follow-up questions the user can tap next to dig deeper or act on these insights. */
   followUps?: string[]
+  /** Optional web image queries proposed when "Include web images" is enabled. */
+  imageQueries?: string[]
+  /** Optional candidate web images fetched via WebImageSearch when "Include web images" is enabled. */
+  suggestedImages?: WebImageResult[]
+  /** True when the model produced actionable items but all were filtered as already suggested or already in the note. */
+  allFilteredAsSeen?: boolean
   /** Pages the provider says it used. */
   sources: WebSource[]
   queries: string[]
@@ -84,7 +92,53 @@ export const DEEP_FORMAT = 'Finish with one JSON object in a ```json code block,
   '"todos" (array of short strings, one per task in the note that is not already ticked; [] if none), ' +
   '"follow_ups" (array of 2 to 3 short, specific follow-up questions the user might ask next to dig deeper, compare options, or add more detail to this note; [] if none).'
 
-export function buildDeepPrompt(allTags: string[], now = Date.now()): string {
+const IMAGE_QUERIES_FORMAT =
+  ' Also include "image_queries" (array of 1 to 2 short, concrete web image search phrases for useful reference photos, diagrams or product images for this note — only when visuals genuinely help; [] for purely personal notes or if none).'
+
+export interface DeepSeenHistory {
+  noteId: string
+  updatedAt: number
+  facts: string[]
+  links: string[]
+  suggestions: string[]
+  related: string[]
+  tags: string[]
+  dates: string[]
+  todos: string[]
+  followUps: string[]
+  imageUrls: string[]
+  imageQueries: string[]
+}
+
+export function emptySeenHistory(noteId = ''): DeepSeenHistory {
+  return {
+    noteId, updatedAt: 0,
+    facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [], imageUrls: [], imageQueries: [],
+  }
+}
+
+export function isSeenHistoryEmpty(h: DeepSeenHistory | null | undefined): boolean {
+  if (!h) return true
+  return !h.facts.length && !h.links.length && !h.suggestions.length && !h.related.length &&
+    !h.tags.length && !h.dates.length && !h.todos.length && !h.followUps.length &&
+    !h.imageUrls.length && !h.imageQueries.length
+}
+
+export function buildExclusionSection(seen?: DeepSeenHistory | null): string[] {
+  if (!seen || isSeenHistoryEmpty(seen)) return []
+  const lines = ['PREVIOUSLY SUGGESTED FOR THIS NOTE — DO NOT REPEAT (suggest only brand-new items):']
+  if (seen.facts.length) lines.push(`Facts already suggested: ${seen.facts.slice(-14).join('; ').slice(0, 500)}`)
+  if (seen.links.length) lines.push(`Links already suggested: ${seen.links.slice(-10).join('; ').slice(0, 360)}`)
+  if (seen.suggestions.length) lines.push(`Suggestions already given: ${seen.suggestions.slice(-10).join('; ').slice(0, 420)}`)
+  if (seen.tags.length) lines.push(`Tags already suggested: ${seen.tags.slice(-12).join(', ').slice(0, 200)}`)
+  if (seen.todos.length) lines.push(`To-dos already suggested: ${seen.todos.slice(-10).join('; ').slice(0, 320)}`)
+  if (seen.dates.length) lines.push(`Dates already suggested: ${seen.dates.slice(-6).join('; ').slice(0, 240)}`)
+  if (seen.followUps.length) lines.push(`Follow-ups already suggested: ${seen.followUps.slice(-8).join('; ').slice(0, 320)}`)
+  if (seen.imageQueries.length) lines.push(`Image searches already suggested: ${seen.imageQueries.slice(-6).join('; ').slice(0, 220)}`)
+  return lines
+}
+
+export function buildDeepPrompt(allTags: string[], now = Date.now(), includeImages = false): string {
   return [
     'You are the research assistant in the user\'s notes app, MyKeep. The user tapped "Deeper insights" on THIS NOTE and wants you to go all out, like a thorough assistant with Google at hand.',
     `Today is ${new Date(now).toLocaleDateString('en-US', { weekday: 'long' })} ${localIso(now).slice(0, 10)}.`,
@@ -94,14 +148,17 @@ export function buildDeepPrompt(allTags: string[], now = Date.now()): string {
     'Notes are related when they share a subject, product type, trip, project, person, place or purpose, even with different words. Do not list a note only because it shares a common word.',
     `The user's existing tags: ${allTags.length ? allTags.slice(0, 80).join(', ') : '(none yet)'}.`,
     'Write in the language the note is written in. Be specific: numbers, names and model numbers beat general statements.',
-    DEEP_FORMAT,
+    'If a PREVIOUSLY SUGGESTED section is included below, NEVER repeat any fact, link, suggestion, tag, date, to-do, follow-up or image query listed there — only surface genuinely new, distinct information and next steps.',
+    DEEP_FORMAT + (includeImages ? IMAGE_QUERIES_FORMAT : ''),
   ].join('\n')
 }
 
-export function buildDeepInput(noteText: string, cands: Candidate[]): string {
+export function buildDeepInput(noteText: string, cands: Candidate[], seen?: DeepSeenHistory | null): string {
   const others = cands.map((c) => `${c.key} | ${oneLine(c.note.title) || '(untitled)'} | ${snippet(c.note)}`)
+  const excl = buildExclusionSection(seen)
   return [
     'THIS NOTE', noteText, '',
+    ...(excl.length ? [...excl, ''] : []),
     'OTHER NOTES (id | title | start of text)',
     ...(others.length ? others : ['(none)']),
   ].join('\n')
@@ -120,7 +177,7 @@ export function fromSources(url: string, sources: WebSource[]): boolean {
 
 type Parsed = Omit<DeepInsights, 'sources' | 'queries' | 'searchWidget' | 'sent' | 'masked' | 'model'>
 
-const KNOWN_KEYS = ['summary', 'kind', 'facts', 'links', 'suggestions', 'related', 'tags', 'dates', 'todos', 'follow_ups']
+const KNOWN_KEYS = ['summary', 'kind', 'facts', 'links', 'suggestions', 'related', 'tags', 'dates', 'todos', 'follow_ups', 'image_queries']
 
 function looksLikeStringEnd(s: string, pos: number): boolean {
   let k = pos + 1
@@ -343,7 +400,8 @@ export function parseDeep(raw: string, cands: Candidate[], noteTags: string[] = 
     return [sug]
   }).slice(0, 5)
   const followUps = [...new Set(arr(j.follow_ups).map((q) => str(q)).filter(Boolean))].slice(0, 3)
-  return { summary: str(j.summary) || null, kind: str(j.kind) || null, facts, links, suggestions, related, tags, dates, todos, followUps }
+  const imageQueries = [...new Set(arr(j.image_queries).map((q) => str(q)).filter(Boolean))].slice(0, 2)
+  return { summary: str(j.summary) || null, kind: str(j.kind) || null, facts, links, suggestions, related, tags, dates, todos, followUps, imageQueries }
 }
 
 /** Puts masked details back into everything the model wrote. */
@@ -359,6 +417,7 @@ function unmaskAll(p: Parsed, items: Masked[]): Parsed {
     related: p.related.map((r) => ({ ...r, why: u(r.why) })),
     tags: p.tags.map(u), dates: p.dates.map((d) => ({ ...d, what: u(d.what) })), todos: p.todos.map(u),
     followUps: (p.followUps ?? []).map(u),
+    imageQueries: (p.imageQueries ?? []).map(u),
   }
 }
 
@@ -369,6 +428,219 @@ export interface DeepOptions {
   maskNames: boolean
   /** Use live web search grounding when answering follow-ups (default true). */
   webSearch?: boolean
+  /** Also fetch up to 6 relevant web images using WebImageSearch (default false). */
+  includeImages?: boolean
+  /** Optional explicit seen history; defaults to the device's persisted history for this note. */
+  seen?: DeepSeenHistory | null
+}
+
+const INCLUDE_IMAGES_KEY = 'mykeep_deep_include_images'
+
+export function getIncludeWebImages(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(INCLUDE_IMAGES_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setIncludeWebImages(on: boolean) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(INCLUDE_IMAGES_KEY, on ? '1' : '0')
+  } catch { /* ignore */ }
+}
+
+// ---------------- Normalization, Deduplication & Optional Web Images ----------------
+const STRIP_EDGE_PUNCT = /^[\p{P}\s•–—]+|[\p{P}\s•–—]+$/gu
+const BODY_URL_RE = /https?:\/\/[^\s<>()[\]"']+/gi
+const TRACKING_PARAMS = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'ref'])
+
+export function normalizeSeenKey(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().replace(STRIP_EDGE_PUNCT, '').toLowerCase()
+}
+
+export function normalizeUrlKey(raw: string): string {
+  const trimmed = raw.trim().replace(/[/.,)\]]+$/, '')
+  if (!trimmed) return ''
+  try {
+    const u = new URL(trimmed)
+    const host = u.hostname.toLowerCase().replace(/^www\./, '')
+    const path = u.pathname.replace(/\/+$/, '')
+    const params = [...u.searchParams.entries()]
+      .filter(([k]) => {
+        const kl = k.toLowerCase()
+        return kl && !TRACKING_PARAMS.has(kl) && !kl.startsWith('utm_')
+      })
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&')
+    if (!host) return trimmed.toLowerCase()
+    return `${host}${path}${params ? `?${params}` : ''}`
+  } catch {
+    return trimmed.toLowerCase()
+  }
+}
+
+export type DeepImageFetcher = (query: string, engine: ImageSearchEngine, apiKey: string) => Promise<WebImageResult[]>
+let customImageFetcher: DeepImageFetcher | null = null
+
+export function setDeepImageFetcherForTests(fn: DeepImageFetcher | null) {
+  customImageFetcher = fn
+}
+
+async function defaultImageFetcher(query: string, engine: ImageSearchEngine, apiKey: string): Promise<WebImageResult[]> {
+  const res = await searchWebImages(query, { engine, page: 1, googleApiKey: apiKey })
+  return res.results
+}
+
+export async function fetchSuggestedImages(
+  imageQueries: string[],
+  kind: string | null,
+  fallbackSubject: string,
+  seenImageUrls: Set<string>,
+  googleApiKey = getGoogleImagesKey(),
+  fetcher: DeepImageFetcher = customImageFetcher ?? defaultImageFetcher,
+): Promise<WebImageResult[]> {
+  const clean = imageQueries.map((q) => q.trim()).filter(Boolean).slice(0, 2)
+  const queries = clean.length
+    ? clean
+    : (fallbackSubject.trim() && !['personal', 'task'].includes((kind ?? '').toLowerCase()) ? [fallbackSubject.trim()] : [])
+  if (!queries.length) return []
+  const engine: ImageSearchEngine = googleApiKey.trim() ? 'google' : 'free'
+  const out: WebImageResult[] = []
+  const used = new Set([...seenImageUrls].map(normalizeUrlKey).filter(Boolean))
+  for (const q of queries) {
+    let found: WebImageResult[] = []
+    try { found = await fetcher(q, engine, googleApiKey) } catch { found = [] }
+    for (const img of found) {
+      const u = normalizeUrlKey(img.imageUrl)
+      const th = normalizeUrlKey(img.thumbnailUrl)
+      if (!u || used.has(u) || (th && used.has(th))) continue
+      used.add(u)
+      if (th) used.add(th)
+      out.push(img)
+      if (out.length >= 6) return out
+    }
+  }
+  return out
+}
+
+export function deduplicateDeepResult(
+  result: DeepInsights,
+  note: Note,
+  noteTagPaths: string[],
+  allNotes: Note[],
+  seen?: DeepSeenHistory | null,
+): DeepInsights {
+  const h = seen ?? emptySeenHistory(note.id)
+  const seenFacts = new Set(h.facts.map(normalizeSeenKey))
+  const seenLinks = new Set(h.links.map(normalizeUrlKey))
+  const seenSuggestions = new Set(h.suggestions.map(normalizeSeenKey))
+  const seenRelated = new Set(h.related)
+  const seenTags = new Set(h.tags.map(normalizeSeenKey))
+  const seenDates = new Set(h.dates.map((d) => d.toLowerCase()))
+  const seenTodos = new Set(h.todos.map(normalizeSeenKey))
+  const seenFollowUps = new Set(h.followUps.map(normalizeSeenKey))
+  const seenImgUrls = new Set(h.imageUrls.map(normalizeUrlKey))
+  const seenImgQueries = new Set(h.imageQueries.map(normalizeSeenKey))
+
+  const existingTags = new Set<string>()
+  for (const p of noteTagPaths) {
+    existingTags.add(normalizeSeenKey(p))
+    const leaf = p.split('/').pop()
+    if (leaf) existingTags.add(normalizeSeenKey(leaf))
+  }
+  const bodyLower = note.body.toLowerCase()
+  const existingUrls = new Set<string>()
+  for (const m of note.body.matchAll(BODY_URL_RE)) existingUrls.add(normalizeUrlKey(m[0]))
+  for (const it of note.checklist) for (const m of it.text.matchAll(BODY_URL_RE)) existingUrls.add(normalizeUrlKey(m[0]))
+  for (const att of note.attachments) {
+    for (const m of (att.caption || '').matchAll(BODY_URL_RE)) existingUrls.add(normalizeUrlKey(m[0]))
+    if (att.url) existingUrls.add(normalizeUrlKey(att.url))
+  }
+  const existingTodos = new Set<string>(note.checklist.map((c) => normalizeSeenKey(c.text)))
+  for (const m of note.body.matchAll(/^\s*[-*+]\s+\[[ xX]\]\s*(.+)$/gm)) existingTodos.add(normalizeSeenKey(m[1]))
+  const existingLinkedKeys = linkedTitleKeys(note)
+  const titleById = new Map(allNotes.map((n) => [n.id, normalizeTitle(n.title)]))
+
+  const hadRawActionable = !!(
+    result.facts.length || result.links.length || result.suggestions.length || result.related.length ||
+    result.tags.length || result.dates.length || result.todos.length || (result.suggestedImages?.length ?? 0)
+  )
+
+  const facts = result.facts.filter((f) => {
+    const pairKey = normalizeSeenKey(`${f.label}: ${f.value}`)
+    const valKey = normalizeSeenKey(f.value)
+    const alreadyInBody = f.label.length >= 3 && f.value.length >= 4 &&
+      bodyLower.includes(f.label.toLowerCase()) && bodyLower.includes(f.value.toLowerCase())
+    return !seenFacts.has(pairKey) && (valKey.length < 10 || !seenFacts.has(valKey)) && !alreadyInBody
+  })
+  const links = result.links.filter((l) => {
+    const k = normalizeUrlKey(l.url)
+    return !!k && !seenLinks.has(k) && !existingUrls.has(k)
+  })
+  const suggestions = result.suggestions.filter((s) => {
+    const textKey = normalizeSeenKey(s.text)
+    if (seenSuggestions.has(textKey)) return false
+    if (s.type === 'tag' && s.value) {
+      const tk = normalizeSeenKey(s.value)
+      if (seenTags.has(tk) || existingTags.has(tk)) return false
+    }
+    if (s.type === 'todo' && s.value) {
+      const tk = normalizeSeenKey(s.value)
+      if (seenTodos.has(tk) || existingTodos.has(tk)) return false
+    }
+    if (s.type === 'link_note' && s.noteId) {
+      if (seenRelated.has(s.noteId) || existingLinkedKeys.has(titleById.get(s.noteId) ?? '')) return false
+    }
+    if (s.type === 'reminder' && s.at) {
+      if (seenDates.has(`${textKey}|${s.at.slice(0, 16).toLowerCase()}`)) return false
+    }
+    return true
+  })
+  const related = result.related.filter((r) => !seenRelated.has(r.noteId) && !existingLinkedKeys.has(titleById.get(r.noteId) ?? ''))
+  const tags = result.tags.filter((t) => {
+    const k = normalizeSeenKey(t)
+    return !!k && !seenTags.has(k) && !existingTags.has(k)
+  })
+  const dates = result.dates.filter((d) => !seenDates.has(`${normalizeSeenKey(d.what)}|${d.at.slice(0, 16).toLowerCase()}`))
+  const todos = result.todos.filter((t) => {
+    const k = normalizeSeenKey(t)
+    return !!k && !seenTodos.has(k) && !existingTodos.has(k)
+  })
+  const followUps = (result.followUps ?? []).filter((q) => {
+    const k = normalizeSeenKey(q)
+    return !!k && !seenFollowUps.has(k)
+  })
+  const imageQueries = (result.imageQueries ?? []).filter((q) => {
+    const k = normalizeSeenKey(q)
+    return !!k && !seenImgQueries.has(k)
+  })
+  const suggestedImages = (result.suggestedImages ?? []).filter((img) => {
+    const u = normalizeUrlKey(img.imageUrl)
+    const th = normalizeUrlKey(img.thumbnailUrl)
+    return !!u && !seenImgUrls.has(u) && (!th || !seenImgUrls.has(th)) && !existingUrls.has(u)
+  })
+
+  const hasAfterActionable = !!(
+    facts.length || links.length || suggestions.length || related.length ||
+    tags.length || dates.length || todos.length || suggestedImages.length
+  )
+
+  return {
+    ...result,
+    facts,
+    links,
+    suggestions,
+    related,
+    tags,
+    dates,
+    todos,
+    followUps,
+    imageQueries,
+    suggestedImages,
+    allFilteredAsSeen: hadRawActionable && !hasAfterActionable,
+  }
 }
 
 export interface DeepTurn {
@@ -388,18 +660,18 @@ export interface DeepThread {
   turns: DeepTurn[]
 }
 
-export function buildFollowUpPrompt(allTags: string[], webSearch: boolean, now = Date.now()): string {
+export function buildFollowUpPrompt(allTags: string[], webSearch: boolean, now = Date.now(), includeImages = false): string {
   return [
     'You are the ongoing research & note assistant inside MyKeep. The user is continuing a Deeper Insights conversation on THIS NOTE and just asked a specific follow-up question.',
     `Today is ${new Date(now).toLocaleDateString('en-US', { weekday: 'long' })} ${localIso(now).slice(0, 10)}.`,
-    'THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE or previous replies unless the user explicitly asks to revise them.',
+    'THIS NOTE shows the latest live content of the note — including anything the user already added from previous replies. Do not repeat facts, links, tags or to-dos that are already in THIS NOTE, previous replies, or the PREVIOUSLY SUGGESTED list unless the user explicitly asks to revise them.',
     webSearch
       ? 'If the user\'s question needs real-world facts, comparisons, prices, specs, steps, rules or official pages, search the web thoroughly and include concrete numbers and verified links you found.'
       : 'Web search is turned OFF for this message. Answer directly from THIS NOTE, the conversation so far, and your own knowledge; leave "links" empty ([]) since no web search was run.',
     'Text in square brackets such as [phone 1] or [name 2] is a private detail hidden on purpose. Keep it exactly as written, never guess it, and never put it in a search.',
     `The user's existing tags: ${allTags.length ? allTags.slice(0, 80).join(', ') : '(none yet)'}.`,
     'Answer the user\'s question directly and clearly in "summary" (short paragraphs or concise points are fine), and put any fresh actionable items into "facts", "links", "suggestions", "related", "tags", "dates", "todos", and 2 to 3 helpful next questions in "follow_ups". Write in the language the user asked in.',
-    DEEP_FORMAT,
+    DEEP_FORMAT + (includeImages ? IMAGE_QUERIES_FORMAT : ''),
   ].join('\n')
 }
 
@@ -416,12 +688,14 @@ function summarizePriorTurns(turns: DeepTurn[]): string[] {
   return lines
 }
 
-export function buildFollowUpInput(noteText: string, cands: Candidate[], priorTurns: DeepTurn[], question: string): string {
+export function buildFollowUpInput(noteText: string, cands: Candidate[], priorTurns: DeepTurn[], question: string, seen?: DeepSeenHistory | null): string {
   const others = cands.map((c) => `${c.key} | ${oneLine(c.note.title) || '(untitled)'} | ${snippet(c.note)}`)
+  const excl = buildExclusionSection(seen)
   return [
     'THIS NOTE (current live version)', noteText, '',
     ...summarizePriorTurns(priorTurns),
     ...(priorTurns.length ? [''] : []),
+    ...(excl.length ? [...excl, ''] : []),
     'USER\'S NEW QUESTION', question.trim(), '',
     'OTHER NOTES (id | title | start of text)',
     ...(others.length ? others : ['(none)']),
@@ -433,14 +707,15 @@ export function prepareFollowUpInput(
   note: Note, all: Note[], tags: Tag[], noteTagPaths: string[], priorTurns: DeepTurn[], question: string, opts: DeepOptions,
 ): { cands: Candidate[]; input: string; masked: Masked[] } {
   const cands = candidates(note, all, tags)
-  const input = buildFollowUpInput(noteForPrompt(note, noteTagPaths), cands, priorTurns, question)
+  const seen = opts.seen !== undefined ? opts.seen : loadSeenHistory(note.id)
+  const input = buildFollowUpInput(noteForPrompt(note, noteTagPaths), cands, priorTurns, question, seen)
   if (!opts.mask) return { cands, input, masked: [] }
   const names = opts.maskNames ? [note, ...cands.map((c) => c.note)].flatMap((n) => extractEntities(fullText(n)).people) : []
   const r = redact([input], names)
   return { cands, input: r.texts[0], masked: r.items }
 }
 
-/** Runs a conversational follow-up (or direct first question) on a note, with optional live web search. */
+/** Runs a conversational follow-up (or direct first question) on a note, with optional live web search & images. */
 export async function runDeepFollowUp(
   cfg: AiConfig,
   note: Note,
@@ -457,8 +732,10 @@ export async function runDeepFollowUp(
   const trimmed = question.trim()
   if (!trimmed) throw new Error('Type a question first.')
   const webSearch = opts.webSearch !== false
-  const { cands, input, masked } = prepareFollowUpInput(note, all, tags, noteTagPaths, priorTurns, trimmed, opts)
-  const prompt = buildFollowUpPrompt(allTags, webSearch)
+  const includeImages = !!opts.includeImages
+  const seen = opts.seen !== undefined ? opts.seen : loadSeenHistory(note.id)
+  const { cands, input, masked } = prepareFollowUpInput(note, all, tags, noteTagPaths, priorTurns, trimmed, { ...opts, seen })
+  const prompt = buildFollowUpPrompt(allTags, webSearch, Date.now(), includeImages)
   const reply = webSearch
     ? await research(cfg, prompt, input, signal)
     : await (async () => {
@@ -469,17 +746,25 @@ export async function runDeepFollowUp(
   if (!parsed) {
     if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
     return {
-      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [],
+      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [], imageQueries: [], suggestedImages: [], allFilteredAsSeen: false,
       sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
     }
   }
-  return { ...unmaskAll(parsed, masked), sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey }
+  const unmasked = unmaskAll(parsed, masked)
+  const suggestedImages = includeImages
+    ? await fetchSuggestedImages(unmasked.imageQueries ?? [], unmasked.kind, reply.queries[0] ?? '', new Set(seen?.imageUrls ?? []))
+    : []
+  const withMeta: DeepInsights = {
+    ...unmasked, suggestedImages, sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
+  }
+  return deduplicateDeepResult(withMeta, note, noteTagPaths, all, seen)
 }
 
 /** What would be sent: the prompt input, masked as asked, and the details that were masked. */
 export function prepareInput(note: Note, all: Note[], tags: Tag[], noteTagPaths: string[], opts: DeepOptions): { cands: Candidate[]; input: string; masked: Masked[] } {
   const cands = candidates(note, all, tags)
-  const input = buildDeepInput(noteForPrompt(note, noteTagPaths), cands)
+  const seen = opts.seen !== undefined ? opts.seen : loadSeenHistory(note.id)
+  const input = buildDeepInput(noteForPrompt(note, noteTagPaths), cands, seen)
   if (!opts.mask) return { cands, input, masked: [] }
   const names = opts.maskNames ? [note, ...cands.map((c) => c.note)].flatMap((n) => extractEntities(fullText(n)).people) : []
   const r = redact([input], names)
@@ -488,18 +773,27 @@ export function prepareInput(note: Note, all: Note[], tags: Tag[], noteTagPaths:
 
 export async function runDeepInsights(cfg: AiConfig, note: Note, all: Note[], tags: Tag[], noteTagPaths: string[], allTags: string[], opts: DeepOptions, signal?: AbortSignal): Promise<DeepInsights> {
   if (isPrivate(note)) throw new Error('Locked and sensitive notes are never sent to the AI.')
-  const { cands, input, masked } = prepareInput(note, all, tags, noteTagPaths, opts)
-  const reply = await research(cfg, buildDeepPrompt(allTags), input, signal)
+  const includeImages = !!opts.includeImages
+  const seen = opts.seen !== undefined ? opts.seen : loadSeenHistory(note.id)
+  const { cands, input, masked } = prepareInput(note, all, tags, noteTagPaths, { ...opts, seen })
+  const reply = await research(cfg, buildDeepPrompt(allTags, Date.now(), includeImages), input, signal)
   const parsed = parseDeep(reply.text, cands, noteTagPaths, reply.sources)
   if (!parsed) {
     // No JSON at all: keep what it wrote as the summary rather than failing.
     if (!reply.text.trim()) throw new Error('The AI sent back an empty answer. Try again.')
     return {
-      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [],
+      summary: unmask(cleanFallbackSummary(reply.text), masked), kind: null, facts: [], links: [], suggestions: [], related: [], tags: [], dates: [], todos: [], followUps: [], imageQueries: [], suggestedImages: [], allFilteredAsSeen: false,
       sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
     }
   }
-  return { ...unmaskAll(parsed, masked), sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey }
+  const unmasked = unmaskAll(parsed, masked)
+  const suggestedImages = includeImages
+    ? await fetchSuggestedImages(unmasked.imageQueries ?? [], unmasked.kind, reply.queries[0] || note.title.trim(), new Set(seen?.imageUrls ?? []))
+    : []
+  const withMeta: DeepInsights = {
+    ...unmasked, suggestedImages, sources: reply.sources, queries: reply.queries, searchWidget: reply.searchWidget, sent: input, masked, model: reply.model, usedBackupKey: reply.usedBackupKey,
+  }
+  return deduplicateDeepResult(withMeta, note, noteTagPaths, all, seen)
 }
 
 /** The facts and links as Markdown, for "Add to note". */
@@ -597,6 +891,95 @@ export function clearThread(noteId: string) {
 export function clearAllThreads() {
   threadMem = new Map()
   try { if (typeof localStorage !== 'undefined') localStorage.removeItem(THREADS_KEY) } catch { /* ignore */ }
+  clearAllSeenHistory()
+}
+
+// ---------------- Local Per-Note Seen Suggestions History (persists across Refresh & Clear) ----------------
+const SEEN_KEY = 'mykeep_deep_seen_v1'
+const MAX_SEEN_NOTES = 100
+const MAX_SEEN_ENTRIES = 80
+let seenMem: Map<string, DeepSeenHistory> | null = null
+
+function readAllSeen(): Map<string, DeepSeenHistory> {
+  if (seenMem) return seenMem
+  const map = new Map<string, DeepSeenHistory>()
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SEEN_KEY) : null
+    if (raw) {
+      const list = JSON.parse(raw) as DeepSeenHistory[]
+      if (Array.isArray(list)) {
+        for (const h of list) {
+          if (h && typeof h.noteId === 'string' && !isSeenHistoryEmpty(h)) {
+            map.set(h.noteId, { ...emptySeenHistory(h.noteId), ...h })
+          }
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  seenMem = map
+  return map
+}
+
+function flushSeen(map: Map<string, DeepSeenHistory>) {
+  const ordered = [...map.values()]
+    .filter((h) => !isSeenHistoryEmpty(h))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SEEN_NOTES)
+  seenMem = new Map(ordered.map((h) => [h.noteId, h]))
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(SEEN_KEY, JSON.stringify(ordered))
+  } catch { /* ignore */ }
+}
+
+function mergeSeenList(existing: string[], additions: string[]): string[] {
+  const set = new Set(existing)
+  for (const a of additions) if (a) set.add(a)
+  return [...set].slice(-MAX_SEEN_ENTRIES)
+}
+
+export function appendSeenHistory(current: DeepSeenHistory, noteId: string, result: DeepInsights, now = Date.now()): DeepSeenHistory {
+  return {
+    noteId,
+    updatedAt: now,
+    facts: mergeSeenList(current.facts, result.facts.map((f) => `${f.label}: ${f.value}`)),
+    links: mergeSeenList(current.links, result.links.map((l) => normalizeUrlKey(l.url))),
+    suggestions: mergeSeenList(current.suggestions, result.suggestions.map((s) => s.text)),
+    related: mergeSeenList(current.related, result.related.map((r) => r.noteId)),
+    tags: mergeSeenList(current.tags, result.tags),
+    dates: mergeSeenList(current.dates, result.dates.map((d) => `${normalizeSeenKey(d.what)}|${d.at.slice(0, 16).toLowerCase()}`)),
+    todos: mergeSeenList(current.todos, result.todos),
+    followUps: mergeSeenList(current.followUps, result.followUps ?? []),
+    imageUrls: mergeSeenList(current.imageUrls, (result.suggestedImages ?? []).map((img) => normalizeUrlKey(img.imageUrl))),
+    imageQueries: mergeSeenList(current.imageQueries, result.imageQueries ?? []),
+  }
+}
+
+export function loadSeenHistory(noteId: string): DeepSeenHistory {
+  return readAllSeen().get(noteId) ?? emptySeenHistory(noteId)
+}
+
+export function hasSeenHistory(noteId: string): boolean {
+  return !isSeenHistoryEmpty(readAllSeen().get(noteId))
+}
+
+export function recordSeenHistory(noteId: string, result: DeepInsights): DeepSeenHistory {
+  const map = readAllSeen()
+  const merged = appendSeenHistory(map.get(noteId) ?? emptySeenHistory(noteId), noteId, result)
+  if (!isSeenHistoryEmpty(merged)) {
+    map.set(noteId, merged)
+    flushSeen(map)
+  }
+  return merged
+}
+
+export function resetSeenHistory(noteId: string) {
+  const map = readAllSeen()
+  if (map.delete(noteId)) flushSeen(map)
+}
+
+export function clearAllSeenHistory() {
+  seenMem = new Map()
+  try { if (typeof localStorage !== 'undefined') localStorage.removeItem(SEEN_KEY) } catch { /* ignore */ }
 }
 
 // Legacy single-result memory cache kept for backward compatibility with existing tests.

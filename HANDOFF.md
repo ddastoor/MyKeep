@@ -4,28 +4,39 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.68.0** (1:1 Android & Web **Web Image Search** & **Append Any
-Capture Bar Item to an Existing Note**:
-(1) **Search web images** (`WebImageSearch.kt` / `WebImageSearchDialog.kt` ↔ `webImages.ts` /
-`WebImageDialog.tsx`, `new_web_images` in `testdata/commands.json`) from both the bottom capture bar
-and inside any open note's editor toolbar: zero-setup free search via **Openverse + Wikimedia
-Commons / Wikipedia**, optional real **Google Images** via a device-local **Serper.dev** BYOK key
-(encrypted in Android Keystore `WebImageKeyStore` / Web `localStorage`, never synced to Drive),
-plus **Open Google Images** shortcut and **Paste image (`Ctrl+V` / URL)**, multi-select numbered
-grid downloading offline `IMAGE` attachments synced via Google Drive;
-(2) **Sticky bottom-bar target switcher & searchable Existing Note Picker** (`CaptureAppend.kt` /
-`CaptureAppendDialogs.kt` ↔ `captureAppend.ts` / `CaptureAppendDialogs.tsx`): defaults to `New note`,
-pins any chosen existing note (`Adding to: <Note> · Change ×`) across captures until `×` is tapped,
-offers Text/Checklist mini-composers and **Add to existing note…** right inside capture dialogs
-(Sketch, Voice, Camera, Web Images, Scan, Place, WhatsApp), excludes Trash/locked/sensitive notes
-with an optional **Include archived** toggle, preserves cancel safety via explicit
-`throwawayCaptureNoteId`, records Version History + triggers Drive auto-sync, and immediately opens
-the note scrolled to the newly appended content; zero Room DB / Google Drive sync schema changes;
-builds on v1.67.0 Conversational Deeper Insights, v1.66.2 web deploy blank-screen fix, v1.66.1 AI
-assistant wrap-up/duplicate-scan fix, v1.66.0 QR photo reconstruction & unified multi-select Rich
-Text Editor, v1.65.0 unsaved-changes prompt, v1.64.1 multiline checklist editing, and v1.64.0 Rich
-Text ↔ Markdown WYSIWYG Editor; zero main Kotlin/Vite warnings; full headless Android + Wear + Web +
-Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.69.0** (6 cross-platform 1:1 Android & Web upgrades:
+(1) **Pull-to-sync on Home** (`HomeScreen.kt` Material 3 `PullToRefreshBox` ↔ `NotesView.tsx` touch
+pull-to-refresh with `pullDistRef`): triggers immediate Drive sync when signed in or shows a
+`"Sign in to Google Drive to sync"` prompt with a 1-tap `Sync` action when signed out, keeping the
+Android search-bar swipe-down for Quick Switcher untouched;
+(2) **Device-local Note Font Size & Boldness sliders** (`NoteTypography.kt`,
+`NoteTypographySettings.kt`, `UserPreferencesRepository.kt` ↔ `store.ts`, `App.tsx`, `screens.tsx`,
+`styles.css`): `80%–160%` scale + `Normal / Medium / Semi-bold / Bold` (400–700) with live preview
+and Reset, applied to open note READ/EDIT content and Home card previews while keeping app chrome
+untouched;
+(3) **Full In-Note Search in READ & EDIT modes** (`InNoteFind.kt`, `EditingTools.kt`,
+`EditingPrivacyScreens.kt`, `MarkdownReader.kt`, `RichMarkdownEditor.kt`, `NoteDetailScreen.kt` ↔
+`editing.ts`, `editingTools.tsx`, `Markdown.tsx`, `RichMarkdownEditor.tsx`, `NoteEditor.tsx`):
+direct top-bar 🔍 icon visible on all screen widths (including 320px), inline amber/terracotta
+highlights (React `<mark>` in READ + non-mutating CSS Custom Highlight API in Web Rich Text +
+`VisualTransformation`/`AnnotatedString` on Android), `X of Y` Prev/Next auto-scroll across Title,
+Body, and Checklists, `Aa` & Whole word toggles, and Replace gated to EDIT mode;
+(4) **Deeper Insights optional Web Images** (`AiDeepInsights.kt` / `AiDeepInsightsUi.kt` ↔
+`deepInsights.ts` / `insights.tsx`): device-local `Include web images` toggle (Off by default)
+pulling up to 6 relevant images on both initial run and follow-ups via `v1.68.0` Web Image Search
+with multi-select & 1-tap offline attachment insert;
+(5) **Deeper Insights duplicate-free per-note history (`DeepSeenHistory`)**: persisted locally per
+note across Refresh & Clear (`deep_insights_seen.json` / `mykeep_deep_seen_v1`), injected into
+prompts (redacted when masking is on) and hard-filtered client-side against both seen history and
+live note content, with explicit `Reset history` button and automatic wipe on Vault lock / permanent
+delete;
+(6) **Keyword-free note merge selection**: new 3rd **`Pick notes`** tab inside **Duplicates & merges**
+(`DuplicatesAndMeetingScreens.kt` ↔ `screens.tsx`) with clickable filter/sort chips + sticky
+`Merge N…` bar, plus a 1-tap **`Select to merge`** Home chip with card checkboxes and direct `Merge`
+bar button; zero Room DB / Google Drive sync schema changes; zero new main Kotlin/Vite warnings;
+builds on v1.68.0 Web Image Search & Sticky Append-to-Existing-Note, v1.67.0 Conversational Deeper
+Insights, v1.66.2 web deploy blank-screen fix, v1.66.0 QR reconstruction & multi-select Rich Text
+Editor; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

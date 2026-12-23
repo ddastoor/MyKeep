@@ -10,7 +10,8 @@ import { isPrivate, newChecklistItem, noteColor, sortedChecklist, tagColorCss, u
 import { activeLinkQuery, appendLinkIfMissing, backlinks, linkedTitleKeys, linkSuggestions, normalizeTitle, noteAlreadyLinks, noteAsPlainText, outgoingLinks, parseRecurrence, recurrenceShortLabel, resolveLink, textStats } from '../domain/notes'
 import { parseSmartDate } from '../domain/smartDate'
 import { noteToMarkdown } from '../domain/takeout'
-import { Markdown } from './Markdown'
+import { HighlightText, Markdown, type FindHighlightSpec } from './Markdown'
+import { downloadSelectedWebImages, type WebImageResult } from '../domain/webImages'
 import { Icon } from './Icon'
 import { Dialog, copyText, formatDuration, formatWhen, freshNotes, openNote, pendingScrollBottom, useAutoGrow, useMediaQuery, useMenu, useObjectUrl } from './common'
 import { FocusTimerBar, QuickMathBar, ReferencePane, ReferencePickerDialog, TextCleanupDialog, copyFormattedNote } from './productivity'
@@ -35,7 +36,7 @@ import { CoverDialog, DocumentRow, QrPhotoSection, RecognizeTextRow } from './at
 import { describeQrPayload, hasMatchingCleanQr, isCleanQrCaption, renderCleanSquareQrPng } from '../domain/qrPhoto'
 
 import { ConflictDialog, FindReplaceBar, OutlineDialog, SyncDot, TableDialog, useNoteSyncState } from './editingTools'
-import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
+import { autoCapitalize, blankTable, findMatches, findTables, insertCodeBlock, insertTable, isPinnedInTag, outline, renderedMarkdownTexts, replaceInNote, replaceOneAt, replaceTable, type FindOptions, type OutlineEntry } from '../domain/editing'
 import { useAiState } from '../ai/keyVault'
 
 const NoteInsights = lazyRetry(() => import('./insights').then((m) => ({ default: m.NoteInsights })))
@@ -173,6 +174,8 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     onChange: (text, pos) => { edit({ body: text }, false); setCursor(pos) },
   })
   const [findOpen, setFindOpen] = useState(false)
+  const [findState, setFindState] = useState<{ query: string; opts: FindOptions; index: number }>({ query: '', opts: {}, index: 0 })
+  useEffect(() => { if (!findOpen) setFindState({ query: '', opts: {}, index: 0 }) }, [findOpen])
   const aiReady = useAiState().sealed != null
   const [sensitiveHidden, setSensitiveHidden] = useState(() => sensitive.alertDismissed(id))
   const sensitiveKinds = useMemo(
@@ -529,16 +532,21 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
     return null
   }
   const focusMatch = (find: string, opts: FindOptions, index: number) => {
-    const hit = locate(find, opts, index)
-    if (!hit) return
+    if (!find) return
     if (modeRef.current !== 'edit') {
-      // READ mode: scroll the text that holds the match into view.
-      const el = hit.field.kind === 'title' ? document.querySelector('[data-testid="read-title"]') : document.querySelector('[data-testid="read-body"], [data-testid="checklist"]')
-      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      // READ mode: `<mark data-find-active="true">` is rendered inline; scroll straight to it.
+      requestAnimationFrame(() => {
+        const activeMark = document.querySelector<HTMLElement>('[data-find-active="true"]')
+        if (activeMark) {
+          activeMark.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        }
+      })
       return
     }
+    const hit = locate(find, opts, index)
+    if (!hit) return
     if (hit.field.kind === 'body' && !rawMarkdown) {
-      document.querySelector('[data-testid="rich-editor"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      // Rich text editor highlights and scrolls the active match via CSS Custom Highlight API.
       return
     }
     const el = hit.field.kind === 'title' ? titleRef.current : hit.field.kind === 'body' ? bodyRef.current : document.querySelector<HTMLTextAreaElement>(`textarea[data-item-id="${hit.field.id}"]`)
@@ -764,8 +772,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             </button>
           </div>
           <span className="grow" />
-          <button type="button" className="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!past.length} onClick={undo}><Icon name="undo" /></button>
-          <button type="button" className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!future.length} onClick={redo}><Icon name="redo" /></button>
+          {mode === 'edit' && (
+            <>
+              <button type="button" className="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!past.length} onClick={undo}><Icon name="undo" /></button>
+              <button type="button" className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!future.length} onClick={redo}><Icon name="redo" /></button>
+            </>
+          )}
           {!draft.isTrashed && !draft.isLocked && (
             <button type="button" className={`icon-btn${draft.isPinned ? ' active' : ''}`} aria-label={draft.isPinned ? 'Unpin note' : 'Pin note'} aria-pressed={draft.isPinned} title={draft.isPinned ? 'Unpin' : 'Pin'}
               onClick={() => void commit({ isPinned: !draft.isPinned, isArchived: false })}><Icon name={draft.isPinned ? 'pin' : 'pin_outline'} /></button>
@@ -786,7 +798,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                 setAiOpen({ selection: sel })
               }}><Icon name="sparkle" /></button>
           )}
-          <button type="button" className="icon-btn hide-narrow" aria-label="Find and replace" title="Find and replace (Ctrl+F)" data-testid="editor-find" onClick={() => setFindOpen((f) => !f)}><Icon name="search" /></button>
+          <button type="button" className={`icon-btn${findOpen ? ' active' : ''}`} aria-label="Find in note" aria-pressed={findOpen} title="Find in note (Ctrl+F)" data-testid="editor-find" onClick={() => setFindOpen((f) => !f)}><Icon name="search" /></button>
           <button type="button" className="icon-btn" aria-label="More note actions" data-testid="editor-more" onClick={(e) => menu.open(e.currentTarget, moreItems())}><Icon name="more" /></button>
         </div></div>
         {mode === 'edit' && (
@@ -794,19 +806,49 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
             {hasUnsavedChanges(draft) ? 'INSERT · unsaved changes · tap READ or Ctrl+S to save' : 'INSERT · tap READ or Ctrl+S to save'}
           </div>
         )}
-        {findOpen && (
-          <FindReplaceBar text={[draft.title, draft.body, ...items.map((i) => i.text)].join('\n')} editable={editable}
-            onReplaceAll={replaceAll} onReplaceOne={replaceOne} onFocusMatch={focusMatch} onClose={() => setFindOpen(false)} />
-        )}
+        {(() => {
+          const titleFindCount = findOpen && findState.query ? findMatches(draft.title, findState.query, findState.opts).length : 0
+          const useRendered = draft.noteType !== 'CHECKLIST' && (mode === 'read' || !rawMarkdown)
+          const bodyFindCount = !findOpen || !findState.query
+            ? 0
+            : draft.noteType === 'CHECKLIST'
+              ? [...unchecked, ...(showChecked ? checked : [])].reduce((s, c) => s + findMatches(c.text, findState.query, findState.opts).length, 0)
+              : useRendered
+                ? renderedMarkdownTexts(draft.body).reduce((s, t) => s + findMatches(t, findState.query, findState.opts).length, 0)
+                : findMatches(draft.body, findState.query, findState.opts).length
+          const exactFindCount = titleFindCount + bodyFindCount
+          return findOpen ? (
+            <FindReplaceBar
+              text={[draft.title, draft.body, ...items.map((i) => i.text)].join('\n')}
+              matchCount={exactFindCount}
+              editable={editable}
+              onReplaceAll={replaceAll}
+              onReplaceOne={replaceOne}
+              onFocusMatch={focusMatch}
+              onStateChange={(st) => {
+                setFindState(st)
+                if (st.query && modeRef.current !== 'edit') {
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-find-active="true"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+                }
+              }}
+              onClose={() => setFindOpen(false)}
+            />
+          ) : null
+        })()}
         {speech.state !== 'idle' && <div style={{ padding: '0 16px' }}><ReadAloudBar speech={speech} note={draft} /></div>}
 
         <div className="editor-scroll">
-          {mode === 'edit' ? (
-            <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
-              spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
-              onChange={(e) => edit({ title: typed(draft.title, e.target.value) })}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (draft.noteType === 'CHECKLIST') document.querySelector<HTMLTextAreaElement>('.cl-item textarea')?.focus(); else if (!rawMarkdown) richRef.current?.focus(); else bodyRef.current?.focus() } }} />
-          ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title">{draft.title}</h1> : null}
+          {(() => {
+            const activeFind: FindHighlightSpec | null = findOpen && findState.query
+              ? { query: findState.query, opts: findState.opts, activeIndex: findState.index }
+              : null
+            return mode === 'edit' ? (
+              <textarea ref={titleRef} className="editor-title" placeholder="Title" value={draft.title} rows={1} aria-label="Title" data-testid="editor-title"
+                spellCheck={settings.spellCheck} autoCapitalize={settings.autoCapitalize ? 'sentences' : 'off'}
+                onChange={(e) => edit({ title: typed(draft.title, e.target.value) })}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (draft.noteType === 'CHECKLIST') document.querySelector<HTMLTextAreaElement>('.cl-item textarea')?.focus(); else if (!rawMarkdown) richRef.current?.focus(); else bodyRef.current?.focus() } }} />
+            ) : draft.title.trim() ? <h1 className="read-title" data-testid="read-title"><HighlightText text={draft.title} find={activeFind} startIndex={0} /></h1> : null
+          })()}
 
           {live?.conflict && (
             <div className="conflict-banner" role="status" data-testid="conflict-banner">
@@ -915,6 +957,12 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
                   autoCapitalize={settings.autoCapitalize}
                   onEditTable={(blockId, rows) => { setRichTableBlockId(blockId); setTableEdit({ index: -1, rows }) }}
                   onToolbarState={setRichBar}
+                  findHighlight={findOpen && findState.query ? {
+                    query: findState.query,
+                    opts: findState.opts,
+                    activeIndex: findState.index,
+                    startIndex: findMatches(draft.title, findState.query, findState.opts).length,
+                  } : null}
                 />
               ) : (
               <div style={{ position: 'relative' }}>
@@ -958,43 +1006,56 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               )
             ) : draft.body.trim() ? (
               <div data-testid="read-body">
-                <Markdown text={draft.body} onOpenLink={openLink} onCopy={(code) => copyText(code, 'Copied')}
-                  onEditTable={draft.isTrashed ? undefined : (index) => { const t = tables[index]; if (t) setTableEdit({ index, rows: t.rows }) }} />
+                <Markdown
+                  text={draft.body}
+                  onOpenLink={openLink}
+                  onCopy={(code) => copyText(code, 'Copied')}
+                  onEditTable={draft.isTrashed ? undefined : (index) => { const t = tables[index]; if (t) setTableEdit({ index, rows: t.rows }) }}
+                  find={findOpen && findState.query ? { query: findState.query, opts: findState.opts, activeIndex: findState.index } : null}
+                  findStartIndex={findOpen && findState.query ? findMatches(draft.title, findState.query, findState.opts).length : 0}
+                />
               </div>
             ) : (
               !draft.title.trim() && items.length === 0 && draft.attachments.length === 0 && <p className="muted">Empty note. Press EDIT to write.</p>
             )
           ) : null}
 
-          {draft.noteType === 'CHECKLIST' && (
-            <div className="checklist" data-testid="checklist">
-              <ChecklistRows list={unchecked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} />
-              {mode === 'edit' && (
-                <button type="button" className="cl-add" data-testid="checklist-add" onClick={() => {
-                  const it = newChecklistItem('')
-                  focusItem(it.id)
-                  setItems([...unchecked, it, ...checked], false)
-                }}><Icon name="add" size={20} /> Add checklist item…</button>
-              )}
-              {checked.length > 0 && (
-                <>
-                  <button type="button" className="cl-divider" style={{ border: 'none', background: 'none' }} onClick={() => setShowChecked(!showChecked)} aria-expanded={showChecked}>
-                    <span>{showChecked ? '▾' : '▸'}</span> {checked.length} checked item{checked.length === 1 ? '' : 's'}
-                  </button>
-                  {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} />}
-                </>
-              )}
-              <ChecklistTotals items={items} />
-              {items.length > 0 && editable && (
-                <div className="chips" style={{ paddingTop: 10 }}>
-                  <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
-                  <button type="button" className="chip" onClick={() => void commit({ checklist: [...unchecked, ...checked].map((c2, i) => ({ ...c2, sortOrder: i })) })}>Ticked to bottom</button>
-                  {checked.length > 0 && <button type="button" className="chip" onClick={() => void commit({ checklist: unchecked.map((c2, i) => ({ ...c2, sortOrder: i })) }, { recordVersion: true, label: 'Cleared checked items' })}>Clear checked</button>}
-                  <button type="button" className="chip" onClick={async () => { await save(); await store.sortChecklistByAisle(id); const n = store.noteById(id); if (n) syncFromStore(n) }}>Sort by aisle</button>
-                </div>
-              )}
-            </div>
-          )}
+          {draft.noteType === 'CHECKLIST' && (() => {
+            const activeFind: FindHighlightSpec | null = findOpen && findState.query
+              ? { query: findState.query, opts: findState.opts, activeIndex: findState.index }
+              : null
+            const titleHits = activeFind ? findMatches(draft.title, activeFind.query, activeFind.opts).length : 0
+            const uncheckedHits = activeFind ? unchecked.reduce((s, c) => s + findMatches(c.text, activeFind.query, activeFind.opts).length, 0) : 0
+            return (
+              <div className="checklist" data-testid="checklist">
+                <ChecklistRows list={unchecked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} find={activeFind} findStartIndex={titleHits} />
+                {mode === 'edit' && (
+                  <button type="button" className="cl-add" data-testid="checklist-add" onClick={() => {
+                    const it = newChecklistItem('')
+                    focusItem(it.id)
+                    setItems([...unchecked, it, ...checked], false)
+                  }}><Icon name="add" size={20} /> Add checklist item…</button>
+                )}
+                {checked.length > 0 && (
+                  <>
+                    <button type="button" className="cl-divider" style={{ border: 'none', background: 'none' }} onClick={() => setShowChecked(!showChecked)} aria-expanded={showChecked}>
+                      <span>{showChecked ? '▾' : '▸'}</span> {checked.length} checked item{checked.length === 1 ? '' : 's'}
+                    </button>
+                    {showChecked && <ChecklistRows list={checked} all={items} editing={mode === 'edit'} readOnly={!editable} onChange={setItems} onToggle={toggleItem} find={activeFind} findStartIndex={titleHits + uncheckedHits} />}
+                  </>
+                )}
+                <ChecklistTotals items={items} />
+                {items.length > 0 && editable && (
+                  <div className="chips" style={{ paddingTop: 10 }}>
+                    <button type="button" className="chip" onClick={() => { const list = items.map((i) => ({ ...i, isChecked: false })); void commit({ checklist: list }) }}>Uncheck all</button>
+                    <button type="button" className="chip" onClick={() => void commit({ checklist: [...unchecked, ...checked].map((c2, i) => ({ ...c2, sortOrder: i })) })}>Ticked to bottom</button>
+                    {checked.length > 0 && <button type="button" className="chip" onClick={() => void commit({ checklist: unchecked.map((c2, i) => ({ ...c2, sortOrder: i })) }, { recordVersion: true, label: 'Cleared checked items' })}>Clear checked</button>}
+                    <button type="button" className="chip" onClick={async () => { await save(); await store.sortChecklistByAisle(id); const n = store.noteById(id); if (n) syncFromStore(n) }}>Sort by aisle</button>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           {mode === 'read' && !draft.isTrashed && <TapToActRow note={draft} />}
           <RecognizeTextRow
@@ -1059,7 +1120,27 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               if (nextBody != null) void commit({ body: nextBody }, { recordVersion: true, label: 'Linked a related note' })
             }
           } : undefined}
-            onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }} /></Suspense>}
+            onPatch={draft.isTrashed ? undefined : async (patch, label) => { await save(); await commit(patch, { recordVersion: true, label }) }}
+            onAddImages={draft.isTrashed ? undefined : async (picked: WebImageResult[]) => {
+              await save()
+              const report = await downloadSelectedWebImages(picked)
+              const atts: Attachment[] = []
+              for (const [i, img] of report.downloaded.entries()) {
+                const prepared = await prepareImage(new File([img.blob], `deep-web-${i}.jpg`, { type: img.mimeType || 'image/jpeg' }))
+                const att: Attachment = { id: uuid(), type: 'IMAGE', caption: img.caption || 'Web image', mimeType: prepared.type || img.mimeType || 'image/jpeg', durationMs: 0, createdAt: Date.now() + i, transcript: '' }
+                await db.putBlob(att.id, prepared)
+                atts.push(att)
+              }
+              if (atts.length) {
+                await commit({ attachments: [...draftRef.current.attachments, ...atts] }, { recordVersion: true, label: atts.length === 1 ? 'Added 1 web image from Deeper insights' : `Added ${atts.length} web images from Deeper insights` })
+                store.toast(atts.length === 1 ? 'Image added to note' : `${atts.length} images added to note`)
+              } else if (report.corsBlocked.length) {
+                store.toast('That website blocked direct browser download. Copy the image and paste it into the note instead.')
+              } else {
+                store.toast("Couldn't download the selected image")
+              }
+              return { added: atts.length, corsBlocked: report.corsBlocked.length }
+            }} /></Suspense>}
           <p className="note-stats" data-testid="note-stats">{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.characters} character{stats.characters === 1 ? '' : 's'} · {stats.readingMinutes < 1 ? 'under a minute' : `${stats.readingMinutes} min`} to read</p>
         </div>
 
@@ -1363,13 +1444,15 @@ function VoiceRow({ att, onRemove }: { att: Attachment; onRemove?: () => void })
   )
 }
 
-function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
+function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle, find, findStartIndex = 0 }: {
   list: ChecklistItem[]
   all: ChecklistItem[]
   editing: boolean
   readOnly: boolean
   onChange: (l: ChecklistItem[], group?: boolean) => void
   onToggle: (id: string) => void
+  find?: FindHighlightSpec | null
+  findStartIndex?: number
 }) {
   const [dragId, setDragId] = useState<string | null>(null)
   const [overId, setOverId] = useState<string | null>(null)
@@ -1383,10 +1466,16 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
     focusItem(id, 9999)
     onChange(l, false)
   }
+  let findCursor = findStartIndex
   return (
     <>
-      {list.map((it) => (
-        <div key={it.id} className={`cl-item${editing ? ' editing' : ''}${it.isChecked ? ' done' : ''}${dragId === it.id ? ' dragging' : ''}${overId === it.id && dragId !== it.id ? ' drop-before' : ''}`}
+      {list.map((it) => {
+        const itemStart = findCursor
+        const itemHits = find?.query ? findMatches(it.text, find.query, find.opts).length : 0
+        findCursor += itemHits
+        const isFindActive = !!(find?.query && find.activeIndex >= itemStart && find.activeIndex < itemStart + itemHits)
+        return (
+        <div key={it.id} className={`cl-item${editing ? ' editing' : ''}${it.isChecked ? ' done' : ''}${isFindActive ? ' find-active-row' : ''}${dragId === it.id ? ' dragging' : ''}${overId === it.id && dragId !== it.id ? ' drop-before' : ''}`}
           style={{ paddingInlineStart: it.indentLevel * 28 }} data-testid="checklist-item"
           onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverId(it.id) } }}
           onDrop={(e) => {
@@ -1454,7 +1543,7 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
                 }
               }} />
           ) : (
-            <span className="cl-text" onClick={() => !readOnly && onToggle(it.id)}>{it.text}</span>
+            <span className="cl-text" onClick={() => !readOnly && onToggle(it.id)}><HighlightText text={it.text} find={find} startIndex={itemStart} /></span>
           )}
           {editing && (
             <span className="cl-item-actions">
@@ -1464,7 +1553,8 @@ function ChecklistRows({ list, all, editing, readOnly, onChange, onToggle }: {
             </span>
           )}
         </div>
-      ))}
+        )
+      })}
     </>
   )
 }

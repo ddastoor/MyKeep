@@ -32,6 +32,63 @@ object EditingTools {
     fun countIn(texts: List<String>, query: String, opts: FindOptions = FindOptions()): Int =
         texts.sumOf { findMatches(it, query, opts).size }
 
+    /** A single match inside an open note, ordered Title -> Body -> Checklist items. */
+    data class NoteFieldMatch(
+        val section: String, // "title", "body", "checklist"
+        val itemId: String?,
+        val range: IntRange,
+        val globalIndex: Int,
+    )
+
+    /** Locates all matches in [title], [body], and [checklist] (id to text) in deterministic visual order. */
+    fun findInNoteFields(
+        title: String,
+        body: String,
+        checklist: List<Pair<String, String>>,
+        query: String,
+        opts: FindOptions = FindOptions(),
+    ): List<NoteFieldMatch> {
+        if (query.isEmpty()) return emptyList()
+        val out = mutableListOf<NoteFieldMatch>()
+        var idx = 0
+        for (r in findMatches(title, query, opts)) {
+            out += NoteFieldMatch("title", null, r, idx++)
+        }
+        for (r in findMatches(body, query, opts)) {
+            out += NoteFieldMatch("body", null, r, idx++)
+        }
+        for ((id, text) in checklist) {
+            for (r in findMatches(text, query, opts)) {
+                out += NoteFieldMatch("checklist", id, r, idx++)
+            }
+        }
+        return out
+    }
+
+    /** Replaces only the [matchIndex]-th match (0-based) in [text], returning the updated string and whether a match was replaced. */
+    fun replaceAt(text: String, query: String, replacement: String, opts: FindOptions = FindOptions(), matchIndex: Int = 0): Pair<String, Boolean> {
+        val matches = findMatches(text, query, opts)
+        val target = matches.getOrNull(matchIndex) ?: return text to false
+        return text.replaceRange(target, replacement) to true
+    }
+
+    /** Rendered plain-text fragments for a Markdown body in exact visual order (for READ & Rich Text find counts). */
+    fun renderedMarkdownTexts(body: String): List<String> {
+        if (body.isBlank()) return emptyList()
+        val blocks = RichMarkdown.fromMarkdown(body).filterNot {
+            it.type == RichMarkdown.BlockType.PARAGRAPH && it.plainText.isBlank()
+        }
+        val out = mutableListOf<String>()
+        for (b in blocks) {
+            when (b.type) {
+                RichMarkdown.BlockType.DIVIDER -> Unit
+                RichMarkdown.BlockType.TABLE -> b.rows.forEach { row -> row.forEach { cell -> out += RichMarkdown.parseInlineSpans(cell).joinToString("") { it.text } } }
+                else -> out += b.plainText
+            }
+        }
+        return out
+    }
+
     // ---------------- Tables ----------------
     data class TableBlock(val startLine: Int, val endLine: Int, val rows: List<List<String>>)
 

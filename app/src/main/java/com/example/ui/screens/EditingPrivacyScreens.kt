@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
@@ -150,7 +152,7 @@ fun SyncStateIcon(state: NoteSyncState, modifier: Modifier = Modifier) {
     )
 }
 
-/** Find (and replace) inside the open note. */
+/** Find (and replace in EDIT mode) inside the open note. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FindReplaceBar(
@@ -165,7 +167,17 @@ fun FindReplaceBar(
     onReplaceAll: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    editable: Boolean = true,
+    activeIndex: Int = 0,
+    onPrev: () -> Unit = {},
+    onNext: () -> Unit = {},
 ) {
+    val safeActive = if (matchCount > 0) activeIndex.coerceIn(0, matchCount - 1) else 0
+    val countLabel = when {
+        query.isEmpty() -> ""
+        matchCount == 0 -> "0"
+        else -> "${safeActive + 1} / $matchCount"
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -177,38 +189,60 @@ fun FindReplaceBar(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    placeholder = { Text("Find") },
+                    placeholder = { Text("Find in note") },
                     modifier = Modifier.weight(1f).testTag("find_input"),
                 )
-                Text(
-                    if (query.isEmpty()) "" else "$matchCount",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 8.dp).testTag("find_count"),
-                )
+                if (countLabel.isNotEmpty()) {
+                    Text(
+                        countLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (matchCount == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp).testTag("find_count"),
+                    )
+                }
+                IconButton(onClick = onPrev, enabled = matchCount > 0, modifier = Modifier.testTag("find_prev")) {
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous match")
+                }
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.testTag("find_next")) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next match")
+                }
                 IconButton(onClick = onClose, modifier = Modifier.testTag("find_close")) {
-                    Icon(Icons.Default.Close, contentDescription = "Close find and replace")
+                    Icon(Icons.Default.Close, contentDescription = "Close find")
                 }
             }
-            OutlinedTextField(
-                value = replacement,
-                onValueChange = onReplacementChange,
-                singleLine = true,
-                placeholder = { Text("Replace with") },
-                modifier = Modifier.fillMaxWidth().testTag("replace_input"),
-            )
+            if (editable) {
+                OutlinedTextField(
+                    value = replacement,
+                    onValueChange = onReplacementChange,
+                    singleLine = true,
+                    placeholder = { Text("Replace with") },
+                    modifier = Modifier.fillMaxWidth().testTag("replace_input"),
+                )
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 FilterChip(
                     selected = options.caseSensitive,
                     onClick = { onOptionsChange(options.copy(caseSensitive = !options.caseSensitive)) },
-                    label = { Text("Match case") },
+                    label = { Text("Aa") },
+                    modifier = Modifier.testTag("find_case_chip"),
                 )
                 FilterChip(
                     selected = options.wholeWord,
                     onClick = { onOptionsChange(options.copy(wholeWord = !options.wholeWord)) },
                     label = { Text("Whole word") },
+                    modifier = Modifier.testTag("find_word_chip"),
                 )
-                TextButton(onClick = onReplaceNext, enabled = matchCount > 0, modifier = Modifier.testTag("replace_one")) { Text("Replace") }
-                TextButton(onClick = onReplaceAll, enabled = matchCount > 0, modifier = Modifier.testTag("replace_all")) { Text("Replace all") }
+                if (editable) {
+                    TextButton(onClick = onReplaceNext, enabled = matchCount > 0, modifier = Modifier.testTag("replace_one")) { Text("Replace") }
+                    TextButton(onClick = onReplaceAll, enabled = matchCount > 0, modifier = Modifier.testTag("replace_all")) { Text("Replace all") }
+                } else if (query.isNotEmpty()) {
+                    Text(
+                        "Switch to EDIT to replace",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, top = 8.dp).testTag("find_readonly_hint"),
+                    )
+                }
             }
         }
     }
@@ -668,6 +702,14 @@ private fun SettingsTab(viewModel: MyKeepViewModel) {
         }
     }
 
+    Text("Appearance & note text", style = MaterialTheme.typography.titleMedium)
+    com.example.ui.components.NoteTypographySettingsSection(
+        fontScale = prefs.noteFontScale,
+        fontWeight = prefs.noteFontWeight,
+        onScaleChange = { viewModel.updateEditorPrefs(noteFontScale = it) },
+        onWeightChange = { viewModel.updateEditorPrefs(noteFontWeight = it) },
+    )
+    HorizontalDivider()
     Text("Writing", style = MaterialTheme.typography.titleMedium)
     SettingRow("Spell check", "Underline misspelt words and suggest fixes", prefs.spellCheck, "setting_spell_check") { viewModel.updateEditorPrefs(spellCheck = it) }
     SettingRow("Auto-capitalise", "Start each sentence with a capital letter", prefs.autoCapitalize, "setting_auto_capitalize") { viewModel.updateEditorPrefs(autoCapitalize = it) }

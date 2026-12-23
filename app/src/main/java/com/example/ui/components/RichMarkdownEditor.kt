@@ -103,6 +103,12 @@ import com.example.domain.RichMarkdown
 import com.example.ui.theme.EditorialMonoFont
 import com.example.ui.theme.EditorialSerifFont
 import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.LocalNoteTypography
+import com.example.ui.theme.NoteTypographyPrefs
+import com.example.ui.theme.withNoteTypography
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import kotlin.math.roundToInt
 
 /** Contiguous non-table blocks share ONE unified [BasicTextField] so native multi-line select, Select All, and Delete work seamlessly. */
 internal sealed interface RichEditorSegment {
@@ -509,31 +515,41 @@ private class UnifiedRichVisualTransformation(
     private val outlineColor: Color,
     private val codeBg: Color,
     private val highlightBg: Color,
+    private val noteTypo: NoteTypographyPrefs = NoteTypographyPrefs(),
+    private val find: NoteFindState = NoteFindState(),
+    private val findStartIndex: Int = 0,
+    private val isDark: Boolean = false,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
+        val scale = noteTypo.clampedScale
+        val strongW = noteTypo.strongFontWeight
+        val matchBg = findMatchBgColor(isDark)
+        val activeBg = findActiveBgColor(isDark)
+        val activeFg = findActiveFgColor(isDark)
+        var globalMatchCursor = findStartIndex
         val built = buildAnnotatedString {
             blocks.forEachIndexed { idx, block ->
                 val prefix = visualMap.prefixes.getOrElse(idx) { "" }
                 val paraStyle = when (block.type) {
-                    RichMarkdown.BlockType.H1 -> ParagraphStyle(lineHeight = 32.sp)
-                    RichMarkdown.BlockType.H2 -> ParagraphStyle(lineHeight = 28.sp)
-                    RichMarkdown.BlockType.H3 -> ParagraphStyle(lineHeight = 25.sp)
+                    RichMarkdown.BlockType.H1 -> ParagraphStyle(lineHeight = (32f * scale).sp)
+                    RichMarkdown.BlockType.H2 -> ParagraphStyle(lineHeight = (28f * scale).sp)
+                    RichMarkdown.BlockType.H3 -> ParagraphStyle(lineHeight = (25f * scale).sp)
                     RichMarkdown.BlockType.H4,
                     RichMarkdown.BlockType.H5,
-                    RichMarkdown.BlockType.H6 -> ParagraphStyle(lineHeight = 23.sp)
+                    RichMarkdown.BlockType.H6 -> ParagraphStyle(lineHeight = (23f * scale).sp)
                     RichMarkdown.BlockType.BULLET,
                     RichMarkdown.BlockType.NUMBERED,
                     RichMarkdown.BlockType.TASK_OPEN,
                     RichMarkdown.BlockType.TASK_DONE -> ParagraphStyle(
-                        lineHeight = 24.sp,
+                        lineHeight = (24f * scale).sp,
                         textIndent = TextIndent(restLine = (16 + block.indent * 12).sp),
                     )
                     RichMarkdown.BlockType.QUOTE -> ParagraphStyle(
-                        lineHeight = 24.sp,
+                        lineHeight = (24f * scale).sp,
                         textIndent = TextIndent(restLine = 14.sp),
                     )
-                    RichMarkdown.BlockType.CODE -> ParagraphStyle(lineHeight = 20.sp)
-                    else -> ParagraphStyle(lineHeight = 24.sp)
+                    RichMarkdown.BlockType.CODE -> ParagraphStyle(lineHeight = (20f * scale).sp)
+                    else -> ParagraphStyle(lineHeight = (24f * scale).sp)
                 }
 
                 val pStart = length
@@ -553,31 +569,33 @@ private class UnifiedRichVisualTransformation(
                     pop()
                 }
 
+                val contentStart = length
                 if (block.type != RichMarkdown.BlockType.DIVIDER) {
+                    val headingWeight = FontWeight((noteTypo.clampedWeight + 200).coerceIn(600, 800))
                     val blockBaseStyle = when (block.type) {
                         RichMarkdown.BlockType.H1 -> SpanStyle(
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = (26f * scale).sp,
+                            fontWeight = headingWeight,
                             fontFamily = EditorialSerifFont,
                             color = onSurface,
                         )
                         RichMarkdown.BlockType.H2 -> SpanStyle(
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = (22f * scale).sp,
+                            fontWeight = headingWeight,
                             fontFamily = EditorialSerifFont,
                             color = onSurface,
                         )
                         RichMarkdown.BlockType.H3 -> SpanStyle(
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = (19f * scale).sp,
+                            fontWeight = headingWeight,
                             fontFamily = EditorialSerifFont,
                             color = onSurface,
                         )
                         RichMarkdown.BlockType.H4,
                         RichMarkdown.BlockType.H5,
                         RichMarkdown.BlockType.H6 -> SpanStyle(
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = (17f * scale).sp,
+                            fontWeight = headingWeight,
                             fontFamily = EditorialSerifFont,
                             color = onSurface,
                         )
@@ -587,7 +605,7 @@ private class UnifiedRichVisualTransformation(
                         )
                         RichMarkdown.BlockType.CODE -> SpanStyle(
                             fontFamily = EditorialMonoFont,
-                            fontSize = 13.5.sp,
+                            fontSize = (13.5f * scale).sp,
                             background = codeBg,
                             color = onSurface,
                         )
@@ -612,8 +630,8 @@ private class UnifiedRichVisualTransformation(
                             }
                             val inlineStyle = SpanStyle(
                                 fontWeight = when {
-                                    RichMarkdown.InlineMark.BOLD in span.marks -> FontWeight.Bold
-                                    span.noteLink != null -> FontWeight.SemiBold
+                                    RichMarkdown.InlineMark.BOLD in span.marks -> strongW
+                                    span.noteLink != null -> strongW
                                     else -> null
                                 },
                                 fontStyle = if (RichMarkdown.InlineMark.ITALIC in span.marks) FontStyle.Italic else null,
@@ -637,6 +655,22 @@ private class UnifiedRichVisualTransformation(
                         }
                     }
                     pop()
+                    // Overlay in-note find highlights on this block's rendered text without changing offsets.
+                    if (find.active && block.plainText.isNotEmpty()) {
+                        val hits = EditingTools.findMatches(block.plainText, find.query, find.options)
+                        hits.forEach { range ->
+                            val isCurrent = globalMatchCursor == find.activeIndex
+                            val hStyle = if (isCurrent) {
+                                SpanStyle(background = activeBg, color = activeFg, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                SpanStyle(background = matchBg)
+                            }
+                            val hs = (contentStart + range.first).coerceIn(0, length)
+                            val he = (contentStart + range.last + 1).coerceIn(hs, length)
+                            if (he > hs) addStyle(hStyle, hs, he)
+                            globalMatchCursor++
+                        }
+                    }
                 }
 
                 val pEnd = length
@@ -687,12 +721,16 @@ fun RichMarkdownEditor(
     slashSnippets: List<KnowledgeTools.TextSnippet> = emptyList(),
     onSaveSnippet: ((KnowledgeTools.TextSnippet) -> Unit)? = null,
     onSelectionChange: ((TextRange) -> Unit)? = null,
+    findStartIndex: Int = 0,
+    onActiveFindY: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     state.attachEmitter(onValueChange)
     state.syncFromExternal(value)
 
     val isDark = LocalIsDarkTheme.current
+    val noteTypo = LocalNoteTypography.current
+    val find = LocalNoteFind.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -825,6 +863,30 @@ fun RichMarkdownEditor(
 
     val segments = state.segments
     val primaryTextSegKey = state.activeTextSegment?.key
+    val segmentFindBounds = remember(segments, find.query, find.options, findStartIndex) {
+        var cursor = findStartIndex
+        segments.map { seg ->
+            val start = cursor
+            if (find.active) {
+                cursor += when (seg) {
+                    is RichEditorSegment.TableSegment -> seg.block.rows.sumOf { row ->
+                        row.sumOf { cell ->
+                            EditingTools.findMatches(
+                                RichMarkdown.parseInlineSpans(cell).joinToString("") { it.text },
+                                find.query,
+                                find.options,
+                            ).size
+                        }
+                    }
+                    is RichEditorSegment.TextSegment -> seg.blocks.sumOf { b ->
+                        if (b.type == RichMarkdown.BlockType.DIVIDER) 0
+                        else EditingTools.findMatches(b.plainText, find.query, find.options).size
+                    }
+                }
+            }
+            start to cursor
+        }
+    }
 
     Column(
         modifier = modifier
@@ -833,15 +895,22 @@ fun RichMarkdownEditor(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         segments.forEachIndexed { segIdx, seg ->
+            val (segFindStart, segFindEnd) = segmentFindBounds.getOrElse(segIdx) { findStartIndex to findStartIndex }
             when (seg) {
                 is RichEditorSegment.TableSegment -> {
                     val block = seg.block
+                    val tableHasActive = find.active && find.activeIndex in segFindStart until segFindEnd
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, outlineColor),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .let { m ->
+                                if (tableHasActive && onActiveFindY != null) {
+                                    m.onGloballyPositioned { onActiveFindY(it.positionInParent().y.roundToInt()) }
+                                } else m
+                            }
                             .testTag("rich_table_${seg.blockIndex}"),
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -872,7 +941,7 @@ fun RichMarkdownEditor(
                                     }
                                 }
                             }
-                            MarkdownTable(rows = block.rows)
+                            MarkdownTable(rows = block.rows, find = find, findStartIndex = segFindStart)
                         }
                     }
                 }
@@ -880,7 +949,7 @@ fun RichMarkdownEditor(
                 is RichEditorSegment.TextSegment -> {
                     val segPlain = remember(seg.blocks) { RichMarkdown.unifiedPlainText(seg.blocks) }
                     val visualMap = remember(seg.blocks) { RichMarkdown.buildUnifiedVisualMap(seg.blocks) }
-                    val visual = remember(seg.blocks, visualMap, primaryColor, secondaryColor, onSurface, onSurfaceVariant, outlineColor, codeBg, highlightBg) {
+                    val visual = remember(seg.blocks, visualMap, primaryColor, secondaryColor, onSurface, onSurfaceVariant, outlineColor, codeBg, highlightBg, noteTypo, find, segFindStart, isDark) {
                         UnifiedRichVisualTransformation(
                             blocks = seg.blocks,
                             visualMap = visualMap,
@@ -891,12 +960,39 @@ fun RichMarkdownEditor(
                             outlineColor = outlineColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
+                            noteTypo = noteTypo,
+                            find = find,
+                            findStartIndex = segFindStart,
+                            isDark = isDark,
                         )
                     }
                     val sel = state.selectionFor(seg)
                     val requester = focusRequesters.getOrPut(seg.key) { FocusRequester() }
                     var textLayout by remember(seg.key) { mutableStateOf<TextLayoutResult?>(null) }
+                    var segTopY by remember(seg.key) { mutableIntStateOf(0) }
                     val isPrimary = seg.key == primaryTextSegKey || (primaryTextSegKey == null && segIdx == 0)
+
+                    LaunchedEffect(find, segFindStart, segFindEnd, textLayout, segTopY) {
+                        if (onActiveFindY != null && find.active && find.activeIndex in segFindStart until segFindEnd) {
+                            val layout = textLayout ?: return@LaunchedEffect
+                            var cursor = segFindStart
+                            val blockRanges = RichMarkdown.unifiedBlockRanges(seg.blocks)
+                            seg.blocks.forEachIndexed { bIdx, b ->
+                                if (b.type != RichMarkdown.BlockType.DIVIDER && b.plainText.isNotEmpty()) {
+                                    val hits = EditingTools.findMatches(b.plainText, find.query, find.options)
+                                    hits.forEach { range ->
+                                        if (cursor == find.activeIndex) {
+                                            val origOff = (blockRanges.getOrNull(bIdx)?.start ?: 0) + range.first
+                                            val transOff = visualMap.origToTrans.getOrNull(origOff.coerceIn(0, visualMap.origToTrans.lastIndex)) ?: 0
+                                            val box = runCatching { layout.getBoundingBox(transOff.coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))) }.getOrNull()
+                                            onActiveFindY(segTopY + (box?.top?.roundToInt() ?: 0))
+                                        }
+                                        cursor++
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     fun handleBackspaceAtLineStart(): Boolean {
                         if (!sel.collapsed) return false
@@ -934,7 +1030,7 @@ fun RichMarkdownEditor(
                             if (res.consumedPendingMarks) state.pendingMarks = null
                             state.updateSegmentBlocks(seg, res.blocks, TextRange(res.cursorOffset))
                         },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = onSurface),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = onSurface).withNoteTypography(noteTypo),
                         cursorBrush = SolidColor(primaryColor),
                         visualTransformation = visual,
                         keyboardOptions = keyboardOptions,
@@ -948,7 +1044,7 @@ fun RichMarkdownEditor(
                                 if (segPlain.isEmpty() && seg.blocks.size == 1 && seg.blocks[0].type == RichMarkdown.BlockType.PARAGRAPH && segIdx == 0) {
                                     Text(
                                         text = "Start writing…  ·  [[ to link a note, / for tools",
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                         color = onSurfaceVariant.copy(alpha = 0.65f),
                                     )
                                 }
@@ -957,6 +1053,7 @@ fun RichMarkdownEditor(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { segTopY = it.positionInParent().y.roundToInt() }
                             .focusRequester(requester)
                             .onFocusChanged {
                                 if (it.isFocused) {

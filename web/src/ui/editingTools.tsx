@@ -1,7 +1,7 @@
 // Screens and dialogs for features 33–50: find and replace (in a note and across notes), the
 // table editor, the note outline, the sync conflict view, per-note sync dots, recent notes and
 // the activity log.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as store from '../store'
 import * as drive from '../sync/drive'
 import { isPrivate, type Note } from '../model'
@@ -12,21 +12,28 @@ import { Dialog, formatWhen, openNote } from './common'
 import { NoteCard } from './NoteCard'
 
 // ---------------- Find and replace in a note ----------------
-export function FindReplaceBar({ text, editable, onReplaceAll, onReplaceOne, onFocusMatch, onClose }: {
-  /** Everything searched: title, text and list items joined (used for the count). */
+export function FindReplaceBar({ text, matchCount, editable, onReplaceAll, onReplaceOne, onFocusMatch, onStateChange, onClose }: {
+  /** Everything searched: title, text and list items joined (used when matchCount is not supplied). */
   text: string
+  /** Optional exact match count aligned with rendered Markdown / Rich Text highlights. */
+  matchCount?: number
   editable: boolean
   onReplaceAll: (find: string, replace: string, opts: FindOptions) => void
   onReplaceOne: (find: string, replace: string, opts: FindOptions, index: number) => void
   onFocusMatch: (find: string, opts: FindOptions, index: number) => void
+  onStateChange?: (state: { query: string; opts: FindOptions; index: number }) => void
   onClose: () => void
 }) {
   const [find, setFind] = useState('')
   const [replace, setReplace] = useState('')
   const [opts, setOpts] = useState<FindOptions>({})
   const [index, setIndex] = useState(0)
-  const count = useMemo(() => findMatches(text, find, opts).length, [text, find, opts])
+  const fallbackCount = useMemo(() => findMatches(text, find, opts).length, [text, find, opts])
+  const count = matchCount !== undefined ? matchCount : fallbackCount
   const at = count ? Math.min(index, count - 1) : 0
+  useEffect(() => {
+    onStateChange?.({ query: find, opts, index: at })
+  }, [find, opts, at]) // eslint-disable-line react-hooks/exhaustive-deps
   const move = (d: number) => {
     if (!count) return
     const next = (at + d + count) % count
@@ -36,22 +43,22 @@ export function FindReplaceBar({ text, editable, onReplaceAll, onReplaceOne, onF
   return (
     <div className="find-bar" role="search" aria-label="Find and replace" data-testid="find-bar">
       <input className="input" autoFocus placeholder="Find in note" aria-label="Find" value={find} data-testid="find-input"
-        onChange={(e) => { setFind(e.target.value); setIndex(0) }}
+        onChange={(e) => { const v = e.target.value; setFind(v); setIndex(0); if (v) onFocusMatch(v, opts, 0) }}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); move(e.shiftKey ? -1 : 1) } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() } }} />
       <span className="count" data-testid="find-count" aria-live="polite">{find ? (count ? `${at + 1} of ${count}` : 'No matches') : ''}</span>
-      <button type="button" className="icon-btn sm" aria-label="Previous match" disabled={!count} onClick={() => move(-1)}><span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><Icon name="chevron_right" size={18} /></span></button>
-      <button type="button" className="icon-btn sm" aria-label="Next match" disabled={!count} onClick={() => move(1)}><Icon name="chevron_right" size={18} /></button>
-      <label className="opt"><input type="checkbox" checked={!!opts.caseSensitive} onChange={(e) => setOpts({ ...opts, caseSensitive: e.target.checked })} />Aa</label>
-      <label className="opt"><input type="checkbox" checked={!!opts.wholeWord} onChange={(e) => setOpts({ ...opts, wholeWord: e.target.checked })} />Whole word</label>
-      <button type="button" className="icon-btn sm" aria-label="Close find" onClick={onClose}><Icon name="close" size={18} /></button>
+      <button type="button" className="icon-btn sm" aria-label="Previous match" data-testid="find-prev" disabled={!count} onClick={() => move(-1)}><span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><Icon name="chevron_right" size={18} /></span></button>
+      <button type="button" className="icon-btn sm" aria-label="Next match" data-testid="find-next" disabled={!count} onClick={() => move(1)}><Icon name="chevron_right" size={18} /></button>
+      <label className="opt"><input type="checkbox" checked={!!opts.caseSensitive} data-testid="find-case" onChange={(e) => { const next = { ...opts, caseSensitive: e.target.checked }; setOpts(next); setIndex(0) }} />Aa</label>
+      <label className="opt"><input type="checkbox" checked={!!opts.wholeWord} data-testid="find-word" onChange={(e) => { const next = { ...opts, wholeWord: e.target.checked }; setOpts(next); setIndex(0) }} />Whole word</label>
+      <button type="button" className="icon-btn sm" aria-label="Close find" data-testid="find-close" onClick={onClose}><Icon name="close" size={18} /></button>
       {editable && (
         <div className="row" style={{ flexBasis: '100%', gap: 6 }}>
           <input className="input" placeholder="Replace with" aria-label="Replace with" value={replace} data-testid="replace-input" onChange={(e) => setReplace(e.target.value)} />
-          <button type="button" className="btn text" disabled={!count} onClick={() => onReplaceOne(find, replace, opts, at)}>Replace</button>
+          <button type="button" className="btn text" disabled={!count} data-testid="replace-one" onClick={() => onReplaceOne(find, replace, opts, at)}>Replace</button>
           <button type="button" className="btn text" disabled={!count} data-testid="replace-all" onClick={() => onReplaceAll(find, replace, opts)}>Replace all</button>
         </div>
       )}
-      {!editable && find && <span className="muted small" style={{ flexBasis: '100%' }}>Switch to EDIT to replace.</span>}
+      {!editable && find && <span className="muted small" style={{ flexBasis: '100%' }} data-testid="find-readonly-hint">Switch to EDIT to replace.</span>}
     </div>
   )
 }

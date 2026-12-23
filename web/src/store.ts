@@ -2,7 +2,7 @@
 // below; each action writes IndexedDB first, then publishes the new state.
 import { useSyncExternalStore } from 'react'
 import * as db from './db'
-import { clearThread as clearDeepThread } from './ai/deepInsights'
+import { clearAllThreads as clearAllDeepThreads, clearThread as clearDeepThread, resetSeenHistory as resetDeepSeenHistory } from './ai/deepInsights'
 import {
   DEFAULT_TAG_COLOR, MAX_VERSIONS_PER_NOTE, isPrivate, newChecklistItem, newNote, sortedChecklist, uuid,
   type Attachment, type ChecklistItem, type Note, type NoteTemplate, type NoteVersion, type Tag, type Tombstone,
@@ -18,6 +18,41 @@ import { appendAttachmentsToNotePatch, appendChecklistItemsToNotePatch, appendPl
 import { webDeviceName, resolveConflict, parseConflict, type Resolution } from './domain/reliability'
 import { replaceInNote, togglePinInTag, type FindOptions } from './domain/editing'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
+
+export const NOTE_FONT_SCALE_MIN = 0.8
+export const NOTE_FONT_SCALE_MAX = 1.6
+export const NOTE_FONT_SCALE_STEP = 0.05
+export const NOTE_FONT_WEIGHT_MIN = 400
+export const NOTE_FONT_WEIGHT_MAX = 700
+export const NOTE_FONT_WEIGHT_STEP = 100
+
+/** Snaps [scale] to the nearest 5% step inside [0.80, 1.60] (matches Android NoteTypographyPrefs). */
+export function clampNoteFontScale(scale: unknown): number {
+  const n = typeof scale === 'number' && Number.isFinite(scale) ? scale : 1
+  const clamped = Math.min(NOTE_FONT_SCALE_MAX, Math.max(NOTE_FONT_SCALE_MIN, n))
+  const snapped = Math.round(clamped / NOTE_FONT_SCALE_STEP) * NOTE_FONT_SCALE_STEP
+  return Number(Math.min(NOTE_FONT_SCALE_MAX, Math.max(NOTE_FONT_SCALE_MIN, snapped)).toFixed(2))
+}
+
+/** Snaps [weight] to the nearest valid step in {400, 500, 600, 700}. */
+export function clampNoteFontWeight(weight: unknown): number {
+  const n = typeof weight === 'number' && Number.isFinite(weight) ? weight : 400
+  const clamped = Math.min(NOTE_FONT_WEIGHT_MAX, Math.max(NOTE_FONT_WEIGHT_MIN, n))
+  return Math.round((clamped - NOTE_FONT_WEIGHT_MIN) / NOTE_FONT_WEIGHT_STEP) * NOTE_FONT_WEIGHT_STEP + NOTE_FONT_WEIGHT_MIN
+}
+
+export function noteFontScaleLabel(scale: number): string {
+  return `${Math.round(clampNoteFontScale(scale) * 100)}%`
+}
+
+export function noteFontWeightLabel(weight: number): string {
+  switch (clampNoteFontWeight(weight)) {
+    case 500: return 'Medium'
+    case 600: return 'Semi-bold'
+    case 700: return 'Bold'
+    default: return 'Normal'
+  }
+}
 
 export type Theme = 'system' | 'light' | 'dark'
 export interface Settings {
@@ -47,10 +82,14 @@ export interface Settings {
   lastBackupVerifiedAt: number | null
   lastBackupVerifyOk: boolean
   lastBackupVerifyMessage: string
+  /** Device-local note text scale (0.80..1.60) and base boldness (400..700). */
+  noteFontScale: number
+  noteFontWeight: number
 }
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system', layout: 'grid', moveCheckedToBottom: true, autoArchiveMonths: 0, remindersEnabled: true, vaultAutoLockMinutes: 5, signInPromptDone: false, savedSearches: [],
   spellCheck: true, autoCapitalize: true, hidePreviews: false, backupWeekly: false, backupFolder: 'MyKeep Backups', lastBackupAt: null, lastBackupError: '', lastBackupVerifiedAt: null, lastBackupVerifyOk: false, lastBackupVerifyMessage: '',
+  noteFontScale: 1, noteFontWeight: 400,
 }
 
 export type SyncStatus =
@@ -194,7 +233,12 @@ export async function refreshOpened() {
 export async function init() {
   const { notes, tags, templates } = await db.getAll()
   if (templates.length === 0) for (const t of BUILT_IN_TEMPLATES) await db.putTemplate(t)
-  const settings = { ...DEFAULT_SETTINGS, ...((await db.kvGet<Settings>('settings')) ?? {}) }
+  const rawSettings = { ...DEFAULT_SETTINGS, ...((await db.kvGet<Settings>('settings')) ?? {}) }
+  const settings: Settings = {
+    ...rawSettings,
+    noteFontScale: clampNoteFontScale(rawSettings.noteFontScale),
+    noteFontWeight: clampNoteFontWeight(rawSettings.noteFontWeight),
+  }
   const tombstones = (await db.kvGet<Tombstone[]>('tombstones')) ?? []
   const vaultMaterial = (await db.kvGet<vault.VaultKeyMaterial>('vault')) ?? null
   const account = (await db.kvGet<State['account']>('account')) ?? { email: null, lastSyncedAt: null }
@@ -462,6 +506,7 @@ export async function deleteForever(ids: string[]) {
     const n = state.stored.find((x) => x.id === id)
     if (n) await db.deleteNote(id, n.attachments.map((a) => a.id))
     clearDeepThread(id)
+    resetDeepSeenHistory(id)
   }
   const tombstones = [...state.tombstones.filter((t) => !ids.includes(t.id)), ...ids.map((id) => ({ id, deletedAt: now }))]
   await db.kvSet('tombstones', tombstones)
@@ -869,7 +914,12 @@ export async function createFromTemplate(t: NoteTemplate): Promise<Note> {
 
 // ---------------- Settings ----------------
 export async function updateSettings(patch: Partial<Settings>) {
-  const settings = { ...state.settings, ...patch }
+  const merged = { ...state.settings, ...patch }
+  const settings: Settings = {
+    ...merged,
+    noteFontScale: clampNoteFontScale(merged.noteFontScale),
+    noteFontWeight: clampNoteFontWeight(merged.noteFontWeight),
+  }
   await db.kvSet('settings', settings)
   set({ settings })
 }
@@ -959,7 +1009,7 @@ export async function setNotesLocked(ids: string[], locked: boolean): Promise<nu
     const n = noteById(id)
     if (!n || n.sensitiveKey || n.isLocked === locked) continue
     await saveNote({ ...n, isLocked: locked, isPinned: locked ? false : n.isPinned })
-    if (locked) clearDeepThread(id)
+    if (locked) { clearDeepThread(id); resetDeepSeenHistory(id) }
     done++
   }
   toast(locked ? `${done} note${done === 1 ? '' : 's'} moved to the vault` : `${done} note${done === 1 ? '' : 's'} removed from the vault`)
@@ -971,7 +1021,7 @@ export async function setNoteLocked(id: string, locked: boolean) {
   const n = noteById(id)
   if (!n) return false
   await saveNote({ ...n, isLocked: locked, isPinned: locked ? false : n.isPinned })
-  if (locked) clearDeepThread(id)
+  if (locked) { clearDeepThread(id); resetDeepSeenHistory(id) }
   toast(locked ? 'Moved to the vault' : 'Removed from the vault')
   return true
 }
@@ -983,6 +1033,7 @@ export async function makeSensitive(id: string, password: string) {
   if (!isOpen(state.stored.find((x) => x.id === id)!)) { toast('Open the note first'); return }
   const p = await vault.protectNote(password)
   clearDeepThread(id)
+  resetDeepSeenHistory(id)
   set({ noteKeys: { ...state.noteKeys, [id]: p.key } })
   await saveNote({ ...n, sensitiveKey: p.stored })
   toast('Note is now sensitive')
@@ -1077,6 +1128,7 @@ export async function replaceAllData(notes: Note[], tags: Tag[]) {
 }
 
 export async function signOutAndForget() {
+  clearAllDeepThreads()
   await db.clearAll()
   location.reload()
 }

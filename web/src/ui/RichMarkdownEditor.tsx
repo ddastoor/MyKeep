@@ -10,7 +10,7 @@ import * as store from '../store'
 import { type Note } from '../model'
 import { activeLinkQuery, linkedTitleKeys, linkSuggestions, normalizeTitle, noteAlreadyLinks } from '../domain/notes'
 import { applySlash, formatDay, matchSlash, slashQuery, type SlashCommand } from '../domain/capture'
-import { blankTable } from '../domain/editing'
+import { blankTable, findMatches, type FindOptions } from '../domain/editing'
 import {
   applyLink, applyPlainTextDiff, blockPlainText, blocksToEditorHtml, clearFormattingAcrossSelection,
   deleteAcrossSelection, detectBlockShortcut, domEditorToBlocks, extractSelectedPlainText, fromMarkdown,
@@ -246,8 +246,9 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
   autoCapitalize: boolean
   onEditTable: (blockId: string, rows: string[][]) => void
   onToolbarState: (state: RichToolbarState) => void
+  findHighlight?: { query: string; opts: FindOptions; activeIndex: number; startIndex: number } | null
 }>(function RichMarkdownEditor(
-  { value, onChange, draft, allNotes, spellCheck, autoCapitalize, onEditTable, onToolbarState },
+  { value, onChange, draft, allNotes, spellCheck, autoCapitalize, onEditTable, onToolbarState, findHighlight },
   ref,
 ) {
   const [blocks, setBlocks] = useState<RichBlock[]>(() => fromMarkdown(value))
@@ -296,6 +297,100 @@ export const RichMarkdownEditor = forwardRef<RichEditorHandle, {
       lastHtmlRef.current = html
     }
   }, [])
+
+  // Non-mutating in-note find highlights via CSS Custom Highlight API + active block scroll.
+  useLayoutEffect(() => {
+    const docEl = docRef.current
+    const cssHighlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
+    const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
+    const clearHighlights = () => {
+      try {
+        cssHighlights?.delete('mykeep-find')
+        cssHighlights?.delete('mykeep-find-active')
+      } catch { /* ignore */ }
+      if (docEl) {
+        docEl.querySelectorAll('[data-find-active-block]').forEach((n) => n.removeAttribute('data-find-active-block'))
+      }
+    }
+    clearHighlights()
+    if (!docEl || !findHighlight?.query) return () => clearHighlights()
+
+    const allRanges: Range[] = []
+    const activeRanges: Range[] = []
+    let globalCursor = findHighlight.startIndex
+    let activeRange: Range | null = null
+    let activeBlockEl: HTMLElement | null = null
+
+    const blockEls = getBlockElements(docEl)
+    for (const blockEl of blockEls) {
+      const bType = blockEl.getAttribute('data-block-type')
+      if (bType === 'DIVIDER') continue
+      const roots: HTMLElement[] = bType === 'TABLE'
+        ? Array.from(blockEl.querySelectorAll<HTMLElement>('th, td'))
+        : ([getBlockEditableRoot(blockEl)].filter(Boolean) as HTMLElement[])
+
+      for (const root of roots) {
+        // Build flat text node map for this root so matches spanning inline marks (e.g., **bo**ld) highlight cleanly.
+        const textNodes: { node: Text; start: number; end: number }[] = []
+        let flat = ''
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+        let cur = walker.nextNode()
+        while (cur) {
+          const t = cur as Text
+          const raw = (t.data ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, '')
+          if (raw.length) {
+            textNodes.push({ node: t, start: flat.length, end: flat.length + raw.length })
+            flat += raw
+          }
+          cur = walker.nextNode()
+        }
+        if (!flat) continue
+        const hits = findMatches(flat, findHighlight.query, findHighlight.opts)
+        for (const hit of hits) {
+          const idx = globalCursor++
+          const startInfo = textNodes.find((n) => hit.start >= n.start && hit.start <= n.end)
+          const endInfo = textNodes.find((n) => hit.end >= n.start && hit.end <= n.end)
+          if (startInfo && endInfo) {
+            try {
+              const r = document.createRange()
+              r.setStart(startInfo.node, Math.min(hit.start - startInfo.start, startInfo.node.length))
+              r.setEnd(endInfo.node, Math.min(hit.end - endInfo.start, endInfo.node.length))
+              allRanges.push(r)
+              if (idx === findHighlight.activeIndex) {
+                activeRanges.push(r)
+                activeRange = r
+                activeBlockEl = blockEl
+              }
+            } catch { /* ignore detached node */ }
+          }
+        }
+      }
+    }
+
+    if (cssHighlights && HighlightCtor) {
+      try {
+        if (allRanges.length) cssHighlights.set('mykeep-find', new HighlightCtor(...allRanges))
+        if (activeRanges.length) cssHighlights.set('mykeep-find-active', new HighlightCtor(...activeRanges))
+      } catch { /* ignore */ }
+    }
+    if (activeBlockEl) {
+      activeBlockEl.setAttribute('data-find-active-block', 'true')
+    }
+    if (activeRange) {
+      const scroller = docEl.closest('.editor-scroll')
+      const rect = activeRange.getBoundingClientRect()
+      if (scroller && rect.height > 0) {
+        const sRect = scroller.getBoundingClientRect()
+        const relTop = rect.top - sRect.top
+        if (relTop < 48 || relTop > sRect.height - 72) {
+          scroller.scrollBy({ top: relTop - sRect.height / 3, behavior: 'smooth' })
+        }
+      } else {
+        activeBlockEl?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+    }
+    return () => clearHighlights()
+  }, [findHighlight, blocks])
 
   // Re-parse only when truly external edits mutate `value` (undo/redo, AI, Quick Math, Focus log, Text Cleanup).
   // Bounded queue of recently emitted values prevents rapid concurrent keystrokes from triggering spurious resets.

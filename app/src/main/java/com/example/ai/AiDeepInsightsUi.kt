@@ -9,8 +9,12 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,10 +28,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.example.capture.WebImageKeyStore
+import com.example.capture.WebImageResult
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -98,6 +108,8 @@ class DeepInsightsActions(
     val onNewChecklist: (List<String>) -> Unit,
     /** Adds Markdown text (facts, links, answers) at the end of the note, as one version; null when it can't be changed. */
     val onAppendText: ((text: String, label: String) -> Unit)? = null,
+    /** Downloads and attaches selected suggested web images into this note offline; null when it can't be changed. */
+    val onAddImages: (suspend (List<WebImageResult>) -> Int)? = null,
 )
 
 private fun fmt(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
@@ -131,13 +143,20 @@ fun DeepInsightsSection(
     val keyState by keys.state.collectAsState()
     val context = LocalContext.current
     LaunchedEffect(details.note.id, details.note.isLocked, details.note.sensitiveKey) {
-        if (details.note.isPrivate) AiDeepInsights.clearThread(context, details.note.id)
+        if (details.note.isPrivate) {
+            AiDeepInsights.clearThread(context, details.note.id)
+            AiDeepInsights.resetSeenHistory(context, details.note.id)
+        }
     }
     if (!keyState.configured || details.note.isPrivate) return
 
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     var thread by remember(details.note.id) { mutableStateOf(AiDeepInsights.loadThread(context, details.note.id)) }
+    var includeImages by remember { mutableStateOf(AiDeepInsights.getIncludeImages(context)) }
+    var hasSeenHistory by remember(details.note.id) { mutableStateOf(AiDeepInsights.hasSeenHistory(context, details.note.id)) }
+    val selectedImagesByTurn = remember(details.note.id) { mutableStateMapOf<String, Set<String>>() }
+    var savingImagesForTurn by remember(details.note.id) { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     // Separate from [job]: a request that finishes before launch returns must still end "busy".
     var busy by remember { mutableStateOf(false) }
@@ -201,8 +220,27 @@ fun DeepInsightsSection(
         busyWeb = true
         job = scope.launch {
             try {
-                val opts = AiDeepInsights.Options(mask = mask && !unmasked, maskNames = keyState.maskNames, webSearch = true)
-                val r = AiDeepInsights.run(cfg, details, allNotes, tags, noteTagPaths, allTagPaths, opts)
+                val seen = AiDeepInsights.loadSeenHistory(context, details.note.id)
+                val googleKey = if (includeImages) WebImageKeyStore.create(context).getGoogleImagesKey() else ""
+                val opts = AiDeepInsights.Options(
+                    mask = mask && !unmasked,
+                    maskNames = keyState.maskNames,
+                    webSearch = true,
+                    includeImages = includeImages,
+                )
+                val r = AiDeepInsights.run(
+                    cfg = cfg,
+                    note = details,
+                    all = allNotes,
+                    tags = tags,
+                    noteTagPaths = noteTagPaths,
+                    allTags = allTagPaths,
+                    opts = opts,
+                    seen = seen,
+                    googleImageApiKey = googleKey,
+                )
+                AiDeepInsights.recordSeenHistory(context, details.note.id, r)
+                hasSeenHistory = AiDeepInsights.hasSeenHistory(context, details.note.id)
                 AiDeepInsights.remember(details, r)
                 val turn = DeepTurn(id = UUID.randomUUID().toString(), question = null, webSearch = true, result = r)
                 commitThread(listOf(turn))
@@ -233,8 +271,29 @@ fun DeepInsightsSection(
         val prior = thread?.turns.orEmpty()
         job = scope.launch {
             try {
-                val opts = AiDeepInsights.Options(mask = mask && !unmasked, maskNames = keyState.maskNames, webSearch = webSearch)
-                val r = AiDeepInsights.askFollowUp(cfg, details, allNotes, tags, noteTagPaths, allTagPaths, prior, q, opts)
+                val seen = AiDeepInsights.loadSeenHistory(context, details.note.id)
+                val googleKey = if (includeImages) WebImageKeyStore.create(context).getGoogleImagesKey() else ""
+                val opts = AiDeepInsights.Options(
+                    mask = mask && !unmasked,
+                    maskNames = keyState.maskNames,
+                    webSearch = webSearch,
+                    includeImages = includeImages,
+                )
+                val r = AiDeepInsights.askFollowUp(
+                    cfg = cfg,
+                    note = details,
+                    all = allNotes,
+                    tags = tags,
+                    noteTagPaths = noteTagPaths,
+                    allTags = allTagPaths,
+                    priorTurns = prior,
+                    question = q,
+                    opts = opts,
+                    seen = seen,
+                    googleImageApiKey = googleKey,
+                )
+                AiDeepInsights.recordSeenHistory(context, details.note.id, r)
+                hasSeenHistory = AiDeepInsights.hasSeenHistory(context, details.note.id)
                 val turn = DeepTurn(id = UUID.randomUUID().toString(), question = q, webSearch = webSearch, result = r)
                 commitThread(prior + turn)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -256,6 +315,11 @@ fun DeepInsightsSection(
         error = null
         draftQ = ""
         expanded = false
+    }
+
+    fun resetSeenHistoryForNote() {
+        AiDeepInsights.resetSeenHistory(context, details.note.id)
+        hasSeenHistory = false
     }
 
     fun copyToClipboard(text: String) {
@@ -282,6 +346,20 @@ fun DeepInsightsSection(
 
     @Composable
     fun MaskControls(inDialog: Boolean) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().testTag(if (inDialog) "exp_deep_include_images_row" else "deep_include_images_row"),
+        ) {
+            Checkbox(
+                checked = includeImages,
+                onCheckedChange = {
+                    includeImages = it
+                    AiDeepInsights.setIncludeImages(context, it)
+                },
+                modifier = Modifier.testTag(if (inDialog) "exp_deep_include_images" else "deep_include_images"),
+            )
+            Text("Include web images", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().let { if (!inDialog) it.testTag("deep_mask") else it },
@@ -532,7 +610,130 @@ fun DeepInsightsSection(
                     }
                 }
             }
-            if (r.summary == null && r.facts.isEmpty() && r.links.isEmpty() && r.suggestions.isEmpty() && related.isEmpty() && r.tags.isEmpty() && r.dates.isEmpty() && r.todos.isEmpty()) {
+            if (r.suggestedImages.isNotEmpty()) {
+                val selectedUrls = selectedImagesByTurn[turn.id].orEmpty()
+                val savingImgs = savingImagesForTurn == turn.id
+                val addImgAction = actions.onAddImages
+                val pickedImages = r.suggestedImages.filter { img ->
+                    val k = AiDeepInsights.normalizeUrlKey(img.imageUrl)
+                    k in selectedUrls && "img:$k" !in done
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().testTag(tid("deep_images_section", "deep_turn_images_section")),
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Suggested images", style = MaterialTheme.typography.labelLarge)
+                        if (addImgAction != null && pickedImages.isNotEmpty()) {
+                            Button(
+                                enabled = !savingImgs,
+                                onClick = {
+                                    scope.launch {
+                                        savingImagesForTurn = turn.id
+                                        val saved = runCatching { addImgAction(pickedImages) }.getOrDefault(0)
+                                        if (saved > 0) {
+                                            pickedImages.forEach { img -> markAdded(turn.id, "img:${AiDeepInsights.normalizeUrlKey(img.imageUrl)}") }
+                                            selectedImagesByTurn[turn.id] = emptySet()
+                                        }
+                                        savingImagesForTurn = null
+                                    }
+                                },
+                                modifier = Modifier.testTag(tid("deep_images_add_selected", "deep_turn_images_add_selected")),
+                            ) {
+                                Text(if (savingImgs) "Adding…" else "Add ${pickedImages.size} to note")
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    ) {
+                        r.suggestedImages.forEachIndexed { imgIdx, img ->
+                            val urlKey = AiDeepInsights.normalizeUrlKey(img.imageUrl)
+                            val added = "img:$urlKey" in done
+                            val selected = urlKey in selectedUrls && !added
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .width(134.dp)
+                                    .clickable(enabled = !added && addImgAction != null) {
+                                        selectedImagesByTurn[turn.id] = if (selected) selectedUrls - urlKey else selectedUrls + urlKey
+                                    }
+                                    .testTag(tid("deep_image_tile_$imgIdx", "deep_turn_image_tile_${idx}_$imgIdx")),
+                            ) {
+                                Column {
+                                    Box(modifier = Modifier.fillMaxWidth().height(86.dp)) {
+                                        AsyncImage(
+                                            model = img.thumbnailUrl.ifBlank { img.imageUrl },
+                                            contentDescription = img.title.ifBlank { "Suggested web image" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
+                                        )
+                                        if (selected) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(6.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                            ) {
+                                                Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = img.title.ifBlank { img.source.ifBlank { "Web image" } },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (added) {
+                                            DoneMark(label = "Added")
+                                        } else if (addImgAction != null) {
+                                            TextButton(
+                                                enabled = !savingImgs,
+                                                onClick = {
+                                                    scope.launch {
+                                                        savingImagesForTurn = turn.id
+                                                        val saved = runCatching { addImgAction(listOf(img)) }.getOrDefault(0)
+                                                        if (saved > 0) {
+                                                            markAdded(turn.id, "img:$urlKey")
+                                                            selectedImagesByTurn[turn.id] = selectedUrls - urlKey
+                                                        }
+                                                        savingImagesForTurn = null
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag(tid("deep_image_add_$imgIdx", "deep_turn_image_add_${idx}_$imgIdx")),
+                                            ) { Text("+ Add") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (r.allFilteredAsSeen && r.facts.isEmpty() && r.links.isEmpty() && r.suggestions.isEmpty() && related.isEmpty() && r.tags.isEmpty() && r.dates.isEmpty() && r.todos.isEmpty() && r.suggestedImages.isEmpty()) {
+                Text(
+                    "Everything found was already suggested before or is already in your note. Ask a specific follow-up or tap Reset history for a fresh pass.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag(tid("deep_all_seen_notice", "deep_turn_all_seen_notice")),
+                )
+            } else if (r.summary == null && r.facts.isEmpty() && r.links.isEmpty() && r.suggestions.isEmpty() && related.isEmpty() && r.tags.isEmpty() && r.dates.isEmpty() && r.todos.isEmpty() && r.suggestedImages.isEmpty()) {
                 Text("The AI found nothing more to add.", style = MaterialTheme.typography.bodySmall)
             }
 
@@ -682,8 +883,15 @@ fun DeepInsightsSection(
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (turns.isEmpty() && !busy) {
-                FilledTonalButton(onClick = { runInitial() }, modifier = Modifier.testTag("deep_insights_run")) {
-                    Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Deeper insights")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = { runInitial() }, modifier = Modifier.testTag("deep_insights_run")) {
+                        Icon(AiIcon, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Deeper insights")
+                    }
+                    if (hasSeenHistory) {
+                        TextButton(onClick = { resetSeenHistoryForNote() }, modifier = Modifier.testTag("deep_reset_history")) {
+                            Text("Reset history")
+                        }
+                    }
                 }
                 if (wantUnlock && !keyState.unlocked) AiUnlockCard(keys)
                 if (activeProvider != null) {
@@ -726,6 +934,9 @@ fun DeepInsightsSection(
                         }
                         TextButton(onClick = { runInitial() }, enabled = !busy, modifier = Modifier.testTag("deep_insights_refresh")) { Text("Refresh") }
                         TextButton(onClick = { resetThread() }, enabled = !busy, modifier = Modifier.testTag("deep_thread_clear")) { Text("Clear") }
+                        if (hasSeenHistory) {
+                            TextButton(onClick = { resetSeenHistoryForNote() }, enabled = !busy, modifier = Modifier.testTag("deep_reset_history")) { Text("Reset history") }
+                        }
                     }
                 }
                 turns.forEachIndexed { idx, turn ->
@@ -776,9 +987,12 @@ fun DeepInsightsSection(
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ComposerBlock(inDialog = true)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    MaskControls(inDialog = true)
+                    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (hasSeenHistory) {
+                            TextButton(onClick = { resetSeenHistoryForNote() }, enabled = !busy, modifier = Modifier.testTag("exp_deep_reset_history")) { Text("Reset history") }
+                        }
                         TextButton(onClick = { resetThread() }, enabled = !busy) { Text("Clear thread") }
-                        Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { expanded = false }) { Text("Done") }
                     }
                 }

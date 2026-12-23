@@ -2,6 +2,7 @@
 // with com.example.domain.Editing (Android): find and replace, Markdown tables, the note outline,
 // recent notes and pins inside a tag.
 import type { Note } from '../model'
+import { fromMarkdown, parseInlineSpans } from './richMarkdown'
 
 // ---------------- Find and replace ----------------
 export interface FindOptions {
@@ -47,6 +48,53 @@ export function replaceOneAt(text: string, start: number, query: string, replace
 /** How often [query] occurs in a note's title, text and list items. */
 export function countInNote(n: Note, query: string, opts: FindOptions = {}): number {
   return [n.title, n.body, ...n.checklist.map((c) => c.text)].reduce((sum, t) => sum + findMatches(t, query, opts).length, 0)
+}
+
+/** Rendered plain-text fragments for a Markdown body in exact visual order (for READ & Rich Text find counts). */
+export function renderedMarkdownTexts(body: string): string[] {
+  if (!body.trim()) return []
+  const blocks = fromMarkdown(body).filter((b) => !(b.type === 'PARAGRAPH' && !b.spans.map((s) => s.text).join('').trim()))
+  const out: string[] = []
+  for (const b of blocks) {
+    if (b.type === 'DIVIDER') continue
+    if (b.type === 'TABLE') {
+      for (const row of b.rows) {
+        for (const cell of row) {
+          out.push(parseInlineSpans(cell).map((s) => s.text).join(''))
+        }
+      }
+    } else {
+      out.push(b.spans.map((s) => s.text).join(''))
+    }
+  }
+  return out
+}
+
+export interface NoteFieldMatch {
+  section: 'title' | 'body' | 'checklist'
+  itemId?: string
+  start: number
+  end: number
+  globalIndex: number
+}
+
+/** Deterministic match list across Title -> Body -> Checklist items. */
+export function findInNoteFields(
+  title: string,
+  body: string,
+  checklist: { id: string; text: string }[],
+  query: string,
+  opts: FindOptions = {},
+): NoteFieldMatch[] {
+  if (!query) return []
+  const out: NoteFieldMatch[] = []
+  let idx = 0
+  for (const m of findMatches(title, query, opts)) out.push({ section: 'title', start: m.start, end: m.end, globalIndex: idx++ })
+  for (const m of findMatches(body, query, opts)) out.push({ section: 'body', start: m.start, end: m.end, globalIndex: idx++ })
+  for (const it of checklist) {
+    for (const m of findMatches(it.text, query, opts)) out.push({ section: 'checklist', itemId: it.id, start: m.start, end: m.end, globalIndex: idx++ })
+  }
+  return out
 }
 
 /** The note with every match replaced in its title, text and list items. */

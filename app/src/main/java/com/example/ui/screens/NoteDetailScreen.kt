@@ -202,6 +202,17 @@ import com.example.domain.NoteLinks
 import com.example.domain.ProductivityTools
 import com.example.domain.SmartDateParser
 import com.example.ui.components.FocusModeEditor
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.text.AnnotatedString
+import com.example.ui.components.FindHighlightVisualTransformation
+import com.example.ui.components.LocalNoteFind
+import com.example.ui.components.NoteFindState
+import com.example.ui.components.applyFindHighlights
+import com.example.ui.theme.LocalNoteTypography
+import com.example.ui.theme.withNoteTypography
+import kotlin.math.roundToInt
 import com.example.ui.components.LinkingBodyField
 import com.example.ui.components.NoteConnectionsSection
 import com.example.ui.components.QuickPeekNoteDialog
@@ -419,6 +430,10 @@ private fun NoteDetailContent(
     var findQuery by remember(noteId) { mutableStateOf("") }
     var replaceText by remember(noteId) { mutableStateOf("") }
     var findOptions by remember { mutableStateOf(EditingTools.FindOptions()) }
+    var activeFindIndex by remember(noteId) { mutableIntStateOf(0) }
+    var activeFindTargetY by remember(noteId) { mutableStateOf<Int?>(null) }
+    var bodySectionTopY by remember(noteId) { mutableIntStateOf(0) }
+    var checklistSectionTopY by remember(noteId) { mutableIntStateOf(0) }
     var showEditingTools by remember { mutableStateOf(false) }
     var showOutline by remember { mutableStateOf(false) }
     // The table being edited: its index in the body (null for a new one) and its cells.
@@ -781,11 +796,44 @@ private fun NoteDetailContent(
     )
 
     val conflictOther = remember(currentDetails.note.conflictJson) { SyncConflict.parse(currentDetails.note.conflictJson) }
-    val findMatchCount = remember(findQuery, findOptions, titleDraft, bodyDraft, checklistDraft) {
-        EditingTools.countIn(listOf(titleDraft, bodyDraft) + checklistDraft.map { it.text }, findQuery, findOptions)
+    val moveCheckedForFind = homeState.preferences.moveCheckedToBottom
+    val orderedChecklistForFind = remember(checklistDraft, moveCheckedForFind) {
+        if (moveCheckedForFind) checklistDraft.filterNot { it.isChecked } + checklistDraft.filter { it.isChecked }
+        else checklistDraft
+    }
+    val titleFindCount = remember(findQuery, findOptions, titleDraft) {
+        if (findQuery.isEmpty()) 0 else EditingTools.findMatches(titleDraft, findQuery, findOptions).size
+    }
+    val findUsesRenderedBody = noteTypeDraft != NoteType.CHECKLIST && (mode == NoteInteractionMode.READ || !rawMarkdownMode)
+    val findMatchCount = remember(findQuery, findOptions, titleDraft, bodyDraft, orderedChecklistForFind, noteTypeDraft, findUsesRenderedBody) {
+        if (findQuery.isEmpty()) 0
+        else if (noteTypeDraft == NoteType.CHECKLIST) {
+            titleFindCount + EditingTools.countIn(orderedChecklistForFind.map { it.text }, findQuery, findOptions)
+        } else if (findUsesRenderedBody) {
+            titleFindCount + EditingTools.countIn(EditingTools.renderedMarkdownTexts(bodyDraft), findQuery, findOptions)
+        } else {
+            titleFindCount + EditingTools.findMatches(bodyDraft, findQuery, findOptions).size
+        }
+    }
+    val clampedFindIndex = if (findMatchCount > 0) activeFindIndex.coerceIn(0, findMatchCount - 1) else 0
+    val noteFindState = remember(showFind, findQuery, findOptions, clampedFindIndex) {
+        if (showFind && findQuery.isNotEmpty()) NoteFindState(findQuery, findOptions, clampedFindIndex) else NoteFindState()
+    }
+    LaunchedEffect(findQuery, findOptions) { activeFindIndex = 0; activeFindTargetY = null }
+    LaunchedEffect(findMatchCount) {
+        if (findMatchCount == 0) activeFindIndex = 0
+        else if (activeFindIndex >= findMatchCount) activeFindIndex = findMatchCount - 1
+    }
+    LaunchedEffect(showFind, findQuery, findOptions, clampedFindIndex, activeFindTargetY) {
+        if (showFind && findQuery.isNotEmpty() && findMatchCount > 0) {
+            val target = if (clampedFindIndex < titleFindCount) 0 else activeFindTargetY
+            if (target != null) {
+                bodyScroll.animateScrollTo((target - 80).coerceAtLeast(0))
+            }
+        }
     }
 
-    /** Replaces the first match (title, then text, then list items) or every match, as an undoable edit. */
+    /** Replaces the active match (or first match) or every match, as an undoable edit. */
     fun replaceInDrafts(all: Boolean) {
         val regex = EditingTools.findRegex(findQuery, findOptions) ?: return
         if (mode != NoteInteractionMode.EDIT) switchMode(NoteInteractionMode.EDIT)
@@ -794,8 +842,36 @@ private fun NoteDetailContent(
             titleDraft = EditingTools.replaceAll(titleDraft, findQuery, replaceText, findOptions).first
             bodyDraft = EditingTools.replaceAll(bodyDraft, findQuery, replaceText, findOptions).first
             checklistDraft = checklistDraft.map { it.copy(text = EditingTools.replaceAll(it.text, findQuery, replaceText, findOptions).first) }
+            activeFindIndex = 0
             return
         }
+        // Replace the active occurrence across Title -> Body / Checklist items.
+        var rem = clampedFindIndex
+        val tMatches = EditingTools.findMatches(titleDraft, findQuery, findOptions)
+        if (rem < tMatches.size) {
+            titleDraft = titleDraft.replaceRange(tMatches[rem], replaceText)
+            return
+        }
+        rem -= tMatches.size
+        if (noteTypeDraft != NoteType.CHECKLIST) {
+            val bMatches = EditingTools.findMatches(bodyDraft, findQuery, findOptions)
+            val target = bMatches.getOrNull(rem) ?: bMatches.firstOrNull()
+            if (target != null) {
+                bodyDraft = bodyDraft.replaceRange(target, replaceText)
+                return
+            }
+        } else {
+            for (item in orderedChecklistForFind) {
+                val cMatches = EditingTools.findMatches(item.text, findQuery, findOptions)
+                if (rem < cMatches.size) {
+                    val targetRange = cMatches[rem]
+                    checklistDraft = checklistDraft.map { if (it.id == item.id) it.copy(text = it.text.replaceRange(targetRange, replaceText)) else it }
+                    return
+                }
+                rem -= cMatches.size
+            }
+        }
+        // Fallback: first match anywhere
         fun one(s: String): String? = regex.find(s)?.let { m -> s.replaceRange(m.range, replaceText) }
         one(titleDraft)?.let { titleDraft = it; return }
         one(bodyDraft)?.let { bodyDraft = it; return }
@@ -1007,6 +1083,17 @@ private fun NoteDetailContent(
                             Icons.Default.PushPin,
                             contentDescription = if (currentDetails.note.isPinned) "Unpin note" else "Pin note",
                             tint = if (currentDetails.note.isPinned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showFind = !showFind },
+                        modifier = Modifier.testTag("note_find_button"),
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Find in note",
+                            tint = if (showFind) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -1707,6 +1794,18 @@ private fun NoteDetailContent(
                     options = findOptions,
                     onOptionsChange = { findOptions = it },
                     matchCount = findMatchCount,
+                    editable = mode == NoteInteractionMode.EDIT,
+                    activeIndex = clampedFindIndex,
+                    onPrev = {
+                        if (findMatchCount > 0) {
+                            activeFindIndex = (clampedFindIndex - 1 + findMatchCount) % findMatchCount
+                        }
+                    },
+                    onNext = {
+                        if (findMatchCount > 0) {
+                            activeFindIndex = (clampedFindIndex + 1) % findMatchCount
+                        }
+                    },
                     onReplaceNext = { replaceInDrafts(all = false) },
                     onReplaceAll = { replaceInDrafts(all = true) },
                     onClose = { showFind = false },
@@ -1781,26 +1880,34 @@ private fun NoteDetailContent(
             }
 
             // Title (Strictly Text in READ mode, OutlinedTextField in EDIT mode)
+            val noteTypo = LocalNoteTypography.current
             if (mode == NoteInteractionMode.READ) {
                 if (titleDraft.isNotBlank()) {
+                    val titleAnnotated = remember(titleDraft, noteFindState, isDark) {
+                        applyFindHighlights(AnnotatedString(titleDraft), noteFindState, 0, isDark).first
+                    }
                     SelectionContainer {
                         Text(
-                            text = titleDraft,
-                            style = MaterialTheme.typography.headlineMedium,
+                            text = titleAnnotated,
+                            style = MaterialTheme.typography.headlineMedium.withNoteTypography(noteTypo),
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.testTag("note_title_readonly"),
                         )
                     }
                 }
             } else {
+                val titleFindVisual = remember(noteFindState, isDark) {
+                    FindHighlightVisualTransformation(noteFindState, 0, isDark)
+                }
                 OutlinedTextField(
                     value = titleDraft,
                     onValueChange = {
                         pushUndoState()
                         titleDraft = it.replace("\n", " ")
                     },
-                    placeholder = { Text("Title", style = MaterialTheme.typography.headlineMedium) },
-                    textStyle = MaterialTheme.typography.headlineMedium,
+                    placeholder = { Text("Title", style = MaterialTheme.typography.headlineMedium.withNoteTypography(noteTypo)) },
+                    textStyle = MaterialTheme.typography.headlineMedium.withNoteTypography(noteTypo),
+                    visualTransformation = titleFindVisual,
                     colors = borderlessFieldColors(),
                     keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck, imeAction = ImeAction.Next),
                     modifier = Modifier
@@ -1904,11 +2011,15 @@ private fun NoteDetailContent(
             }
 
             // Body OR Checklist
+            androidx.compose.runtime.CompositionLocalProvider(LocalNoteFind provides noteFindState) {
             if (noteTypeDraft == NoteType.CHECKLIST) {
                 val moveCheckedToBottom = homeState.preferences.moveCheckedToBottom
+                Box(modifier = Modifier.fillMaxWidth().onGloballyPositioned { checklistSectionTopY = it.positionInParent().y.roundToInt() }) {
                 ChecklistSection(
                     mode = mode,
                     items = checklistDraft,
+                    findStartIndex = titleFindCount,
+                    onActiveFindY = { localY -> activeFindTargetY = checklistSectionTopY + localY },
                     moveCheckedToBottom = moveCheckedToBottom,
                     onToggleMoveCheckedToBottom = { viewModel.setMoveCheckedToBottom(!moveCheckedToBottom) },
                     onSortByAisle = {
@@ -2037,7 +2148,9 @@ private fun NoteDetailContent(
                         }
                     },
                 )
+                }
             } else {
+                Box(modifier = Modifier.fillMaxWidth().onGloballyPositioned { bodySectionTopY = it.positionInParent().y.roundToInt() }) {
                 if (mode == NoteInteractionMode.READ) {
                     // Long-press any part of the body to select and copy it.
                     SelectionContainer {
@@ -2055,9 +2168,19 @@ private fun NoteDetailContent(
                                 onLaunchExternalIntent(CrossAppSyncModule.buildGoogleMapsIntent("Coordinates", "$lat, $lng", lat, lng))
                             },
                             onOpenNoteLink = ::openLinkTarget,
+                            findStartIndex = titleFindCount,
+                            onActiveFindY = { localY -> activeFindTargetY = bodySectionTopY + localY },
                         )
                     }
                 } else if (rawMarkdownMode) {
+                    val rawBodyFindVisual = remember(noteFindState, titleFindCount, isDark) {
+                        FindHighlightVisualTransformation(noteFindState, titleFindCount, isDark)
+                    }
+                    LaunchedEffect(noteFindState, titleFindCount, bodySectionTopY) {
+                        if (noteFindState.active && noteFindState.activeIndex >= titleFindCount) {
+                            activeFindTargetY = bodySectionTopY
+                        }
+                    }
                     LinkingBodyField(
                         value = bodyDraft,
                         onValueChange = {
@@ -2068,7 +2191,8 @@ private fun NoteDetailContent(
                         currentNoteId = noteId,
                         placeholder = { Text("Note  ·  Markdown supported, [[ to link a note") },
                         minLines = 8,
-                        textStyle = MaterialTheme.typography.bodyLarge,
+                        textStyle = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
+                        visualTransformation = rawBodyFindVisual,
                         colors = borderlessFieldColors(),
                         keyboardOptions = KeyboardOptions(capitalization = if (homeState.preferences.autoCapitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = homeState.preferences.spellCheck),
                         modifier = Modifier.fillMaxWidth(),
@@ -2109,9 +2233,13 @@ private fun NoteDetailContent(
                         slashSnippets = slashSnippets,
                         onSaveSnippet = viewModel::saveSnippet,
                         onSelectionChange = { bodySelection = it },
+                        findStartIndex = titleFindCount,
+                        onActiveFindY = { localY -> activeFindTargetY = bodySectionTopY + localY },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                }
+            }
             }
 
             // Call, WhatsApp, Maps, Directions and Pay buttons for what the note mentions.
@@ -2290,6 +2418,19 @@ private fun NoteDetailContent(
                                 bodyDraft = bodyDraft.trimEnd() + (if (bodyDraft.isNotBlank()) "\n\n" else "") + text
                                 commitEdits(recordVersion = true, label = label)
                             },
+                            onAddImages = if (!editable) null else { images ->
+                                val destDir = File(context.filesDir, "attachments").apply { mkdirs() }
+                                val (downloaded, _) = com.example.capture.WebImageSearch.downloadSelected(images, destDir)
+                                if (downloaded.isNotEmpty()) {
+                                    viewModel.saveWebImages(downloaded, targetNoteId = noteId)
+                                    viewModel.emitMessage(
+                                        if (downloaded.size == 1) "Image added to note" else "${downloaded.size} images added to note",
+                                    )
+                                } else {
+                                    viewModel.emitMessage("Couldn't download the selected image")
+                                }
+                                downloaded.size
+                            },
                         ),
                         tags = insightTags,
                         autoRun = pendingDeepRun,
@@ -2407,7 +2548,11 @@ private fun NoteDetailContent(
             tags = noteTags,
             pinnedTagIds = currentDetails.note.pinnedTagIds,
             isTextNote = noteTypeDraft == NoteType.TEXT,
-            onFind = { showEditingTools = false; showFind = true },
+            onFind = {
+                showEditingTools = false
+                if (mode != NoteInteractionMode.EDIT && !currentDetails.note.isTrashed) switchMode(NoteInteractionMode.EDIT)
+                showFind = true
+            },
             onOutline = { showEditingTools = false; showOutline = true },
             onTable = { showEditingTools = false; tableEditing = null to EditingTools.blankTable(3, 3) },
             tableLabels = remember(bodyDraft) { EditingTools.findTables(bodyDraft).map { t -> t.rows.firstOrNull()?.joinToString(" · ").orEmpty().take(40) } },
@@ -2925,9 +3070,14 @@ private fun ChecklistSection(
     onUncheckAll: () -> Unit,
     onSortChecked: () -> Unit,
     onClearChecked: () -> Unit,
+    findStartIndex: Int = 0,
+    onActiveFindY: ((Int) -> Unit)? = null,
 ) {
     val done = items.count { it.isChecked }
     val total = items.size
+    val noteTypo = LocalNoteTypography.current
+    val find = LocalNoteFind.current
+    val isDark = LocalIsDarkTheme.current
 
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3028,7 +3178,22 @@ private fun ChecklistSection(
         }
         val firstCheckedId = if (moveCheckedToBottom && done in 1 until total) displayItems.firstOrNull { it.isChecked }?.id else null
         var focusedItemId by remember { mutableStateOf<String?>(null) }
-        displayItems.forEach { item ->
+        val itemFindStarts = remember(displayItems, find.query, find.options, findStartIndex) {
+            var cursor = findStartIndex
+            displayItems.map { it ->
+                val s = cursor
+                if (find.active) cursor += EditingTools.findMatches(it.text, find.query, find.options).size
+                s to cursor
+            }
+        }
+        displayItems.forEachIndexed { itemIdx, item ->
+            val (itemStartIdx, itemEndIdx) = itemFindStarts.getOrElse(itemIdx) { findStartIndex to findStartIndex }
+            val itemHasActiveFind = find.active && find.activeIndex in itemStartIdx until itemEndIdx
+            val itemTrackMod = if (itemHasActiveFind && onActiveFindY != null) {
+                Modifier.onGloballyPositioned { onActiveFindY(it.positionInParent().y.roundToInt()) }
+            } else {
+                Modifier
+            }
             if (item.id == firstCheckedId) {
                 Text(
                     text = "$done ticked",
@@ -3040,8 +3205,11 @@ private fun ChecklistSection(
                 )
             }
             if (mode == NoteInteractionMode.READ) {
+                val readItemText = remember(item.text, find, itemStartIdx, isDark) {
+                    applyFindHighlights(AnnotatedString(item.text), find, itemStartIdx, isDark).first
+                }
                 Row(
-                    modifier = Modifier
+                    modifier = itemTrackMod
                         .fillMaxWidth()
                         .padding(start = (item.indentLevel * 20).dp),
                     verticalAlignment = Alignment.Top,
@@ -3058,24 +3226,27 @@ private fun ChecklistSection(
                             .padding(top = 12.dp, bottom = 8.dp, end = 4.dp),
                     ) {
                         Text(
-                            text = item.text,
+                            text = readItemText,
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
-                            ),
+                            ).withNoteTypography(noteTypo),
                             color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
             } else {
                 val isFocused = focusedItemId == item.id
+                val editItemFindVisual = remember(find, itemStartIdx, isDark) {
+                    FindHighlightVisualTransformation(find, itemStartIdx, isDark)
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (isFocused) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                     border = BorderStroke(
-                        width = if (isFocused) 1.5.dp else 1.dp,
-                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        width = if (isFocused || itemHasActiveFind) 1.5.dp else 1.dp,
+                        color = if (isFocused || itemHasActiveFind) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                     ),
-                    modifier = Modifier
+                    modifier = itemTrackMod
                         .fillMaxWidth()
                         .padding(start = (item.indentLevel * 20).dp),
                 ) {
@@ -3098,7 +3269,8 @@ private fun ChecklistSection(
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                                     color = if (item.isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                     textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None,
-                                ),
+                                ).withNoteTypography(noteTypo),
+                                visualTransformation = editItemFindVisual,
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                 decorationBox = { inner ->
@@ -3106,7 +3278,7 @@ private fun ChecklistSection(
                                         if (item.text.isEmpty()) {
                                             Text(
                                                 text = "List item",
-                                                style = MaterialTheme.typography.bodyLarge,
+                                                style = MaterialTheme.typography.bodyLarge.withNoteTypography(noteTypo),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                                             )
                                         }

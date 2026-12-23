@@ -16,6 +16,7 @@ import { Icon } from './Icon'
 import { QrPhotoSection } from './attachmentsExtra'
 import { Dialog, copyText, formatWhen, freshNotes, go, openNote } from './common'
 import * as vault from '../ai/keyVault'
+import { type WebImageResult } from '../domain/webImages'
 import * as deep from '../ai/deepInsights'
 import { providerInfo } from '../ai/providers'
 import { hostOf } from '../ai/providers'
@@ -418,11 +419,13 @@ const ENTITY_LABELS: [keyof Entities, string][] = [
 ]
 
 /** Related notes (with "link it"), suggested tags and what the note mentions; ✨ Deeper insights with an AI key. */
-export function NoteInsights({ note, onInsertLink, onPatch, onInsertQr, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
+export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInsertQr, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
   note: Note
   onInsertLink?: (title: string) => void
   /** Saves a change to the note through the editor, as one version; absent when the note can't be edited. */
   onPatch?: (patch: Partial<Note>, label: string) => Promise<void>
+  /** Downloads and attaches selected suggested web images offline to this note. */
+  onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>
   /** Inserts a freshly reconstructed crisp square QR PNG from a note photo. */
   onInsertQr?: (payload: string) => Promise<void>
   /** Increment to expand the panel and scroll it into view (e.g. from the top-bar ✨ AI dialog). */
@@ -453,7 +456,7 @@ export function NoteInsights({ note, onInsertLink, onPatch, onInsertQr, openRequ
     <details ref={detailsRef} className="insights" data-testid="note-insights" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary><Icon name="hub" size={18} /><span>{ai.sealed ? 'Insights: related notes, tags & Deeper insights' : 'Insights: related notes, tags and mentions'}</span></summary>
       {open && <>
-        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
+        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} onAddImages={onAddImages} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
         <QrPhotoSection note={note} onInsertQr={onInsertQr} inInsights />
         <div className="insights-sec">
           <strong>Related notes</strong>
@@ -504,11 +507,15 @@ export function NoteInsights({ note, onInsertLink, onPatch, onInsertQr, openRequ
  * next-question chips. Persisted locally per note with an Expand modal for longer threads.
  * Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
  */
-function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
+function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
   const ai = vault.useAiState()
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
   const [thread, setThread] = useState<deep.DeepThread | null>(() => (isPrivate(note) ? null : deep.loadThread(note.id)))
+  const [includeImages, setIncludeImages] = useState<boolean>(() => deep.getIncludeWebImages())
+  const [hasSeen, setHasSeen] = useState<boolean>(() => !isPrivate(note) && deep.hasSeenHistory(note.id))
+  const [selectedImages, setSelectedImages] = useState<Record<string, string[]>>({})
+  const [savingImagesFor, setSavingImagesFor] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [busyMode, setBusyMode] = useState<'initial' | 'followup_web' | 'followup_local'>('initial')
   const [error, setError] = useState('')
@@ -524,10 +531,14 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
   useEffect(() => {
     if (isPrivate(note)) {
       deep.clearThread(note.id)
+      deep.resetSeenHistory(note.id)
       setThread(null)
+      setHasSeen(false)
       return
     }
     setThread(deep.loadThread(note.id))
+    setHasSeen(deep.hasSeenHistory(note.id))
+    setSelectedImages({})
     setError('')
     setDraftQ('')
   }, [note.id, note.isLocked, note.sensitiveKey])
@@ -553,8 +564,10 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
     controller.current = new AbortController()
     try {
       const allTags = [...new Set(tags.map((t) => tagPath(t.id)))].sort()
-      const opts = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch: true }
+      const opts: deep.DeepOptions = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch: true, includeImages }
       const r = await deep.runDeepInsights(cfg, note, notes, tags, note.tagIds.map(tagPath), allTags, opts, controller.current.signal)
+      deep.recordSeenHistory(note.id, r)
+      setHasSeen(deep.hasSeenHistory(note.id))
       deep.remember(note, r)
       const turn: deep.DeepTurn = { id: uuid(), question: null, webSearch: true, result: r, createdAt: Date.now(), addedKeys: [] }
       commitThread([turn])
@@ -580,8 +593,10 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
     controller.current = new AbortController()
     try {
       const allTags = [...new Set(tags.map((t) => tagPath(t.id)))].sort()
-      const opts: deep.DeepOptions = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch }
+      const opts: deep.DeepOptions = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch, includeImages }
       const r = await deep.runDeepFollowUp(cfg, note, notes, tags, note.tagIds.map(tagPath), allTags, turns, q, opts, controller.current.signal)
+      deep.recordSeenHistory(note.id, r)
+      setHasSeen(deep.hasSeenHistory(note.id))
       const turn: deep.DeepTurn = { id: uuid(), question: q, webSearch, result: r, createdAt: Date.now(), addedKeys: [] }
       commitThread([...turns, turn])
       requestAnimationFrame(() => {
@@ -664,11 +679,25 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
     setDraftQ('')
     setExpanded(false)
   }
+  const resetSeen = () => {
+    deep.resetSeenHistory(note.id)
+    setHasSeen(false)
+    store.toast('Deeper insights history reset for this note')
+  }
   const fmt = (ms: number) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
   const Done = () => <span className="muted small"><Icon name="check" size={14} /> Done</span>
 
   const renderMaskControls = (inDialog: boolean) => (
     <div className="row small" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }} data-testid={inDialog ? 'exp-deep-mask' : 'deep-mask'}>
+      <label className="row" style={{ gap: 6 }}>
+        <input
+          type="checkbox"
+          checked={includeImages}
+          data-testid={inDialog ? 'exp-deep-include-images' : 'deep-include-images'}
+          onChange={(e) => { setIncludeImages(e.target.checked); deep.setIncludeWebImages(e.target.checked) }}
+        />
+        Include web images
+      </label>
       <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={mask} data-testid={inDialog ? 'exp-deep-mask-toggle' : 'deep-mask-toggle'} onChange={(e) => vault.updatePrefs({ maskPersonal: e.target.checked })} />Mask personal details</label>
       {mask && <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={ai.prefs.maskNames} onChange={(e) => vault.updatePrefs({ maskNames: e.target.checked })} />Also mask names</label>}
     </div>
@@ -816,7 +845,91 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
           )}
         </div>}
 
-        {!r.summary && !r.facts.length && !r.links.length && !related.length && !r.suggestions.length && !r.tags.length && !r.dates.length && !r.todos.length && <p className="muted small">The AI found nothing more to add.</p>}
+        {(r.suggestedImages?.length ?? 0) > 0 && (() => {
+          const imgs = r.suggestedImages!
+          const selUrls = selectedImages[turn.id] ?? []
+          const saving = savingImagesFor === turn.id
+          const picked = imgs.filter((img) => {
+            const k = deep.normalizeUrlKey(img.imageUrl)
+            return selUrls.includes(k) && !done.has(`img:${k}`)
+          })
+          const addImgs = async (list: WebImageResult[]) => {
+            if (!onAddImages || !list.length) return
+            setSavingImagesFor(turn.id)
+            try {
+              const res = await onAddImages(list)
+              if (res.added > 0) {
+                for (const img of list) mark(turn.id, `img:${deep.normalizeUrlKey(img.imageUrl)}`)
+                setSelectedImages((prev) => ({ ...prev, [turn.id]: (prev[turn.id] ?? []).filter((k) => !list.some((x) => deep.normalizeUrlKey(x.imageUrl) === k)) }))
+              }
+            } finally {
+              setSavingImagesFor(null)
+            }
+          }
+          return (
+            <div className="deep-block" data-testid={tid('deep-images-section', 'deep-turn-images-section')}>
+              <div className="row" style={{ alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span className="muted small" style={{ flex: '1 1 auto' }}>Suggested images</span>
+                {onAddImages && picked.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    disabled={saving}
+                    data-testid={tid('deep-images-add-selected', 'deep-turn-images-add-selected')}
+                    onClick={() => void addImgs(picked)}
+                  >
+                    {saving ? 'Adding…' : `Add ${picked.length} to note`}
+                  </button>
+                )}
+              </div>
+              <div className="deep-images-strip">
+                {imgs.map((img, imgIdx) => {
+                  const key = deep.normalizeUrlKey(img.imageUrl)
+                  const added = done.has(`img:${key}`)
+                  const sel = !added && selUrls.includes(key)
+                  const toggle = () => {
+                    if (added || !onAddImages) return
+                    setSelectedImages((prev) => {
+                      const cur = prev[turn.id] ?? []
+                      return { ...prev, [turn.id]: cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key] }
+                    })
+                  }
+                  return (
+                    <div
+                      key={img.id || img.imageUrl}
+                      className={`deep-image-card${sel ? ' selected' : ''}`}
+                      data-testid={tid(`deep-image-tile-${imgIdx}`, `deep-turn-image-tile-${idx}-${imgIdx}`)}
+                    >
+                      <button type="button" className="deep-image-thumb-btn" disabled={added || !onAddImages} onClick={toggle} aria-pressed={sel} aria-label={img.title || 'Suggested web image'}>
+                        <img src={img.thumbnailUrl || img.imageUrl} alt={img.title || 'Suggested image'} loading="lazy" />
+                        {sel && <span className="deep-image-check"><Icon name="check" size={14} /></span>}
+                      </button>
+                      <div className="deep-image-foot">
+                        <span className="deep-image-cap" title={img.title || img.source}>{img.title || img.source || 'Web image'}</span>
+                        {added ? <span className="muted small"><Icon name="check" size={13} /> Added</span>
+                          : onAddImages && (
+                            <button
+                              type="button"
+                              className="btn text sm"
+                              disabled={saving}
+                              data-testid={tid(`deep-image-add-${imgIdx}`, `deep-turn-image-add-${idx}-${imgIdx}`)}
+                              onClick={() => void addImgs([img])}
+                            >+ Add</button>
+                          )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })()}
+
+        {r.allFilteredAsSeen && !r.facts.length && !r.links.length && !related.length && !r.suggestions.length && !r.tags.length && !r.dates.length && !r.todos.length && !(r.suggestedImages?.length ?? 0) ? (
+          <p className="muted small" data-testid={tid('deep-all-seen-notice', 'deep-turn-all-seen-notice')}>Everything found was already suggested before or is already in your note. Ask a specific follow-up or click Reset history for a fresh pass.</p>
+        ) : !r.summary && !r.facts.length && !r.links.length && !related.length && !r.suggestions.length && !r.tags.length && !r.dates.length && !r.todos.length && !(r.suggestedImages?.length ?? 0) && (
+          <p className="muted small">The AI found nothing more to add.</p>
+        )}
 
         {r.sources.length > 0 && <details className="deep-block small" data-testid={tid('deep-sources', 'deep-turn-sources')}>
           <summary className="muted">Sources ({r.sources.length}){r.queries.length > 0 && ` · searched for ${r.queries.slice(0, 3).map((q) => `“${q}”`).join(', ')}`}</summary>
@@ -912,6 +1025,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
       {turns.length === 0 && !busy && <>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn tonal" data-testid="deep-insights-run" onClick={() => void runInitial()}><Icon name="sparkle" size={18} />Deeper insights</button>
+          {hasSeen && <button type="button" className="btn text sm" data-testid="deep-reset-history" onClick={resetSeen}>Reset history</button>}
           <span className="muted small" data-testid="deep-insights-model-info">Using {provider.name} · {activeModel}{ai.unlocked ? '' : ' (locked — tap to unlock)'}</span>
         </div>
         {wantUnlock && !ai.unlocked && <AiUnlock compact />}
@@ -935,6 +1049,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
             <button type="button" className="btn text sm" data-testid="deep-expand" onClick={() => setExpanded(true)}><Icon name="fullscreen" size={15} />Expand</button>
             <button type="button" className="btn text sm" data-testid="deep-insights-refresh" disabled={busy} onClick={() => void runInitial()}>Refresh</button>
             <button type="button" className="btn text sm" data-testid="deep-thread-clear" disabled={busy} onClick={resetThread}>Clear</button>
+            {hasSeen && <button type="button" className="btn text sm" data-testid="deep-reset-history" disabled={busy} onClick={resetSeen}>Reset history</button>}
           </div>
           <div className="deep-thread">
             {turns.map((t, i) => renderTurn(t, i, false))}
@@ -953,6 +1068,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, autoRun = false, onA
           wide
           footer={
             <>
+              {hasSeen && <button type="button" className="btn text" disabled={busy} data-testid="exp-deep-reset-history" onClick={resetSeen}>Reset history</button>}
               <button type="button" className="btn text" disabled={busy} onClick={resetThread}>Clear thread</button>
               <button type="button" className="btn primary" onClick={() => setExpanded(false)}>Done</button>
             </>

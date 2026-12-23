@@ -1293,6 +1293,7 @@ class MyKeepViewModel(
             locationManager.cancelTimeReminder(noteId)
             repository.deleteNotePermanently(noteId)
             com.example.ai.AiDeepInsights.clearThread(appContext, noteId)
+            com.example.ai.AiDeepInsights.resetSeenHistory(appContext, noteId)
             preferencesRepository.addSyncTombstones(listOf(noteId))
             emitMessage("Note permanently deleted")
         }
@@ -1302,7 +1303,10 @@ class MyKeepViewModel(
         viewModelScope.launch {
             val trashed = repository.getAllNotesOnce().filter { it.note.isTrashed }.map { it.note.id }
             repository.emptyTrash()
-            trashed.forEach { com.example.ai.AiDeepInsights.clearThread(appContext, it) }
+            trashed.forEach {
+                com.example.ai.AiDeepInsights.clearThread(appContext, it)
+                com.example.ai.AiDeepInsights.resetSeenHistory(appContext, it)
+            }
             preferencesRepository.addSyncTombstones(trashed)
             emitMessage("Trash emptied")
         }
@@ -1799,7 +1803,10 @@ class MyKeepViewModel(
     fun setNoteLocked(noteId: String, locked: Boolean) {
         viewModelScope.launch {
             val applied = repository.updateNoteFlags(listOf(noteId), isLocked = locked)
-            if (applied && locked) com.example.ai.AiDeepInsights.clearThread(appContext, noteId)
+            if (applied && locked) {
+                com.example.ai.AiDeepInsights.clearThread(appContext, noteId)
+                com.example.ai.AiDeepInsights.resetSeenHistory(appContext, noteId)
+            }
             emitMessage(
                 when {
                     !applied -> "Unlock the vault first to take this note out of it."
