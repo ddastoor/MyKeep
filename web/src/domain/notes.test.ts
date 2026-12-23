@@ -72,9 +72,9 @@ describe('domain ports', () => {
 
     const all = [
       note,
-      newNote({ id: 'g', title: 'Grocery List' }),
-      newNote({ id: 'h', title: 'Goa hotel' }),
-      newNote({ id: 'd', title: 'Garden notes' }),
+      newNote({ id: 'g', title: 'Grocery List', updatedAt: 300 }),
+      newNote({ id: 'h', title: 'Goa hotel', updatedAt: 200 }),
+      newNote({ id: 'd', title: 'Garden notes', updatedAt: 100 }),
     ]
     const excluded = new Set([...linkedTitleKeys(note), normalizeTitle(note.title)])
     expect(linkSuggestions('g', all, 'plan', 6, excluded).map((n) => n.id)).toEqual(['h', 'd'])
