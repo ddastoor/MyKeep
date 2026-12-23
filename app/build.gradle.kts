@@ -93,7 +93,19 @@ android {
   }
   // Message format shared with the Wear OS app in :wear.
   sourceSets { getByName("main") { kotlin.directories.add("../wear-protocol/src") } }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        // Use Google's Maven Central GCS mirror for Robolectric android-all SDK jars so shared CI
+        // runners aren't hit by repo1.maven.org HTTP 429 rate limits.
+        val repoUrl = providers.systemProperty("robolectric.dependency.repo.url")
+          .orElse("https://maven-central.storage-download.googleapis.com/maven2")
+          .get()
+        test.systemProperty("robolectric.dependency.repo.url", repoUrl)
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
