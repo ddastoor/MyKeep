@@ -3,11 +3,12 @@
 // and JSON on Android (AiPresets.kt).
 import { sortedChecklist, type Note } from '../model'
 import { callModel, type AiConfig, type AiImage } from './providers'
+import { contentTokens, normalizeUrlKey, stripMarkdown } from './deepInsights'
 import { localIso } from './tools'
 
 export type PresetId =
   | 'summarize' | 'checklist' | 'grammar' | 'translate' | 'shorten' | 'expand' | 'actions' | 'dates' | 'title_tags' | 'images' | 'custom'
-  | 'tone' | 'continue' | 'bilingual' | 'steps' | 'template' | 'study' | 'trip' | 'minutes' | 'debate' | 'email' | 'message'
+  | 'tone' | 'continue' | 'bilingual' | 'steps' | 'template' | 'restructure' | 'study' | 'trip' | 'minutes' | 'debate' | 'email' | 'message'
   | 'photo_note' | 'handwriting' | 'ask_photo'
   | 'replies' | 'bills' | 'expiry' | 'medicine' | 'recipe' | 'explain' | 'code' | 'decision' | 'breakdown' | 'followups' | 'cleanup' | 'circular' | 'maintenance'
 
@@ -15,7 +16,7 @@ export type PresetId =
 export type PresetGroup = 'Write' | 'Organise' | 'Create' | 'Share' | 'Everyday helpers' | 'Photos' | 'Your own'
 export const PRESET_GROUPS: PresetGroup[] = ['Write', 'Organise', 'Create', 'Share', 'Everyday helpers', 'Photos', 'Your own']
 
-export type PresetInput = 'language' | 'prompt' | 'tone' | 'template' | 'scale'
+export type PresetInput = 'language' | 'prompt' | 'tone' | 'template' | 'scale' | 'restructure'
 
 export interface Preset {
   id: PresetId; label: string; hint: string; group: PresetGroup; instruction: string
@@ -32,6 +33,28 @@ export const TONE_CHOICES = ['Professional', 'Friendly', 'Formal', 'Casual', 'Co
 /** Quick picks for the recipe scaler. */
 export const SCALE_CHOICES = ['to double the amounts', 'to halve the amounts', 'for 6 people', 'in metric units (g, ml, °C)', 'in cups and spoons']
 export const TEMPLATE_CHOICES = ['Meeting notes', 'Trip plan', 'Project brief', 'Weekly plan', 'Event plan', 'Recipe', 'Bug report', 'Daily journal']
+/** Quick structure styles for lossless Restructure note. Same list on Android (AiPresets.kt). */
+export const RESTRUCTURE_STYLES = [
+  'Auto (best fit — pick the cleanest mix of headings, bullets, tables & sections)',
+  'Sections & bullets (logical ## headings with grouped bullet points)',
+  'Table / Reference card (structured Markdown table + key details)',
+  'Action plan / Checklist (grouped tasks keeping [x]/[ ] states + reference details)',
+  'Chronological / Timeline (ordered cleanly by date and time)',
+]
+export const RESTRUCTURE_STYLE_LABELS = [
+  'Auto (best fit)',
+  'Sections & bullets',
+  'Table / Reference card',
+  'Action plan / Checklist',
+  'Chronological / Timeline',
+]
+
+export function restructureGuidance(labelOrCustom: string): string {
+  const trimmed = labelOrCustom.trim()
+  if (!trimmed) return RESTRUCTURE_STYLES[0]
+  const idx = RESTRUCTURE_STYLE_LABELS.findIndex((l) => l.toLowerCase() === trimmed.toLowerCase())
+  return idx >= 0 ? RESTRUCTURE_STYLES[idx] : trimmed
+}
 
 export const PRESETS: Preset[] = [
   { id: 'summarize', group: 'Write', label: 'Summarise', hint: 'The key points in a few bullets', instruction: 'Summarise the note as a short list of key points ("- " bullets) in "text". Keep every important fact, name, number and date.' },
@@ -48,6 +71,7 @@ export const PRESETS: Preset[] = [
   { id: 'dates', group: 'Organise', label: 'Find dates & reminders', hint: 'Set reminders or add to Google Calendar', instruction: 'Find every date, deadline or appointment in the note. For each, add an entry to "reminders" with "what" (a few words) and "at" (local time, YYYY-MM-DDTHH:MM; use 09:00 when no time is given; resolve words like "next Friday" against today). If there are none, say so in "message".' },
   { id: 'title_tags', group: 'Organise', label: 'Suggest title & tags', hint: 'A clear title and 1 to 3 tags', instruction: 'Suggest a short, specific title in "title" and 1 to 3 tags in "tags". Prefer tags the user already has: {tags}.' },
   { id: 'template', group: 'Organise', label: 'Fill a template', hint: 'Meeting note, trip plan, brief… from a rough line', needsInput: 'template', instruction: 'Turn the note, even if it is only a rough line, into a filled-in "{input}": use the usual headings and fields for that kind of document and fill them from the note. Where the note says nothing, put a short placeholder in square brackets such as [time]; never invent facts. Put it in "text" and a fitting title in "title".' },
+  { id: 'restructure', group: 'Organise', label: 'Restructure note', hint: 'Reorganise cleanly without losing any details', needsInput: 'restructure', instruction: 'Restructure and reorganise the note using this style or guidance: {input}. STRICT LOSSLESS RULE: keep 100% of every fact, URL, [[note link]], email, phone number, number, price, date, time, name, code/ID, caveat and checked [x]/unchecked [ ] task state from the note; never omit, summarise away or invent facts; only remove exact duplicate lines and improve hierarchy with clear Markdown headings, bullets, tables or logical groups. Put the restructured Markdown in "text" (or for a checklist note kept as a checklist, put entries in "items" prefixed with "[x] " for ticked items and "[ ] " for unticked items).' },
   { id: 'study', group: 'Create', label: 'Flashcards & quiz', hint: 'Test yourself on this note', instruction: 'Make study material from the note, using only its facts. In "text" write "## Flashcards" with 6 to 12 cards, each as a line "**Q:** question" followed by a line "A: answer"; then "## Quiz" with 5 multiple-choice questions (options a) to d)); then "## Answers" listing the quiz answers. Put a title like "Study: <topic>" in "title".' },
   { id: 'trip', group: 'Create', label: 'Trip plan', hint: 'Day-by-day itinerary, packing & bookings', instruction: 'Turn the travel details in the note into a trip plan. In "text" write a day-by-day itinerary ("### Day 1 · <date> · <place>", then times and plans as "- " bullets). In "items" put the packing list and then the bookings still to make (start those with "Book: "). Put "Trip: <destination>" in "title". Add "reminders" for departures and bookings that have dates.' },
   { id: 'minutes', group: 'Create', label: 'Meeting minutes', hint: 'Decisions, owners and dates, voice notes too', instruction: 'Turn the meeting in the note and its voice-recording transcripts into minutes. In "text" write "## Summary" (two or three lines), "## Decisions" (bullets), "## Action items" as a Markdown table with the columns Action, Owner and Due, and "## Open questions". Use "?" for an unknown owner or date. Put "Minutes: <topic>" in "title". Add "reminders" for action items that have a due date. If the note has no meeting in it, say so in "message".' },
@@ -90,7 +114,24 @@ export const RESULT_FORMAT = 'Answer with one JSON object with these keys, using
   '"title" (string), "text" (string, Markdown allowed), "items" (array of strings, for checklist entries), ' +
   '"tags" (array of strings), "reminders" (array of {"what": string, "at": "YYYY-MM-DDTHH:MM"}), "message" (string, a short note to the user).'
 
-/** What the model sees of the note: title, text (or the selected part), list, tags and attachment text. */
+export interface RestructureAudit {
+  passed: boolean
+  missingItems: string[]
+  checkedCount: number
+  preservedCount: number
+}
+
+const CHECKBOX_PREFIX_RE = /^\[([xX ])\]\s*(.+)$/
+
+/** Parses an optional `[x] ` / `[ ] ` prefix from a checklist entry string so checked states survive restructuring. */
+export function parseChecklistLine(raw: string): { text: string; isChecked: boolean } {
+  const t = raw.trim()
+  const m = CHECKBOX_PREFIX_RE.exec(t)
+  if (!m) return { text: t, isChecked: false }
+  return { text: m[2].trim(), isChecked: m[1].toLowerCase() === 'x' }
+}
+
+/** What the model sees of the note: title, text (or the selected part), list, tags, reminder and attachment text. */
 export function noteForPrompt(n: Note, tagNames: string[], selection?: string): string {
   const lines = [`Title: ${n.title || '(none)'}`]
   if (selection) lines.push('Selected text (work on this part only):', selection)
@@ -100,6 +141,7 @@ export function noteForPrompt(n: Note, tagNames: string[], selection?: string): 
     if (items.length) lines.push('Checklist:', ...items.map((c) => `${'  '.repeat(c.indentLevel)}[${c.isChecked ? 'x' : ' '}] ${c.text}`))
     const extra = n.attachments.filter((a) => a.transcript.trim() || a.caption.trim())
     if (extra.length) lines.push('Attachments:', ...extra.map((a) => `- ${a.type.toLowerCase()}: ${[a.caption, a.transcript].filter((x) => x.trim()).join(' — ')}`))
+    if (n.reminderTimeMillis != null) lines.push(`Reminder set: ${localIso(n.reminderTimeMillis)}`)
   }
   if (tagNames.length) lines.push(`Tags: ${tagNames.join(', ')}`)
   return lines.join('\n')
@@ -147,7 +189,219 @@ export function parsePresetResult(raw: string): PresetResult | null {
 }
 
 export async function runPreset(cfg: AiConfig, preset: Preset, input: string, noteText: string, allTags: string[], images: AiImage[] = [], signal?: AbortSignal): Promise<PresetResult> {
-  const reply = await callModel(cfg, buildPresetPrompt(preset, input, allTags), [{ role: 'user', text: noteText, images }], [], { json: true, signal })
+  const effectiveInput = preset.id === 'restructure' ? restructureGuidance(input) : input
+  const reply = await callModel(cfg, buildPresetPrompt(preset, effectiveInput, allTags), [{ role: 'user', text: noteText, images }], [], { json: true, signal })
+  const result = parsePresetResult(reply.text)
+  if (!result) throw new Error('The AI sent back an empty answer. Try again.')
+  return result
+}
+
+// ---------------- Lossless Restructure Preservation Audit & 1-Tap Restore Fix ----------------
+const AUDIT_URL_RE = /https?:\/\/[^\s<>()[\]"']+/gi
+const AUDIT_LINK_RE = /\[\[([^\]\n]+)\]\]/g
+const AUDIT_EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g
+const AUDIT_PHONE_RE = /(?<!\d)(?:\+?\d[\d\s().-]{8,16}\d)(?!\d)/g
+const AUDIT_CODE_RE = /\b(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*\d{2,})[A-Za-z0-9][A-Za-z0-9-]{3,}\b/g
+const AUDIT_NUM_RE = /\b\d{1,3}(?:,\d{3})+(?:\.\d+)?|\b\d{2,}(?:\.\d+)?\b/g
+const AUDIT_WORD_RE = /[\p{L}]{4,}/gu
+const AUDIT_STOP = new Set([
+  'this', 'that', 'with', 'from', 'have', 'were', 'been', 'they', 'their', 'there', 'where', 'when',
+  'what', 'which', 'will', 'would', 'could', 'should', 'about', 'into', 'your', 'more', 'some', 'also',
+  'only', 'just', 'very', 'than', 'then', 'them', 'these', 'those', 'here', 'each', 'other', 'note',
+])
+
+/**
+ * Deterministic client-side lossless verification comparing the original note content against a
+ * restructured draft across URLs, `[[note links]]`, emails, phones, codes/IDs, numbers/prices/dates,
+ * checked `[x]` items, and substantive word coverage. Same algorithm on Android (AiPresets.kt).
+ */
+export function auditRestructurePreservation(
+  originalBody: string,
+  originalChecklist: { text: string; isChecked: boolean }[],
+  result: PresetResult,
+): RestructureAudit {
+  const origCombined = [
+    originalBody,
+    ...originalChecklist.map((c) => `${c.isChecked ? '[x] ' : '[ ] '}${c.text}`),
+  ].join('\n')
+  const outCombined = [
+    result.title ?? '',
+    result.text ?? '',
+    ...(result.items ?? []),
+  ].join('\n')
+  const missing: string[] = []
+  let totalChecks = 0
+
+  // 1. URLs
+  const outUrls = new Set([...outCombined.matchAll(AUDIT_URL_RE)].map((m) => normalizeUrlKey(m[0])))
+  const seenOrigUrls = new Set<string>()
+  for (const m of origCombined.matchAll(AUDIT_URL_RE)) {
+    const key = normalizeUrlKey(m[0])
+    if (key && !seenOrigUrls.has(key)) {
+      seenOrigUrls.add(key)
+      totalChecks++
+      if (!outUrls.has(key)) missing.push(`Link: ${m[0].replace(/[.,)\]]+$/, '')}`)
+    }
+  }
+
+  // 2. [[Note links]]
+  const outWikiLinks = new Set(
+    [...outCombined.matchAll(AUDIT_LINK_RE)].map((m) => m[1].trim().replace(/\s+/g, ' ').toLowerCase()),
+  )
+  const seenOrigLinks = new Set<string>()
+  for (const m of origCombined.matchAll(AUDIT_LINK_RE)) {
+    const rawTarget = m[1].trim()
+    const norm = rawTarget.replace(/\s+/g, ' ').toLowerCase()
+    if (norm && !seenOrigLinks.has(norm)) {
+      seenOrigLinks.add(norm)
+      totalChecks++
+      if (!outWikiLinks.has(norm)) missing.push(`Note link: [[${rawTarget}]]`)
+    }
+  }
+
+  // 3. Emails
+  const outEmails = new Set([...outCombined.matchAll(AUDIT_EMAIL_RE)].map((m) => m[0].toLowerCase()))
+  const seenEmails = new Set<string>()
+  for (const m of origCombined.matchAll(AUDIT_EMAIL_RE)) {
+    const e = m[0].toLowerCase()
+    if (!seenEmails.has(e)) {
+      seenEmails.add(e)
+      totalChecks++
+      if (!outEmails.has(e)) missing.push(`Email: ${m[0]}`)
+    }
+  }
+
+  // 4. Phone numbers
+  const outDigits = outCombined.replace(/\D/g, '')
+  const outPhones = new Set(
+    [...outCombined.matchAll(AUDIT_PHONE_RE)].map((m) => {
+      const d = m[0].replace(/\D/g, '')
+      return d.length >= 10 ? d.slice(-10) : d
+    }),
+  )
+  const seenPhones = new Set<string>()
+  for (const m of origCombined.matchAll(AUDIT_PHONE_RE)) {
+    const d = m[0].replace(/\D/g, '')
+    if (d.length >= 8) {
+      const key = d.length >= 10 ? d.slice(-10) : d
+      if (!seenPhones.has(key)) {
+        seenPhones.add(key)
+        totalChecks++
+        if (!outPhones.has(key) && !outDigits.includes(key)) missing.push(`Phone: ${m[0].trim()}`)
+      }
+    }
+  }
+
+  // 5. Alphanumeric IDs/codes
+  const origWithoutUrls = origCombined.replace(AUDIT_URL_RE, ' ')
+  const outWithoutUrls = outCombined.replace(AUDIT_URL_RE, ' ')
+  const outCodes = new Set([...outWithoutUrls.matchAll(AUDIT_CODE_RE)].map((m) => m[0].toLowerCase().replace(/-/g, '')))
+  const seenCodes = new Set<string>()
+  for (const m of origWithoutUrls.matchAll(AUDIT_CODE_RE)) {
+    const key = m[0].toLowerCase().replace(/-/g, '')
+    if (key.length >= 5 && !seenCodes.has(key)) {
+      seenCodes.add(key)
+      totalChecks++
+      if (!outCodes.has(key)) missing.push(`Code: ${m[0]}`)
+    }
+  }
+
+  // 6. Significant numbers / prices / dates
+  const outNums = new Set([...outWithoutUrls.matchAll(AUDIT_NUM_RE)].map((m) => m[0].replace(/,/g, '')))
+  const seenNums = new Set<string>()
+  for (const m of origWithoutUrls.matchAll(AUDIT_NUM_RE)) {
+    const clean = m[0].replace(/,/g, '')
+    if ([...seenPhones].some((p) => p.includes(clean))) continue
+    if (!seenNums.has(clean)) {
+      seenNums.add(clean)
+      totalChecks++
+      if (!outNums.has(clean)) missing.push(`Number: ${m[0]}`)
+    }
+  }
+
+  // 7. Checked [x] checklist items
+  const checkedOutputLines: Set<string>[] = []
+  for (const m of (result.text ?? '').matchAll(/^\s*(?:[-*+]\s+)?\[[xX]\]\s*(.+)$/gm)) {
+    checkedOutputLines.push(contentTokens(m[1]))
+  }
+  for (const raw of result.items ?? []) {
+    const { text, isChecked } = parseChecklistLine(raw)
+    if (isChecked) checkedOutputLines.push(contentTokens(text))
+  }
+  for (const item of originalChecklist.filter((c) => c.isChecked && c.text.trim())) {
+    totalChecks++
+    const toks = contentTokens(item.text)
+    const keptDone = toks.size === 0
+      ? checkedOutputLines.length > 0
+      : checkedOutputLines.some((lineToks) => {
+        let ov = 0
+        for (const t of toks) if (lineToks.has(t)) ov++
+        return ov / toks.size >= 0.6
+      })
+    if (!keptDone) missing.push(`Checked item: ${item.text.trim().slice(0, 60)}`)
+  }
+
+  // 8. Substantive word retention ratio for non-trivial notes
+  const origWords = new Set(
+    [...stripMarkdown(origWithoutUrls).toLowerCase().matchAll(AUDIT_WORD_RE)].map((m) => m[0]).filter((w) => !AUDIT_STOP.has(w)),
+  )
+  const outWords = new Set(
+    [...stripMarkdown(outWithoutUrls).toLowerCase().matchAll(AUDIT_WORD_RE)].map((m) => m[0]).filter((w) => !AUDIT_STOP.has(w)),
+  )
+  if (origWords.size >= 12) {
+    totalChecks++
+    let kept = 0
+    for (const w of origWords) if (outWords.has(w)) kept++
+    if (kept / origWords.size < 0.80) {
+      const dropped = [...origWords].filter((w) => !outWords.has(w)).slice(0, 5)
+      missing.push(`Words possibly dropped: ${dropped.join(', ')}`)
+    }
+  }
+
+  const uniqueMissing = [...new Set(missing)]
+  return {
+    passed: uniqueMissing.length === 0,
+    missingItems: uniqueMissing,
+    checkedCount: totalChecks,
+    preservedCount: Math.max(0, totalChecks - uniqueMissing.length),
+  }
+}
+
+export function buildRestructureFixInput(
+  originalNoteText: string,
+  draft: PresetResult,
+  missingItems: string[],
+  style: string,
+): string {
+  const draftText = draft.text ?? (draft.items ? draft.items.map((i) => `- ${i}`).join('\n') : '')
+  return [
+    'ORIGINAL NOTE (source of truth — keep EVERY detail):',
+    originalNoteText,
+    '',
+    `PREVIOUS RESTRUCTURED DRAFT (keep this clean organisation, style: ${restructureGuidance(style)}):`,
+    draftText,
+    '',
+    'MISSING DETAILS TO RESTORE (must ALL appear accurately in the fixed version):',
+    ...missingItems.map((m) => `- ${m}`),
+  ].join('\n')
+}
+
+export async function runRestructureFix(
+  cfg: AiConfig,
+  originalNoteText: string,
+  draft: PresetResult,
+  missingItems: string[],
+  style: string,
+  allTags: string[],
+  signal?: AbortSignal,
+): Promise<PresetResult> {
+  const sys = buildPresetPrompt(
+    presetById('restructure'),
+    `${restructureGuidance(style)}. Fix the previous draft by restoring every single item listed under MISSING DETAILS TO RESTORE without dropping anything else.`,
+    allTags,
+  )
+  const userText = buildRestructureFixInput(originalNoteText, draft, missingItems, style)
+  const reply = await callModel(cfg, sys, [{ role: 'user', text: userText }], [], { json: true, signal })
   const result = parsePresetResult(reply.text)
   if (!result) throw new Error('The AI sent back an empty answer. Try again.')
   return result

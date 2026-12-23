@@ -518,10 +518,10 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
   const [selectedImages, setSelectedImages] = useState<Record<string, string[]>>({})
   const [savingImagesFor, setSavingImagesFor] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [busyMode, setBusyMode] = useState<'initial' | 'followup_web' | 'followup_local'>('initial')
+  const [busyMode, setBusyMode] = useState<'initial' | 'more' | 'followup_web' | 'followup_local'>('initial')
   const [error, setError] = useState('')
   const [wantUnlock, setWantUnlock] = useState(false)
-  const [pendingAction, setPendingAction] = useState<{ kind: 'initial'; unmasked: boolean } | { kind: 'followup'; question: string; unmasked: boolean } | null>(null)
+  const [pendingAction, setPendingAction] = useState<{ kind: 'initial'; unmasked: boolean } | { kind: 'more'; unmasked: boolean } | { kind: 'followup'; question: string; unmasked: boolean } | null>(null)
   const [draftQ, setDraftQ] = useState('')
   const [webSearch, setWebSearch] = useState(true)
   const [expanded, setExpanded] = useState(false)
@@ -562,18 +562,58 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
     setWantUnlock(false)
     setPendingAction(null)
     setBusy(true)
-    setBusyMode('initial')
+    setBusyMode(hasSeen ? 'more' : 'initial')
+    setError('')
+    controller.current = new AbortController()
+    try {
+      const priorSeen = deep.loadSeenHistory(note.id)
+      const allTags = [...new Set(tags.map((t) => tagPath(t.id)))].sort()
+      const opts: deep.DeepOptions = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch: true, includeImages }
+      const r = await deep.runDeepInsights(cfg, note, notes, tags, note.tagIds.map(tagPath), allTags, opts, controller.current.signal)
+      const updatedSeen = deep.recordSeenHistory(note.id, r)
+      setHasSeen(deep.hasSeenHistory(note.id))
+      deep.remember(note, r)
+      const roundLabel = !deep.isSeenHistoryEmpty(priorSeen) ? `Fresh insights · Round ${Math.max(2, updatedSeen.rounds ?? 2)}` : null
+      const turn: deep.DeepTurn = { id: uuid(), question: null, webSearch: true, result: r, createdAt: Date.now(), addedKeys: [], roundLabel }
+      commitThread([turn])
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setError((e as Error).message)
+    } finally {
+      setBusy(false)
+      controller.current = null
+    }
+  }
+
+  const runMore = async (unmasked = false) => {
+    if (busy) return
+    const cfg = vault.config()
+    if (!cfg) { setPendingAction({ kind: 'more', unmasked }); setWantUnlock(true); return }
+    setWantUnlock(false)
+    setPendingAction(null)
+    setBusy(true)
+    setBusyMode('more')
     setError('')
     controller.current = new AbortController()
     try {
       const allTags = [...new Set(tags.map((t) => tagPath(t.id)))].sort()
       const opts: deep.DeepOptions = { mask: mask && !unmasked, maskNames: ai.prefs.maskNames, webSearch: true, includeImages }
       const r = await deep.runDeepInsights(cfg, note, notes, tags, note.tagIds.map(tagPath), allTags, opts, controller.current.signal)
-      deep.recordSeenHistory(note.id, r)
+      const updatedSeen = deep.recordSeenHistory(note.id, r)
       setHasSeen(deep.hasSeenHistory(note.id))
-      deep.remember(note, r)
-      const turn: deep.DeepTurn = { id: uuid(), question: null, webSearch: true, result: r, createdAt: Date.now(), addedKeys: [] }
-      commitThread([turn])
+      const nextRound = Math.max(turns.length + 1, updatedSeen.rounds ?? turns.length + 1)
+      const turn: deep.DeepTurn = {
+        id: uuid(),
+        question: null,
+        webSearch: true,
+        result: r,
+        createdAt: Date.now(),
+        addedKeys: [],
+        roundLabel: `More insights · Round ${nextRound}`,
+      }
+      commitThread([...turns, turn])
+      requestAnimationFrame(() => {
+        if (expandedScrollRef.current) expandedScrollRef.current.scrollTop = expandedScrollRef.current.scrollHeight
+      })
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
     } finally {
@@ -620,6 +660,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
   useEffect(() => {
     if (!wantUnlock || !ai.unlocked || !pendingAction) return
     if (pendingAction.kind === 'initial') void runInitial(pendingAction.unmasked)
+    else if (pendingAction.kind === 'more') void runMore(pendingAction.unmasked)
     else void sendQuestion(pendingAction.question, pendingAction.unmasked)
   }, [wantUnlock, ai.unlocked]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -722,12 +763,17 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
 
     return (
       <div key={turn.id} className={idx > 0 ? 'deep-turn deep-turn-sep' : 'deep-turn'} data-testid={inDialog ? `exp-deep-turn-${idx}` : `deep-turn-${idx}`}>
-        {turn.question && (
+        {turn.question ? (
           <div className="deep-turn-q" data-testid={inDialog ? `exp-deep-question-${idx}` : `deep-turn-question-${idx}`}>
             <span>{turn.question}</span>
             {!turn.webSearch && <span className="muted small"> · Note only</span>}
           </div>
-        )}
+        ) : turn.roundLabel ? (
+          <div className="deep-round-pill" data-testid={inDialog ? `exp-deep-round-label-${idx}` : `deep-round-label-${idx}`}>
+            <Icon name="sparkle" size={14} />
+            <span>{turn.roundLabel}</span>
+          </div>
+        ) : null}
         {r.usedBackupKey && <p className="muted small" style={{ margin: '4px 0' }} data-testid={isFirst ? 'deep-used-backup' : undefined}>Your main key is out of credits or quota, so your backup key answered.</p>}
         {r.summary && (
           <>
@@ -902,13 +948,13 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
                     <div
                       key={img.id || img.imageUrl}
                       className={`deep-image-card${sel ? ' selected' : ''}`}
-                      data-testid={tid(`deep-image-tile-${imgIdx}`, `deep-turn-image-tile-${idx}-${imgIdx}`)}
+                      data-testid={inDialog ? `exp-deep-turn-image-tile-${idx}-${imgIdx}` : isFirst ? `deep-image-tile-${imgIdx}` : `deep-turn-image-tile-${idx}-${imgIdx}`}
                     >
                       <div className="deep-image-media">
                         <button
                           type="button"
                           className="deep-image-thumb-btn"
-                          data-testid={tid(`deep-image-thumb-${imgIdx}`, `deep-turn-image-thumb-${idx}-${imgIdx}`)}
+                          data-testid={inDialog ? `exp-deep-turn-image-thumb-${idx}-${imgIdx}` : isFirst ? `deep-image-thumb-${imgIdx}` : `deep-turn-image-thumb-${idx}-${imgIdx}`}
                           aria-label={`Preview ${img.title || 'suggested web image'}`}
                           onClick={() => setPreview({ turnId: turn.id, images: imgs, index: imgIdx })}
                         >
@@ -920,7 +966,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
                             className={`deep-image-select-btn${sel ? ' selected' : ''}`}
                             aria-pressed={sel}
                             aria-label={`${sel ? 'Deselect' : 'Select'} ${img.title || 'suggested web image'}`}
-                            data-testid={tid(`deep-image-select-${imgIdx}`, `deep-turn-image-select-${idx}-${imgIdx}`)}
+                            data-testid={inDialog ? `exp-deep-turn-image-select-${idx}-${imgIdx}` : isFirst ? `deep-image-select-${imgIdx}` : `deep-turn-image-select-${idx}-${imgIdx}`}
                             onClick={toggle}
                           >
                             {sel && <Icon name="check" size={14} />}
@@ -935,7 +981,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
                               type="button"
                               className="btn text sm"
                               disabled={saving}
-                              data-testid={tid(`deep-image-add-${imgIdx}`, `deep-turn-image-add-${idx}-${imgIdx}`)}
+                              data-testid={inDialog ? `exp-deep-turn-image-add-${idx}-${imgIdx}` : isFirst ? `deep-image-add-${imgIdx}` : `deep-turn-image-add-${idx}-${imgIdx}`}
                               onClick={() => void addImgs([img])}
                             >+ Add</button>
                           )}
@@ -970,6 +1016,19 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
 
   const renderComposer = (inDialog: boolean) => (
     <div className="deep-composer" data-testid={inDialog ? 'exp-deep-composer' : 'deep-composer'}>
+      {turns.length > 0 && (
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+          <button
+            type="button"
+            className="btn tonal sm"
+            disabled={busy}
+            data-testid={inDialog ? 'exp-deep-more-insights' : 'deep-more-insights'}
+            onClick={() => void runMore()}
+          >
+            <Icon name="sparkle" size={15} />More insights
+          </button>
+        </div>
+      )}
       {!busy && latestFollowUps.length > 0 && turns.length > 0 && (
         <div className="chips deep-followups" data-testid={inDialog ? 'exp-deep-followups' : 'deep-followups'}>
           {latestFollowUps.map((q, i) => (
@@ -1038,7 +1097,11 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
   const renderBusyBanner = (inDialog: boolean) => busy && (
     <p role="status" className="small" data-testid={inDialog ? 'exp-deep-insights-busy' : 'deep-insights-busy'} style={{ margin: '8px 0' }}>
       <span className="ai-dots" aria-hidden="true" />{' '}
-      {busyMode === 'followup_local' ? 'Thinking from your note and conversation…' : 'Searching the web and reading your notes…'}{' '}
+      {busyMode === 'more'
+        ? 'Finding more new insights and images…'
+        : busyMode === 'followup_local'
+          ? 'Thinking from your note and conversation…'
+          : 'Searching the web and reading your notes…'}{' '}
       <button type="button" className="btn text sm" onClick={() => controller.current?.abort()}>Stop</button>
     </p>
   )

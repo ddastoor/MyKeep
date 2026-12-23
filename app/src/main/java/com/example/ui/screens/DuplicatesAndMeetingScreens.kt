@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,17 +31,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -297,9 +304,22 @@ private fun MergeSuggestionsList(viewModel: MyKeepViewModel, refreshKey: Int, on
     }
 }
 
+/** Case-insensitive multi-word AND matching across title, body, checklist items, and tag names. */
+internal fun matchesPickNotesQuery(details: NoteWithDetails, query: String): Boolean {
+    val terms = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (terms.isEmpty()) return true
+    val haystack = buildString {
+        append(details.note.title).append('\n')
+        append(details.note.body).append('\n')
+        details.checklistItems.forEach { append(it.text).append('\n') }
+        details.tags.forEach { append(it.name).append(' ') }
+    }.lowercase()
+    return terms.all { haystack.contains(it) }
+}
+
 /**
- * Browsable list of all active non-private notes with checkboxes so the user can pick any notes
- * to merge without typing keywords.
+ * Browsable & searchable list of all active non-private notes with checkboxes so the user can
+ * browse, filter, or run multiple consecutive keyword searches while keeping earlier picks selected.
  */
 @Composable
 private fun PickNotesToMergeList(
@@ -308,14 +328,36 @@ private fun PickNotesToMergeList(
 ) {
     val scope = rememberCoroutineScope()
     val allNotes by viewModel.repository.allNotesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val selectedIds = remember { mutableStateListOf<String>() }
-    var kindFilter by remember { mutableStateOf("ALL") } // ALL, PINNED, CHECKLIST, or tag:<id>
-    var sortAlpha by remember { mutableStateOf(false) }
-    var showMergeDialog by remember { mutableStateOf(false) }
-
     val activeNotes = remember(allNotes) {
         allNotes.filter { !it.note.isTrashed && !it.note.isPrivate }
     }
+    PickNotesToMergeContent(
+        activeNotes = activeNotes,
+        onMergeNotes = { chosen, title, keepOriginals, onSuccess ->
+            scope.launch {
+                val newId = viewModel.mergeIntoNewNote(chosen, title, keepOriginals)
+                if (newId != null) {
+                    onSuccess()
+                    onOpenNote(newId)
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PickNotesToMergeContent(
+    activeNotes: List<NoteWithDetails>,
+    onMergeNotes: (chosenIds: List<String>, title: String, keepOriginals: Boolean, onSuccess: () -> Unit) -> Unit,
+) {
+    val selectedIds = remember { mutableStateListOf<String>() }
+    var searchQuery by remember { mutableStateOf("") }
+    var kindFilter by remember { mutableStateOf("ALL") } // ALL, SELECTED, PINNED, CHECKLIST, or tag:<id>
+    var sortAlpha by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+
+    val byId = remember(activeNotes) { activeNotes.associateBy { it.note.id } }
     val topTags = remember(activeNotes) {
         activeNotes
             .flatMap { it.tags }
@@ -326,9 +368,12 @@ private fun PickNotesToMergeList(
             .take(8)
             .mapNotNull { entry -> activeNotes.firstNotNullOfOrNull { n -> n.tags.firstOrNull { it.id == entry.key } } }
     }
-    val filtered = remember(activeNotes, kindFilter, sortAlpha) {
+    val selectedSnapshot = selectedIds.toList()
+    val selectedSet = remember(selectedSnapshot) { selectedSnapshot.toHashSet() }
+    val filtered = remember(activeNotes, kindFilter, sortAlpha, searchQuery, selectedSet) {
         val list = activeNotes.filter { n ->
-            when {
+            val kindOk = when {
+                kindFilter == "SELECTED" -> n.note.id in selectedSet
                 kindFilter == "PINNED" -> n.note.isPinned
                 kindFilter == "CHECKLIST" -> n.note.noteType == NoteType.CHECKLIST || n.checklistItems.isNotEmpty()
                 kindFilter.startsWith("tag:") -> {
@@ -337,6 +382,7 @@ private fun PickNotesToMergeList(
                 }
                 else -> true
             }
+            kindOk && matchesPickNotesQuery(n, searchQuery)
         }
         if (sortAlpha) {
             list.sortedBy { it.note.title.ifBlank { it.note.body }.lowercase() }
@@ -345,20 +391,84 @@ private fun PickNotesToMergeList(
         }
     }
 
-    // Drop stale selections if a note disappeared.
+    // Drop stale selections if a note disappeared, and reset SELECTED filter when empty.
     LaunchedEffect(activeNotes) {
         val valid = activeNotes.mapTo(HashSet()) { it.note.id }
         selectedIds.removeAll { it !in valid }
     }
+    LaunchedEffect(selectedIds.size) {
+        if (selectedIds.isEmpty() && kindFilter == "SELECTED") kindFilter = "ALL"
+    }
+
+    val hasActiveFilterOrQuery = searchQuery.isNotBlank() || kindFilter != "ALL"
+    val allVisibleSelected = filtered.isNotEmpty() && filtered.all { it.note.id in selectedSet }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Quick clickable filter & sort chips — no keyboard typing needed.
+            // Inline keyword search box + 1-tap Select all / Deselect matches button (preserving prior picks).
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = FormMaxWidth)
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            "Search notes to pick (title, text, tags)…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag("pick_merge_search_clear"),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else null,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pick_merge_search"),
+                )
+                if (hasActiveFilterOrQuery && filtered.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (allVisibleSelected) {
+                                    val vis = filtered.mapTo(HashSet()) { it.note.id }
+                                    selectedIds.removeAll { it in vis }
+                                } else {
+                                    filtered.forEach { n -> if (n.note.id !in selectedIds) selectedIds.add(n.note.id) }
+                                }
+                            },
+                            modifier = Modifier.testTag("pick_merge_select_matches"),
+                        ) {
+                            Text(if (allVisibleSelected) "Deselect matches (${filtered.size})" else "Select all (${filtered.size})")
+                        }
+                    }
+                }
+            }
+
+            // Quick clickable filter & sort chips.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -368,6 +478,14 @@ private fun PickNotesToMergeList(
                     label = { Text("All (${activeNotes.size})", maxLines = 1, softWrap = false) },
                     modifier = Modifier.testTag("pick_merge_filter_all"),
                 )
+                if (selectedIds.isNotEmpty()) {
+                    FilterChip(
+                        selected = kindFilter == "SELECTED",
+                        onClick = { kindFilter = if (kindFilter == "SELECTED") "ALL" else "SELECTED" },
+                        label = { Text("Selected (${selectedIds.size})", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("pick_merge_filter_selected"),
+                    )
+                }
                 FilterChip(
                     selected = kindFilter == "PINNED",
                     onClick = { kindFilter = if (kindFilter == "PINNED") "ALL" else "PINNED" },
@@ -398,6 +516,30 @@ private fun PickNotesToMergeList(
                 }
             }
 
+            // Persistent removable chips tray so notes picked from earlier searches always stay visible.
+            if (selectedIds.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .testTag("pick_merge_selected_tray"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    selectedSnapshot.forEach { id ->
+                        val label = byId[id]?.note?.title?.trim().orEmpty().ifEmpty { "Untitled" }
+                        InputChip(
+                            selected = true,
+                            onClick = { selectedIds.remove(id) },
+                            label = { Text(label.take(28), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove $label", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("pick_merge_selected_chip_$id"),
+                        )
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -407,7 +549,11 @@ private fun PickNotesToMergeList(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (activeNotes.isEmpty()) "No notes available to merge." else "No notes match this filter.",
+                        when {
+                            activeNotes.isEmpty() -> "No notes available to merge."
+                            searchQuery.isNotBlank() -> "No notes match “${searchQuery.trim()}”."
+                            else -> "No notes match this filter."
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("pick_merge_empty"),
@@ -426,7 +572,7 @@ private fun PickNotesToMergeList(
                 ) {
                     item {
                         Text(
-                            "Tick any 2 or more notes below to merge them into one note — no search needed.",
+                            "Tick any 2 or more notes to merge — browse, filter, or run multiple keyword searches while keeping your picks.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -550,7 +696,6 @@ private fun PickNotesToMergeList(
 
         if (showMergeDialog && selectedIds.size >= 2) {
             val chosen = selectedIds.toList()
-            val byId = activeNotes.associateBy { it.note.id }
             val ordered = chosen.mapNotNull { byId[it] }
             val defaultTitle = ordered.firstOrNull { it.note.title.isNotBlank() }?.note?.title ?: "Merged note"
             MergeNotesDialog(
@@ -558,12 +703,8 @@ private fun PickNotesToMergeList(
                 defaultTitle = defaultTitle,
                 onMerge = { title, keepOriginals ->
                     showMergeDialog = false
-                    scope.launch {
-                        val newId = viewModel.mergeIntoNewNote(chosen, title, keepOriginals)
-                        if (newId != null) {
-                            selectedIds.clear()
-                            onOpenNote(newId)
-                        }
+                    onMergeNotes(chosen, title, keepOriginals) {
+                        selectedIds.clear()
                     }
                 },
                 onDismiss = { showMergeDialog = false },

@@ -4,30 +4,39 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.71.0** (resilient web image previews & full-screen preview
-lightbox across Android & Web:
-- **Android** (`WebImageSearch.kt`, `MainActivity.kt`, `WebImagePreviewDialog.kt`,
-  `AiDeepInsightsUi.kt`, `WebImageSearchDialog.kt`): installed an app-wide Coil `ImageLoader` via
-  `WebImageLoader.installCoilImageLoader` attaching MyKeep's compliant `User-Agent` & `Accept`
-  headers (fixing Wikimedia Commons/Wikipedia HTTP 403 blank thumbnails app-wide); added
-  `RemoteWebImage` with automatic `thumbnailUrl ↔ imageUrl` fallback, loading spinner, and
-  `"Preview unavailable"` placeholder; built full-screen `WebImagePreviewDialog` lightbox with
-  tap-to-zoom, Prev/Next, source link, Close, and in-place `Add to note` → `✓ Added` / `Select` ↔
-  `✓ Selected`; wired Deeper Insights thumbnails to open the lightbox while keeping a compact
-  top-right corner selector for multi-select (`Add N to note`) and `+ Add`, plus a top-left zoom
-  button on `WebImageSearchDialog` tiles;
-- **Web** (`WebImageLightbox.tsx`, `insights.tsx`, `insights.css`, `WebImageDialog.tsx`,
-  `common.tsx`, `NoteEditor.tsx`, `styles.css`): built matching `WebImageThumb`
-  (`referrerPolicy="no-referrer"`, automatic `thumbnailUrl ↔ imageUrl` fallback, loading shimmer,
-  `"Preview unavailable"` state) and portal `WebImageLightbox` (`z-index: 110`, keyboard
-  `ArrowLeft`/`ArrowRight`/`Escape` guarded so underlying modals/notes stay open, tap-to-zoom,
-  in-place `Add to note` → `✓ Added` / `Select` ↔ `✓ Selected`) across both Deeper Insights and
-  Search web images;
-zero Room DB / Google Drive sync schema changes; builds on v1.70.0 full-screen pull-to-sync &
-top-right direct sync parity, v1.69.1 web image append / Android `VoiceAttachmentPlayer` / daily
-note append fixes, and v1.69.0 pull-to-sync, font sliders, in-note search, Deeper Insights images
-& dedup, and keyword-free merge picker; full headless Android (522 tests) + Wear + Web Vitest
-(344 tests) + Playwright (394 passed across 6 viewports) verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.72.0** (zero-duplicate Deeper Insights + continuous
+`+ More insights` discovery, lossless AI `Restructure note` with Preservation Audit, and
+multi-search `Pick notes` merge selection across Android & Web:
+- **Part A — Zero-Duplicate Deeper Insights & `+ More insights`** (`AiDeepInsights.kt`,
+  `AiDeepInsightsUi.kt`, `web/src/ai/deepInsights.ts`, `web/src/ui/insights.tsx`,
+  `web/src/ui/insights.css`): added multi-signal semantic client-side deduplication against the
+  live note (title, body, checklist, attachment captions/transcripts, tags, active reminder ±15 min)
+  and prior `DeepSeenHistory` (`rounds`, `summaries`, `imageStems`, `imageTitles`), with whole-phrase
+  containment, phone/email/code matching, numeric/code conflict guards so distinct numbered specs
+  survive, Wikimedia `640px-`/`960px-` canonical filename-stem dedup, multi-page image pagination
+  (`page = 1..3`), rotating Pass 2+ fresh-angle prompts, a 1-shot silent novelty retry, and a new
+  **`+ More insights`** button that appends `More insights · Round N` turns without wiping prior
+  rounds alongside **Refresh**;
+- **Part B — Lossless AI `Restructure note`** (`AiPresets.kt`, `AiNoteSheet.kt`, `AiAgent.kt`,
+  `NoteDetailScreen.kt`, `web/src/ai/presets.ts`, `web/src/ui/AiNoteDialog.tsx`,
+  `web/src/ai/agent.ts`, `web/src/polish.css`): added `AiPreset.RESTRUCTURE` (featured right under
+  Deeper insights in ✨ AI + `Organise` + Prompt Library), top style picker (`Restructure
+  automatically (best fit)`, 4 quick style chips, optional 1-line focus), deterministic client-side
+  **Preservation Audit** (`auditRestructurePreservation`) checking URLs, `[[note links]]`, emails,
+  phones, codes/IDs, numbers/prices/dates, checked `[x]` items, and substantive word retention,
+  green verified badge or amber warning + 1-tap `Restore missing details` (`runRestructureFix`),
+  `Preview` | `Compare before / after` toggle, and `[x]`/`[ ]` checklist-state preservation on apply
+  (plus fixed a synchronous-completion `job` race in `AiNoteSheet.kt` with an explicit `busy` flag);
+- **Part C — Multi-Search `Pick notes` (Merge)** (`DuplicatesAndMeetingScreens.kt`,
+  `web/src/ui/screens.tsx`, `web/src/styles.css`): added inline multi-word keyword search across
+  title, body, checklist items, and tag names inside `Duplicates & merges → Pick notes` while
+  preserving selections across consecutive searches, plus 1-tap `Select all (N)` / `Deselect
+  matches (N)`, `Selected (N)` filter chip, and a horizontally scrollable removable selected-notes
+  chip tray;
+zero Room DB / Google Drive sync schema changes; builds on v1.71.0 resilient web image previews &
+full-screen preview lightbox, v1.70.0 full-screen pull-to-sync, and v1.69.x features; full headless
+Android (528 tests across 56 suites) + Wear + Web Vitest (348 tests across 37 files) + Playwright
+(412 passed across 6 viewports including WCAG 2.1 AA) verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

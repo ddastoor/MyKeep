@@ -210,6 +210,7 @@ object AiAgent {
             "Remove tags I no longer use",
             "Find notes that belong together and combine them",
             "Find long notes that cover several topics and split them",
+            "Restructure my note \"…\" into clean sections without losing any facts, links, numbers or details",
             "Move all notes tagged … under a new sub-tag",
             "Take all tags off the notes tagged …",
         )),

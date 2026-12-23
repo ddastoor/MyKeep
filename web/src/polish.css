@@ -241,3 +241,32 @@ a.btn { text-decoration: none; }
 .ai-deep-banner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .ai-deep-banner-text b { font-weight: 600; }
 .ai-deep-banner-text span { font-size: 13px; line-height: 1.4; opacity: 0.9; }
+.ai-restructure-banner { background: var(--primary-container); color: var(--on-primary-container); }
+.ai-restructure-panel {
+  padding: 12px 14px; border-radius: 14px; border: 1px solid var(--outline-subtle);
+  background: var(--surface-variant);
+}
+.ai-audit-badge {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 8px;
+  border-radius: 12px; font-size: 13px; line-height: 1.4;
+}
+.ai-audit-badge.ok {
+  flex-direction: row; align-items: center; gap: 8px;
+  background: var(--secondary-container); color: var(--on-secondary-container);
+}
+.ai-audit-badge.warn {
+  background: var(--error-container); color: var(--ink);
+}
+.ai-audit-list { margin: 0; padding-left: 18px; font-size: 12.5px; }
+.ai-compare-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+@media (max-width: 600px) {
+  .ai-compare-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.ai-compare-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ai-compare-orig {
+  margin: 0; padding: 12px; border-radius: 12px; border: 1px solid var(--outline);
+  background: var(--surface-variant); color: var(--ink-2); font: 13.5px/1.5 var(--sans);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto;
+}

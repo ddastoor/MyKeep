@@ -16,7 +16,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -96,7 +100,10 @@ fun AiNoteSheet(
     var result by remember { mutableStateOf<PresetResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var busy by remember { mutableStateOf(false) }
     var useTitle by remember { mutableStateOf(true) }
+    var compareMode by remember { mutableStateOf(false) }
+    var lastRestructureStyle by remember { mutableStateOf(AiPreset.RESTRUCTURE_STYLE_LABELS.first()) }
     val selected = selection?.let { body.substring(it.first, it.last + 1) }
     val images = details.attachments.filter { it.type == AttachmentType.IMAGE || it.type == AttachmentType.DRAWING }
     val presets = AiPreset.entries.filter {
@@ -110,8 +117,11 @@ fun AiNoteSheet(
         preset = p
         result = null
         error = null
+        compareMode = false
         if (p.input != AiPreset.Input.NONE && given.isBlank()) return
         val cfg = keys.config() ?: return
+        if (p == AiPreset.RESTRUCTURE) lastRestructureStyle = given
+        busy = true
         job = scope.launch {
             try {
                 val imgs = if (p.usesImages || (p.photosToo && selected == null)) withContext(Dispatchers.IO) { images.take(6).mapNotNull { AiImages.fromFile(it.localPath) } } else emptyList()
@@ -122,6 +132,32 @@ fun AiNoteSheet(
             } catch (e: Exception) {
                 error = e.message ?: "Something went wrong."
             } finally {
+                busy = false
+                job = null
+            }
+        }
+    }
+
+    fun runRestructureRestore(draft: PresetResult, missing: List<String>) {
+        val cfg = keys.config() ?: return
+        error = null
+        busy = true
+        job = scope.launch {
+            try {
+                result = AiPresets.runRestructureFix(
+                    cfg = cfg,
+                    originalNoteText = AiPresets.noteForPrompt(note, noteTags, selected),
+                    draft = draft,
+                    missingItems = missing,
+                    style = lastRestructureStyle,
+                    allTags = allTags,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Something went wrong."
+            } finally {
+                busy = false
                 job = null
             }
         }
@@ -172,6 +208,75 @@ fun AiNoteSheet(
                 val r = result
                 when {
                     !keyState.unlocked -> AiUnlockCard(keys)
+                    r == null && preset == AiPreset.RESTRUCTURE -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth().testTag("ai_restructure_panel"),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Restructure note (lossless)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    TextButton(
+                                        onClick = { job?.cancel(); preset = null; input = ""; error = null },
+                                        modifier = Modifier.testTag("ai_restructure_back"),
+                                    ) { Text("Back") }
+                                }
+                                Text(
+                                    "Reorganises cleanly into headings, bullets or tables while preserving every link, number, date, code and checked item.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = {
+                                        val auto = AiPreset.RESTRUCTURE_STYLE_LABELS.first()
+                                        input = auto
+                                        run(AiPreset.RESTRUCTURE, auto)
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("ai_restructure_auto"),
+                                ) {
+                                    Text("Restructure automatically (best fit)")
+                                }
+                                Text("Or pick a structure style:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    AiPreset.RESTRUCTURE_STYLE_LABELS.drop(1).forEachIndexed { idx, styleLabel ->
+                                        AssistChip(
+                                            onClick = { input = styleLabel; run(AiPreset.RESTRUCTURE, styleLabel) },
+                                            enabled = !busy,
+                                            label = { Text(styleLabel) },
+                                            modifier = Modifier.testTag("ai_restructure_style_${idx + 1}"),
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    label = { Text("Optional focus, e.g. Group by city") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("ai_preset_input"),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(
+                                        onClick = { run(AiPreset.RESTRUCTURE, input.ifBlank { AiPreset.RESTRUCTURE_STYLE_LABELS.first() }) },
+                                        enabled = input.isNotBlank() && !busy,
+                                        modifier = Modifier.testTag("ai_preset_run"),
+                                    ) { Text("Restructure") }
+                                }
+                            }
+                        }
+                        if (busy) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Restructuring without losing details…", modifier = Modifier.weight(1f))
+                                TextButton(onClick = { job?.cancel() }) { Text("Stop") }
+                            }
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_note_error")) }
+                    }
                     r == null -> {
                         if (selected == null && onDeepInsights != null && !details.note.isPrivate && !details.note.isTrashed) {
                             Surface(
@@ -180,7 +285,7 @@ fun AiNoteSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = job == null) {
+                                    .clickable(enabled = !busy) {
                                         onDismiss()
                                         onDeepInsights()
                                     }
@@ -212,6 +317,44 @@ fun AiNoteSheet(
                                 }
                             }
                         }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !busy) {
+                                    preset = AiPreset.RESTRUCTURE
+                                    input = ""
+                                    error = null
+                                }
+                                .testTag("ai_sheet_restructure"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.FormatListBulleted,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Restructure note",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    Text(
+                                        "Reorganise cleanly into sections or tables without losing any details",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
                         presets.groupBy { it.group }.toSortedMap().forEach { (group, list) ->
                           Text(group.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
                           list.forEach { p ->
@@ -220,7 +363,7 @@ fun AiNoteSheet(
                                 // Outlined tiles on the sheet, like the web's; the chosen one fills in.
                                 color = if (preset == p) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
                                 border = if (preset == p) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = job == null) { run(p) }.testTag("ai_preset_${p.name.lowercase()}"),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = !busy) { run(p) }.testTag("ai_preset_${p.name.lowercase()}"),
                             ) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Text(p.label, style = MaterialTheme.typography.titleSmall)
@@ -250,7 +393,7 @@ fun AiNoteSheet(
                             val choices = AiPreset.choices(chosen.input)
                             if (choices.isNotEmpty()) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    choices.forEach { l -> AssistChip(onClick = { input = l; run(chosen, l) }, enabled = job == null, label = { Text(l) }) }
+                                    choices.forEach { l -> AssistChip(onClick = { input = l; run(chosen, l) }, enabled = !busy, label = { Text(l) }) }
                                 }
                             }
                             if (chosen == AiPreset.CUSTOM && keyState.savedPrompts.isNotEmpty()) {
@@ -259,11 +402,11 @@ fun AiNoteSheet(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { run(chosen) }, enabled = input.isNotBlank() && job == null, modifier = Modifier.testTag("ai_preset_run")) { Text("Go") }
+                                Button(onClick = { run(chosen) }, enabled = input.isNotBlank() && !busy, modifier = Modifier.testTag("ai_preset_run")) { Text("Go") }
                                 if (chosen.input == AiPreset.Input.PROMPT) TextButton(onClick = { keys.savePrompt(input) }, enabled = input.isNotBlank()) { Text("Save prompt") }
                             }
                         }
-                        if (job != null) {
+                        if (busy) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text("Working…", modifier = Modifier.weight(1f))
@@ -274,6 +417,82 @@ fun AiNoteSheet(
                         TextButton(onClick = { onDismiss(); onAskAssistant() }) { Text("Ask the assistant about this note") }
                     }
                     else -> {
+                        val audit = remember(preset, r, body, details.checklistItems, selected) {
+                            if (preset == AiPreset.RESTRUCTURE) {
+                                AiPresets.auditRestructurePreservation(
+                                    originalBody = selected ?: body,
+                                    originalChecklist = if (selected != null) emptyList() else details.sortedChecklist.map { it.text to it.isChecked },
+                                    result = r,
+                                )
+                            } else null
+                        }
+                        if (audit != null) {
+                            if (audit.passed) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth().testTag("ai_restructure_audit_ok"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            "Verified: all links, numbers, dates & details preserved",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.fillMaxWidth().testTag("ai_restructure_audit_warn"),
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                "Some details may have been dropped (${audit.missingItems.size})",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                        audit.missingItems.take(8).forEach { m ->
+                                            Text("• $m", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                                        }
+                                        if (audit.missingItems.size > 8) {
+                                            Text("…and ${audit.missingItems.size - 8} more", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { runRestructureRestore(r, audit.missingItems) },
+                                            enabled = !busy,
+                                            modifier = Modifier.testTag("ai_restructure_fix"),
+                                        ) {
+                                            Text(if (busy) "Restoring…" else "Restore missing details")
+                                        }
+                                    }
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = !compareMode,
+                                    onClick = { compareMode = false },
+                                    label = { Text("Preview") },
+                                    modifier = Modifier.testTag("ai_restructure_preview_tab"),
+                                )
+                                FilterChip(
+                                    selected = compareMode,
+                                    onClick = { compareMode = true },
+                                    label = { Text("Compare before / after") },
+                                    modifier = Modifier.testTag("ai_restructure_compare_tab"),
+                                )
+                            }
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_note_error")) }
                         r.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         r.title?.let { t ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -282,10 +501,40 @@ fun AiNoteSheet(
                             }
                         }
                         if (r.text != null || r.items != null) {
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("ai_note_result")) {
-                                Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-                                    r.text?.let { Text(simpleMarkdown(it)) }
-                                    r.items?.forEach { Text("☐ $it") }
+                            if (compareMode && preset == AiPreset.RESTRUCTURE) {
+                                val origPreview = remember(selected, body, details.checklistItems) {
+                                    selected ?: buildList {
+                                        if (body.isNotBlank()) add(body)
+                                        details.sortedChecklist.forEach { add("${if (it.isChecked) "☑" else "☐"} ${it.text}") }
+                                    }.joinToString("\n")
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().testTag("ai_restructure_compare_view")) {
+                                    Text("Before (current)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp)) {
+                                        Column(Modifier.verticalScroll(rememberScrollState()).padding(10.dp)) {
+                                            Text(origPreview.ifBlank { "(empty)" }, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    Text("After (restructured)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp).testTag("ai_note_result")) {
+                                        Column(Modifier.verticalScroll(rememberScrollState()).padding(10.dp)) {
+                                            r.text?.let { Text(simpleMarkdown(it)) }
+                                            r.items?.forEach { raw ->
+                                                val (txt, done) = AiPresets.parseChecklistLine(raw)
+                                                Text("${if (done) "☑" else "☐"} $txt")
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("ai_note_result")) {
+                                    Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+                                        r.text?.let { Text(simpleMarkdown(it)) }
+                                        r.items?.forEach { raw ->
+                                            val (txt, done) = AiPresets.parseChecklistLine(raw)
+                                            Text("${if (done) "☑" else "☐"} $txt")
+                                        }
+                                    }
                                 }
                             }
                         }

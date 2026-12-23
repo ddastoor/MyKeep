@@ -209,7 +209,7 @@ test('v1.69 Deeper Insights optional web images + duplicate-free refresh + Reset
       },
     }],
   })
-  const sent = await mockGeminiAndImages(page, [makeResp(deepPayload), makeResp(deepPayload), makeResp(deepPayload)])
+  const sent = await mockGeminiAndImages(page, [makeResp(deepPayload), makeResp(deepPayload), makeResp(deepPayload), makeResp(deepPayload)])
   await addAiKey(page)
 
   await page.goto('./#/notes')

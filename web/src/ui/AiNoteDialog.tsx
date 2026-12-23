@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from 'react'
 import * as store from '../store'
 import * as db from '../db'
 import * as vault from '../ai/keyVault'
-import { LANGUAGE_CHOICES, PRESET_GROUPS, PRESETS, SCALE_CHOICES, TEMPLATE_CHOICES, TONE_CHOICES, googleCalendarUrl, mailtoUrl, noteForPrompt, presetById, runPreset, type PresetId, type PresetResult } from '../ai/presets'
+import { LANGUAGE_CHOICES, PRESET_GROUPS, PRESETS, RESTRUCTURE_STYLE_LABELS, SCALE_CHOICES, TEMPLATE_CHOICES, TONE_CHOICES, auditRestructurePreservation, googleCalendarUrl, mailtoUrl, noteForPrompt, parseChecklistLine, presetById, runPreset, runRestructureFix, type PresetId, type PresetResult } from '../ai/presets'
 import { whatsAppSendUrl } from '../domain/capture'
 import { localIso, parseLocalTime } from '../ai/tools'
 import { newChecklistItem, sortedChecklist, type Note } from '../model'
@@ -15,8 +15,8 @@ import { Markdown } from './Markdown'
 import { Dialog } from './common'
 import { AiUnlock, askAiAbout, blobToAiImage } from './AiScreen'
 
-const INPUT_CHOICES = { language: LANGUAGE_CHOICES, tone: TONE_CHOICES, template: TEMPLATE_CHOICES, scale: SCALE_CHOICES } as const
-const INPUT_PLACEHOLDER = { language: 'Language, e.g. Hindi', tone: 'Tone, e.g. Professional', template: 'Template, e.g. Meeting notes', scale: 'e.g. for 6 people, or in grams' } as const
+const INPUT_CHOICES = { language: LANGUAGE_CHOICES, tone: TONE_CHOICES, template: TEMPLATE_CHOICES, scale: SCALE_CHOICES, restructure: RESTRUCTURE_STYLE_LABELS } as const
+const INPUT_PLACEHOLDER = { language: 'Language, e.g. Hindi', tone: 'Tone, e.g. Professional', template: 'Template, e.g. Meeting notes', scale: 'e.g. for 6 people, or in grams', restructure: 'Optional focus, e.g. Group by city' } as const
 
 /** Everyday helpers that read a whole note's dates; they make no sense on a selected part. */
 const DATE_HELPERS: PresetId[] = ['bills', 'expiry', 'medicine', 'circular', 'maintenance']
@@ -43,6 +43,8 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [useTitle, setUseTitle] = useState(true)
+  const [compareMode, setCompareMode] = useState(false)
+  const [lastRestructureStyle, setLastRestructureStyle] = useState(RESTRUCTURE_STYLE_LABELS[0])
   const controller = useRef<AbortController | null>(null)
   const images = note.attachments.filter((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
   const tagNames = useMemo(() => [...new Set(store.getState().tags.map((t) => store.tagPath(t.id).replace(/ › /g, '/')))].sort(), [])
@@ -50,21 +52,48 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
   const chosen = preset ? presetById(preset) : null
 
   const run = (id: PresetId) => runWith(id, input)
-  const runWith = async (id: PresetId, input: string) => {
+  const runWith = async (id: PresetId, inputVal: string) => {
     const p = presetById(id)
     setPreset(id)
     setResult(null)
     setError('')
-    if (p.needsInput && !input.trim()) return
+    setCompareMode(false)
+    if (p.needsInput && !inputVal.trim()) return
     const cfg = vault.config()
     if (!cfg) return
+    if (id === 'restructure') setLastRestructureStyle(inputVal)
     setBusy(true)
     controller.current = new AbortController()
     try {
       const imgs = p.usesImages || (p.photosToo && !selection) ? await Promise.all(images.slice(0, 6).map(async (a) => { const b = await db.getBlob(a.id); return b ? blobToAiImage(b) : null })) : []
-      const r = await runPreset(cfg, p, input, noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text), tagNames, imgs.filter((x) => x != null))
+      const r = await runPreset(cfg, p, inputVal, noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text), tagNames, imgs.filter((x) => x != null), controller.current.signal)
       setResult(r)
       setUseTitle(['title_tags', 'images', 'photo_note', 'handwriting', 'template', 'recipe'].includes(id) || (id === 'translate' && !selection))
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setError((e as Error).message)
+    } finally {
+      setBusy(false)
+      controller.current = null
+    }
+  }
+
+  const runRestoreMissing = async (draft: PresetResult, missing: string[]) => {
+    const cfg = vault.config()
+    if (!cfg || busy) return
+    setBusy(true)
+    setError('')
+    controller.current = new AbortController()
+    try {
+      const fixed = await runRestructureFix(
+        cfg,
+        noteForPrompt(note, note.tagIds.map((t) => store.tagPath(t)), selection?.text),
+        draft,
+        missing,
+        lastRestructureStyle,
+        tagNames,
+        controller.current.signal,
+      )
+      setResult(fixed)
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
     } finally {
@@ -84,7 +113,10 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
         title: r.title ?? (note.title ? `${note.title} (${chosen?.label.toLowerCase()})` : ''),
         body: r.items ? '' : asText(r),
         noteType: r.items ? 'CHECKLIST' : 'TEXT',
-        checklist: (r.items ?? []).map((t, i) => newChecklistItem(t, { sortOrder: i })),
+        checklist: (r.items ?? []).map((raw, i) => {
+          const { text, isChecked } = parseChecklistLine(raw)
+          return newChecklistItem(text, { isChecked, sortOrder: i })
+        }),
         tagIds: note.tagIds,
       }, label)
       store.toast('Saved as a new note', { label: 'Open', run: () => { location.hash = `#/notes?note=${encodeURIComponent(n.id)}` } })
@@ -101,7 +133,13 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
     } else if (r.items) {
       const keep = how === 'insert' ? sortedChecklist(note) : []
       patch.noteType = 'CHECKLIST'
-      patch.checklist = [...keep, ...r.items.map((t, i) => newChecklistItem(t, { sortOrder: keep.length + i }))]
+      patch.checklist = [
+        ...keep,
+        ...r.items.map((raw, i) => {
+          const { text, isChecked } = parseChecklistLine(raw)
+          return newChecklistItem(text, { isChecked, sortOrder: keep.length + i })
+        }),
+      ]
       // A text note turned into a list keeps its text above the list on Insert, and drops it on Replace.
       if (how === 'replace' && note.noteType !== 'CHECKLIST') patch.body = ''
     } else if (r.text) {
@@ -133,6 +171,23 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
     store.toast(futureReminders.length === 1 ? 'Added 1 reminder note' : `Added ${futureReminders.length} reminder notes`)
   }
 
+  const audit = useMemo(() => {
+    if (!result || preset !== 'restructure') return null
+    return auditRestructurePreservation(
+      selection?.text ?? note.body,
+      selection ? [] : sortedChecklist(note).map((c) => ({ text: c.text, isChecked: c.isChecked })),
+      result,
+    )
+  }, [result, preset, selection, note])
+
+  const originalPreview = useMemo(() => {
+    if (selection) return selection.text
+    const parts: string[] = []
+    if (note.body.trim()) parts.push(note.body)
+    for (const c of sortedChecklist(note)) parts.push(`${c.isChecked ? '☑' : '☐'} ${c.text}`)
+    return parts.join('\n') || '(empty)'
+  }, [selection, note])
+
   const hasEdit = !!result && !!(result.text || result.items || result.title || result.tags)
   const footer = result && hasEdit ? <>
     <button type="button" className="btn text" onClick={() => { setResult(null); setPreset(null) }}>Discard</button>
@@ -143,7 +198,55 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
 
   return (
     <Dialog title={<span className="ai-title"><Icon name="sparkle" /> AI{selection ? ' · selected text' : ''}</span>} onClose={() => { controller.current?.abort(); onClose() }} wide testId="ai-note-dialog" footer={footer}>
-      {!ai.unlocked ? <AiUnlock compact /> : !result ? <>
+      {!ai.unlocked ? <AiUnlock compact /> : !result && preset === 'restructure' ? (
+        <div className="ai-restructure-panel" data-testid="ai-restructure-panel">
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong className="row" style={{ gap: 8, alignItems: 'center' }}><Icon name="toc" size={18} />Restructure note (lossless)</strong>
+            <button type="button" className="btn text sm" data-testid="ai-restructure-back" onClick={() => { controller.current?.abort(); setPreset(null); setInput(''); setError('') }}>Back</button>
+          </div>
+          <p className="muted small" style={{ margin: '4px 0 10px' }}>Reorganises cleanly into headings, bullets or tables while preserving every link, number, date, code and checked item.</p>
+          <button
+            type="button"
+            className="btn primary"
+            style={{ width: '100%', justifyContent: 'center', marginBottom: 10 }}
+            disabled={busy}
+            data-testid="ai-restructure-auto"
+            onClick={() => { setInput(RESTRUCTURE_STYLE_LABELS[0]); void runWith('restructure', RESTRUCTURE_STYLE_LABELS[0]) }}
+          >
+            Restructure automatically (best fit)
+          </button>
+          <span className="muted small" style={{ display: 'block', marginBottom: 6 }}>Or pick a structure style:</span>
+          <div className="chips" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
+            {RESTRUCTURE_STYLE_LABELS.slice(1).map((styleLabel, idx) => (
+              <button
+                key={styleLabel}
+                type="button"
+                className={`chip${input === styleLabel ? ' selected' : ''}`}
+                disabled={busy}
+                data-testid={`ai-restructure-style-${idx + 1}`}
+                onClick={() => { setInput(styleLabel); void runWith('restructure', styleLabel) }}
+              >
+                {styleLabel}
+              </button>
+            ))}
+          </div>
+          <form className="row" style={{ gap: 8, flexWrap: 'wrap' }} onSubmit={(e) => { e.preventDefault(); void runWith('restructure', input.trim() || RESTRUCTURE_STYLE_LABELS[0]) }}>
+            <input
+              className="input"
+              style={{ flex: '1 1 200px', minWidth: 0 }}
+              placeholder={INPUT_PLACEHOLDER.restructure}
+              aria-label="Optional restructuring focus"
+              value={input}
+              disabled={busy}
+              data-testid="ai-preset-input"
+              onChange={(e) => setInput(e.target.value)}
+            />
+            <button type="submit" className="btn tonal" disabled={!input.trim() || busy} data-testid="ai-preset-run">Restructure</button>
+          </form>
+          {busy && <p role="status" data-testid="ai-note-busy" style={{ marginTop: 10 }}><span className="ai-dots" aria-hidden="true" /> Restructuring without losing details… <button type="button" className="btn text" onClick={() => controller.current?.abort()}>Stop</button></p>}
+          {error && <p className="error-text" role="alert" data-testid="ai-note-error">{error}</p>}
+        </div>
+      ) : !result ? <>
         {!selection && onDeepInsights && !note.isLocked && !note.sensitiveKey && !note.isTrashed && (
           <button type="button" className="ai-deep-banner" disabled={busy} data-testid="ai-dialog-deep-insights" onClick={onDeepInsights}>
             <Icon name="sparkle" size={18} />
@@ -153,6 +256,19 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
             </span>
           </button>
         )}
+        <button
+          type="button"
+          className="ai-deep-banner ai-restructure-banner"
+          disabled={busy}
+          data-testid="ai-dialog-restructure"
+          onClick={() => { setPreset('restructure'); setInput(''); setError('') }}
+        >
+          <Icon name="toc" size={18} />
+          <span className="ai-deep-banner-text">
+            <b>Restructure note</b>
+            <span>Reorganise cleanly into sections or tables without losing any details</span>
+          </span>
+        </button>
         {PRESET_GROUPS.map((g) => {
           const list = presets.filter((p) => p.group === g)
           if (!list.length) return null
@@ -192,12 +308,69 @@ export function AiNoteDialog({ note, selection, onApply, onDeepInsights, onClose
         </p>
       </> : (
         <div data-testid="ai-note-result">
+          {audit && (
+            <>
+              {audit.passed ? (
+                <div className="ai-audit-badge ok" data-testid="ai-restructure-audit-ok">
+                  <Icon name="done_circle" size={18} />
+                  <span>Verified: all links, numbers, dates &amp; details preserved</span>
+                </div>
+              ) : (
+                <div className="ai-audit-badge warn" data-testid="ai-restructure-audit-warn">
+                  <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                    <Icon name="warning" size={18} />
+                    <strong>Some details may have been dropped ({audit.missingItems.length})</strong>
+                  </div>
+                  <ul className="ai-audit-list">
+                    {audit.missingItems.slice(0, 8).map((m) => <li key={m}>{m}</li>)}
+                    {audit.missingItems.length > 8 && <li>…and {audit.missingItems.length - 8} more</li>}
+                  </ul>
+                  <button
+                    type="button"
+                    className="btn tonal sm"
+                    disabled={busy}
+                    data-testid="ai-restructure-fix"
+                    onClick={() => void runRestoreMissing(result, audit.missingItems)}
+                  >
+                    {busy ? 'Restoring…' : 'Restore missing details'}
+                  </button>
+                </div>
+              )}
+              <div className="chips" style={{ margin: '8px 0' }}>
+                <button type="button" className={`chip${!compareMode ? ' selected' : ''}`} data-testid="ai-restructure-preview-tab" onClick={() => setCompareMode(false)}>Preview</button>
+                <button type="button" className={`chip${compareMode ? ' selected' : ''}`} data-testid="ai-restructure-compare-tab" onClick={() => setCompareMode(true)}>Compare before / after</button>
+              </div>
+            </>
+          )}
+          {error && <p className="error-text" role="alert" data-testid="ai-note-error">{error}</p>}
           {result.message && <p className="notice">{result.message}</p>}
           {result.title && <label className="row" style={{ gap: 8, alignItems: 'center' }}><input type="checkbox" checked={useTitle} onChange={(e) => setUseTitle(e.target.checked)} /> Title: <b>{result.title}</b></label>}
-          {(result.text || result.items) && <div className="ai-result">
-            {result.text && <Markdown text={result.text} />}
-            {result.items && <ul style={{ margin: 0, paddingLeft: 20 }}>{result.items.map((i, n) => <li key={n}>{i}</li>)}</ul>}
-          </div>}
+          {(result.text || result.items) && (compareMode && preset === 'restructure' ? (
+            <div className="ai-compare-grid" data-testid="ai-restructure-compare-view">
+              <div className="ai-compare-col">
+                <span className="muted small">Before (current)</span>
+                <pre className="ai-compare-orig">{originalPreview}</pre>
+              </div>
+              <div className="ai-compare-col">
+                <span className="small" style={{ color: 'var(--primary)', fontWeight: 600 }}>After (restructured)</span>
+                <div className="ai-result">
+                  {result.text && <Markdown text={result.text} />}
+                  {result.items && <ul style={{ margin: 0, paddingLeft: 20 }}>{result.items.map((raw, n) => {
+                    const { text, isChecked } = parseChecklistLine(raw)
+                    return <li key={n}>{isChecked ? '☑ ' : '☐ '}{text}</li>
+                  })}</ul>}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="ai-result">
+              {result.text && <Markdown text={result.text} />}
+              {result.items && <ul style={{ margin: 0, paddingLeft: 20 }}>{result.items.map((raw, n) => {
+                const { text, isChecked } = parseChecklistLine(raw)
+                return <li key={n}>{isChecked ? '☑ ' : '☐ '}{text}</li>
+              })}</ul>}
+            </div>
+          ))}
           {(preset === 'email' || preset === 'message') && result.text && (
             <div className="row" style={{ gap: 8, flexWrap: 'wrap', margin: '8px 0' }} data-testid="ai-share-row">
               {preset === 'email'

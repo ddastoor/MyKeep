@@ -307,7 +307,7 @@ class V169FeaturesTest {
                 attribution = "Openverse",
             )
         }
-        val fetcher = DeepImageFetcher { _, engine, _ ->
+        val fetcher = DeepImageFetcher { _, engine, _, _ ->
             requestedEngine = engine
             listOf(fakeImg(1), fakeImg(2), fakeImg(1)) // intentional duplicate
         }
@@ -344,7 +344,7 @@ class V169FeaturesTest {
             kind = "personal",
             fallbackSubject = "My diary entry",
             seenImageUrls = emptySet(),
-            fetcher = DeepImageFetcher { _, _, _ -> calledForPersonal = true; listOf(fakeImg(1)) },
+            fetcher = DeepImageFetcher { _, _, _, _ -> calledForPersonal = true; listOf(fakeImg(1)) },
         )
         assertFalse(calledForPersonal)
         assertTrue(personalImgs.isEmpty())
@@ -355,7 +355,7 @@ class V169FeaturesTest {
             kind = "product",
             fallbackSubject = "",
             seenImageUrls = emptySet(),
-            fetcher = DeepImageFetcher { _, _, _ -> throw RuntimeException("offline") },
+            fetcher = DeepImageFetcher { _, _, _, _ -> throw RuntimeException("offline") },
         )
         assertTrue(errImgs.isEmpty())
     }
@@ -428,7 +428,7 @@ class V169FeaturesTest {
             HttpReply(200, resp.toString())
         }
 
-        val imgFetcher = DeepImageFetcher { _, _, _ ->
+        val imgFetcher = DeepImageFetcher { _, _, _, _ ->
             listOf(
                 WebImageResult("i1", "Sony XM5", "https://img.example/xm5.jpg", "https://img.example/xm5-t.jpg", "https://img.example", "Openverse", "Openverse"),
             )

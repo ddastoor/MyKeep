@@ -96,6 +96,7 @@
 .deep-turn { min-width: 0; }
 .deep-turn-sep { border-top: 1px solid var(--outline-subtle); padding-top: 10px; }
 .deep-turn-q { display: inline-block; max-width: 100%; background: var(--secondary-container); color: var(--on-secondary-container); border-radius: 12px; padding: 7px 12px; margin-bottom: 6px; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.deep-round-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; background: var(--secondary-container); color: var(--on-secondary-container); border-radius: 999px; padding: 3px 10px; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
 .deep-answer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px; }
 .deep-composer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--outline-subtle); min-width: 0; }
 .deep-images-strip {

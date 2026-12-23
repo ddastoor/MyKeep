@@ -123,6 +123,7 @@ private fun fmt(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, Da
 
 private sealed interface PendingDeepAction {
     data class Initial(val unmasked: Boolean) : PendingDeepAction
+    data class More(val unmasked: Boolean) : PendingDeepAction
     data class FollowUp(val question: String, val unmasked: Boolean) : PendingDeepAction
 }
 
@@ -168,6 +169,7 @@ fun DeepInsightsSection(
     // Separate from [job]: a request that finishes before launch returns must still end "busy".
     var busy by remember { mutableStateOf(false) }
     var busyWeb by remember { mutableStateOf(true) }
+    var busyMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var wantUnlock by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<PendingDeepAction?>(null) }
@@ -228,6 +230,7 @@ fun DeepInsightsSection(
         error = null
         busy = true
         busyWeb = true
+        busyMore = hasSeenHistory
         job = scope.launch {
             try {
                 val seen = AiDeepInsights.loadSeenHistory(context, details.note.id)
@@ -249,10 +252,11 @@ fun DeepInsightsSection(
                     seen = seen,
                     googleImageApiKey = googleKey,
                 )
-                AiDeepInsights.recordSeenHistory(context, details.note.id, r)
+                val updatedSeen = AiDeepInsights.recordSeenHistory(context, details.note.id, r)
                 hasSeenHistory = AiDeepInsights.hasSeenHistory(context, details.note.id)
                 AiDeepInsights.remember(details, r)
-                val turn = DeepTurn(id = UUID.randomUUID().toString(), question = null, webSearch = true, result = r)
+                val roundLabel = if (!seen.isEmpty) "Fresh insights · Round ${updatedSeen.rounds.coerceAtLeast(2)}" else null
+                val turn = DeepTurn(id = UUID.randomUUID().toString(), question = null, webSearch = true, result = r, roundLabel = roundLabel)
                 commitThread(listOf(turn))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -260,6 +264,64 @@ fun DeepInsightsSection(
                 error = e.message ?: "Something went wrong."
             } finally {
                 busy = false
+                busyMore = false
+            }
+        }
+    }
+
+    fun runMore(unmasked: Boolean = false) {
+        if (busy) return
+        val cfg = keys.config()
+        if (cfg == null) {
+            triggerUnlock(PendingDeepAction.More(unmasked))
+            return
+        }
+        wantUnlock = false
+        pendingAction = null
+        error = null
+        busy = true
+        busyWeb = true
+        busyMore = true
+        val prior = thread?.turns.orEmpty()
+        job = scope.launch {
+            try {
+                val seen = AiDeepInsights.loadSeenHistory(context, details.note.id)
+                val googleKey = if (includeImages) WebImageKeyStore.create(context).getGoogleImagesKey() else ""
+                val opts = AiDeepInsights.Options(
+                    mask = mask && !unmasked,
+                    maskNames = keyState.maskNames,
+                    webSearch = true,
+                    includeImages = includeImages,
+                )
+                val r = AiDeepInsights.run(
+                    cfg = cfg,
+                    note = details,
+                    all = allNotes,
+                    tags = tags,
+                    noteTagPaths = noteTagPaths,
+                    allTags = allTagPaths,
+                    opts = opts,
+                    seen = seen,
+                    googleImageApiKey = googleKey,
+                )
+                val updatedSeen = AiDeepInsights.recordSeenHistory(context, details.note.id, r)
+                hasSeenHistory = AiDeepInsights.hasSeenHistory(context, details.note.id)
+                val nextRound = updatedSeen.rounds.coerceAtLeast(prior.size + 1)
+                val turn = DeepTurn(
+                    id = UUID.randomUUID().toString(),
+                    question = null,
+                    webSearch = true,
+                    result = r,
+                    roundLabel = "More insights · Round $nextRound",
+                )
+                commitThread(prior + turn)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Something went wrong."
+            } finally {
+                busy = false
+                busyMore = false
             }
         }
     }
@@ -344,6 +406,7 @@ fun DeepInsightsSection(
         if (wantUnlock && keyState.unlocked) {
             when (val a = pendingAction) {
                 is PendingDeepAction.Initial -> runInitial(unmasked = a.unmasked)
+                is PendingDeepAction.More -> runMore(unmasked = a.unmasked)
                 is PendingDeepAction.FollowUp -> sendQuestion(a.question, unmasked = a.unmasked)
                 null -> {}
             }
@@ -426,6 +489,27 @@ fun DeepInsightsSection(
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     )
+                }
+            } ?: turn.roundLabel?.let { lbl ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .semantics(mergeDescendants = true) {}
+                        .testTag(if (inDialog) "exp_deep_round_label_$idx" else "deep_round_label_$idx"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(AiIcon, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text(
+                            text = lbl,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             }
             if (r.usedBackupKey) {
@@ -677,7 +761,7 @@ fun DeepInsightsSection(
                                 ),
                                 modifier = Modifier
                                     .width(134.dp)
-                                    .testTag(tid("deep_image_tile_$imgIdx", "deep_turn_image_tile_${idx}_$imgIdx")),
+                                    .testTag(if (inDialog) "exp_deep_turn_image_tile_${idx}_$imgIdx" else if (isFirst) "deep_image_tile_$imgIdx" else "deep_turn_image_tile_${idx}_$imgIdx"),
                             ) {
                                 Column {
                                     Box(
@@ -693,7 +777,7 @@ fun DeepInsightsSection(
                                                 previewImages = r.suggestedImages
                                                 previewIndex = imgIdx
                                             }
-                                            .testTag(tid("deep_image_thumb_$imgIdx", "deep_turn_image_thumb_${idx}_$imgIdx")),
+                                            .testTag(if (inDialog) "exp_deep_turn_image_thumb_${idx}_$imgIdx" else if (isFirst) "deep_image_thumb_$imgIdx" else "deep_turn_image_thumb_${idx}_$imgIdx"),
                                     ) {
                                         RemoteWebImage(
                                             item = img,
@@ -728,7 +812,7 @@ fun DeepInsightsSection(
                                                         selectedImagesByTurn[turn.id] =
                                                             if (selected) selectedUrls - urlKey else selectedUrls + urlKey
                                                     }
-                                                    .testTag(tid("deep_image_select_$imgIdx", "deep_turn_image_select_${idx}_$imgIdx")),
+                                                    .testTag(if (inDialog) "exp_deep_turn_image_select_${idx}_$imgIdx" else if (isFirst) "deep_image_select_$imgIdx" else "deep_turn_image_select_${idx}_$imgIdx"),
                                             ) {
                                                 if (selected) {
                                                     Icon(
@@ -764,7 +848,7 @@ fun DeepInsightsSection(
                                                         savingImagesForTurn = null
                                                     }
                                                 },
-                                                modifier = Modifier.testTag(tid("deep_image_add_$imgIdx", "deep_turn_image_add_${idx}_$imgIdx")),
+                                                modifier = Modifier.testTag(if (inDialog) "exp_deep_turn_image_add_${idx}_$imgIdx" else if (isFirst) "deep_image_add_$imgIdx" else "deep_turn_image_add_${idx}_$imgIdx"),
                                             ) { Text("+ Add") }
                                         }
                                     }
@@ -844,6 +928,23 @@ fun DeepInsightsSection(
     @Composable
     fun ComposerBlock(inDialog: Boolean) {
         Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (turns.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = { runMore() },
+                        enabled = !busy,
+                        modifier = Modifier.testTag(if (inDialog) "exp_deep_more_insights" else "deep_more_insights"),
+                    ) {
+                        Icon(AiIcon, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("More insights")
+                    }
+                }
+            }
             if (!busy && turns.isNotEmpty() && latestFollowUps.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -918,7 +1019,11 @@ fun DeepInsightsSection(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(if (inDialog) "exp_deep_insights_busy" else "deep_insights_busy")) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Text(
-                if (busyWeb) "Searching the web and reading your notes…" else "Thinking from your note and conversation…",
+                when {
+                    busyMore -> "Finding more new insights and images…"
+                    busyWeb -> "Searching the web and reading your notes…"
+                    else -> "Thinking from your note and conversation…"
+                },
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = { job?.cancel() }) { Text("Stop") }

@@ -36,6 +36,7 @@ enum class AiPreset(
     DATES("Find dates & reminders", "Set reminders or add to Google Calendar", Group.ORGANISE, "Find every date, deadline or appointment in the note. For each, add an entry to \"reminders\" with \"what\" (a few words) and \"at\" (local time, YYYY-MM-DDTHH:MM; use 09:00 when no time is given; resolve words like \"next Friday\" against today). If there are none, say so in \"message\"."),
     TITLE_TAGS("Suggest title & tags", "A clear title and 1 to 3 tags", Group.ORGANISE, "Suggest a short, specific title in \"title\" and 1 to 3 tags in \"tags\". Prefer tags the user already has: {tags}."),
     TEMPLATE("Fill a template", "Meeting note, trip plan, brief… from a rough line", Group.ORGANISE, "Turn the note, even if it is only a rough line, into a filled-in \"{input}\": use the usual headings and fields for that kind of document and fill them from the note. Where the note says nothing, put a short placeholder in square brackets such as [time]; never invent facts. Put it in \"text\" and a fitting title in \"title\".", input = Input.TEMPLATE),
+    RESTRUCTURE("Restructure note", "Reorganise cleanly without losing any details", Group.ORGANISE, "Restructure and reorganise the note using this style or guidance: {input}. STRICT LOSSLESS RULE: keep 100% of every fact, URL, [[note link]], email, phone number, number, price, date, time, name, code/ID, caveat and checked [x]/unchecked [ ] task state from the note; never omit, summarise away or invent facts; only remove exact duplicate lines and improve hierarchy with clear Markdown headings, bullets, tables or logical groups. Put the restructured Markdown in \"text\" (or for a checklist note kept as a checklist, put entries in \"items\" prefixed with \"[x] \" for ticked items and \"[ ] \" for unticked items).", input = Input.RESTRUCTURE),
     STUDY("Flashcards & quiz", "Test yourself on this note", Group.CREATE, "Make study material from the note, using only its facts. In \"text\" write \"## Flashcards\" with 6 to 12 cards, each as a line \"**Q:** question\" followed by a line \"A: answer\"; then \"## Quiz\" with 5 multiple-choice questions (options a) to d)); then \"## Answers\" listing the quiz answers. Put a title like \"Study: <topic>\" in \"title\"."),
     TRIP("Trip plan", "Day-by-day itinerary, packing & bookings", Group.CREATE, "Turn the travel details in the note into a trip plan. In \"text\" write a day-by-day itinerary (\"### Day 1 · <date> · <place>\", then times and plans as \"- \" bullets). In \"items\" put the packing list and then the bookings still to make (start those with \"Book: \"). Put \"Trip: <destination>\" in \"title\". Add \"reminders\" for departures and bookings that have dates."),
     MINUTES("Meeting minutes", "Decisions, owners and dates, voice notes too", Group.CREATE, "Turn the meeting in the note and its voice-recording transcripts into minutes. In \"text\" write \"## Summary\" (two or three lines), \"## Decisions\" (bullets), \"## Action items\" as a Markdown table with the columns Action, Owner and Due, and \"## Open questions\". Use \"?\" for an unknown owner or date. Put \"Minutes: <topic>\" in \"title\". Add \"reminders\" for action items that have a due date. If the note has no meeting in it, say so in \"message\"."),
@@ -65,7 +66,7 @@ enum class AiPreset(
     /** Its id on the web (presets.ts), e.g. "title_tags". */
     val id: String get() = name.lowercase()
 
-    enum class Input { NONE, LANGUAGE, PROMPT, TONE, TEMPLATE, SCALE }
+    enum class Input { NONE, LANGUAGE, PROMPT, TONE, TEMPLATE, SCALE, RESTRUCTURE }
 
     /** Sections of the ✨ list, in order. */
     enum class Group(val label: String) { WRITE("Write"), ORGANISE("Organise"), CREATE("Create"), SHARE("Share"), EVERYDAY("Everyday helpers"), PHOTOS("Photos"), OWN("Your own") }
@@ -76,6 +77,22 @@ enum class AiPreset(
         val TONE_CHOICES = listOf("Professional", "Friendly", "Formal", "Casual", "Confident", "Polite", "Simple")
         /** Quick picks for the recipe scaler. */
         val SCALE_CHOICES = listOf("to double the amounts", "to halve the amounts", "for 6 people", "in metric units (g, ml, °C)", "in cups and spoons")
+        /** Quick structure styles for lossless Restructure note. Same list on the web. */
+        val RESTRUCTURE_STYLES = listOf(
+            "Auto (best fit — pick the cleanest mix of headings, bullets, tables & sections)",
+            "Sections & bullets (logical ## headings with grouped bullet points)",
+            "Table / Reference card (structured Markdown table + key details)",
+            "Action plan / Checklist (grouped tasks keeping [x]/[ ] states + reference details)",
+            "Chronological / Timeline (ordered cleanly by date and time)",
+        )
+        /** Short UI chip labels matching RESTRUCTURE_STYLES order. */
+        val RESTRUCTURE_STYLE_LABELS = listOf(
+            "Auto (best fit)",
+            "Sections & bullets",
+            "Table / Reference card",
+            "Action plan / Checklist",
+            "Chronological / Timeline",
+        )
         /** Everyday helpers that read a whole note's dates; they make no sense on a selected part. */
         val DATE_HELPERS = setOf(BILLS, EXPIRY, MEDICINE, CIRCULAR, MAINTENANCE)
         val TEMPLATE_CHOICES = listOf("Meeting notes", "Trip plan", "Project brief", "Weekly plan", "Event plan", "Recipe", "Bug report", "Daily journal")
@@ -84,7 +101,14 @@ enum class AiPreset(
             Input.TONE -> TONE_CHOICES
             Input.TEMPLATE -> TEMPLATE_CHOICES
             Input.SCALE -> SCALE_CHOICES
+            Input.RESTRUCTURE -> RESTRUCTURE_STYLE_LABELS
             else -> emptyList()
+        }
+        fun restructureGuidance(labelOrCustom: String): String {
+            val trimmed = labelOrCustom.trim()
+            if (trimmed.isEmpty()) return RESTRUCTURE_STYLES.first()
+            val idx = RESTRUCTURE_STYLE_LABELS.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
+            return if (idx >= 0) RESTRUCTURE_STYLES[idx] else trimmed
         }
     }
 }
@@ -102,12 +126,28 @@ data class PresetResult(
     fun asText(): String = text ?: items?.joinToString("\n") { "- $it" }.orEmpty()
 }
 
+data class RestructureAudit(
+    val passed: Boolean,
+    val missingItems: List<String>,
+    val checkedCount: Int,
+    val preservedCount: Int,
+)
+
 object AiPresets {
     const val RESULT_FORMAT = "Answer with one JSON object with these keys, using null for any you don't fill: " +
         "\"title\" (string), \"text\" (string, Markdown allowed), \"items\" (array of strings, for checklist entries), " +
         "\"tags\" (array of strings), \"reminders\" (array of {\"what\": string, \"at\": \"YYYY-MM-DDTHH:MM\"}), \"message\" (string, a short note to the user)."
 
-    /** What the model sees of the note: title, text (or the selected part), list, tags and attachment text. */
+    private val CHECKBOX_PREFIX_RE = Regex("""^\[([xX ])\]\s*(.+)$""")
+
+    /** Parses an optional `[x] ` / `[ ] ` prefix from a checklist entry string so checked states survive restructuring. */
+    fun parseChecklistLine(raw: String): Pair<String, Boolean> {
+        val t = raw.trim()
+        val m = CHECKBOX_PREFIX_RE.matchEntire(t) ?: return t to false
+        return m.groupValues[2].trim() to m.groupValues[1].equals("x", ignoreCase = true)
+    }
+
+    /** What the model sees of the note: title, text (or the selected part), list, tags, reminder and attachment text. */
     fun noteForPrompt(d: NoteWithDetails, tagNames: List<String>, selection: String? = null): String = buildList {
         add("Title: ${d.note.title.ifEmpty { "(none)" }}")
         if (selection != null) {
@@ -125,6 +165,7 @@ object AiPresets {
                 add("Attachments:")
                 extra.forEach { a -> add("- ${a.type.lowercase()}: ${listOf(a.caption, a.transcript).filter { it.isNotBlank() }.joinToString(" — ")}") }
             }
+            d.note.reminderTimeMillis?.let { add("Reminder set: ${AiTools.localIso(it)}") }
         }
         if (tagNames.isNotEmpty()) add("Tags: ${tagNames.joinToString(", ")}")
     }.joinToString("\n")
@@ -167,7 +208,209 @@ object AiPresets {
     }
 
     suspend fun run(cfg: AiConfig, preset: AiPreset, input: String, noteText: String, allTags: List<String>, images: List<AiImage> = emptyList()): PresetResult {
-        val reply = AiProviders.callModel(cfg, buildPrompt(preset, input, allTags), listOf(AiMessage.User(noteText, images)), json = true)
+        val effectiveInput = if (preset == AiPreset.RESTRUCTURE) AiPreset.restructureGuidance(input) else input
+        val reply = AiProviders.callModel(cfg, buildPrompt(preset, effectiveInput, allTags), listOf(AiMessage.User(noteText, images)), json = true)
+        return parse(reply.text) ?: throw AiException("The AI sent back an empty answer. Try again.")
+    }
+
+    // ---------------- Lossless Restructure Preservation Audit & 1-Tap Restore Fix ----------------
+    private val AUDIT_URL_RE = Regex("""https?://[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
+    private val AUDIT_LINK_RE = Regex("""\[\[([^\]\n]+)\]\]""")
+    private val AUDIT_EMAIL_RE = Regex("""[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}""")
+    private val AUDIT_PHONE_RE = Regex("""(?<!\d)(?:\+?\d[\d\s().-]{8,16}\d)(?!\d)""")
+    private val AUDIT_CODE_RE = Regex("""\b(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*\d{2,})[A-Za-z0-9][A-Za-z0-9-]{3,}\b""")
+    private val AUDIT_NUM_RE = Regex("""\b\d{1,3}(?:,\d{3})+(?:\.\d+)?|\b\d{2,}(?:\.\d+)?\b""")
+    private val AUDIT_WORD_RE = Regex("""[\p{L}]{4,}""")
+    private val AUDIT_STOP = setOf(
+        "this", "that", "with", "from", "have", "were", "been", "they", "their", "there", "where", "when",
+        "what", "which", "will", "would", "could", "should", "about", "into", "your", "more", "some", "also",
+        "only", "just", "very", "than", "then", "them", "these", "those", "here", "each", "other", "note",
+    )
+
+    /**
+     * Deterministic client-side lossless verification comparing the original note content against a
+     * restructured draft across URLs, `[[note links]]`, emails, phones, codes/IDs, numbers/prices/dates,
+     * checked `[x]` items, and substantive word coverage. Same algorithm on the web (presets.ts).
+     */
+    fun auditRestructurePreservation(
+        originalBody: String,
+        originalChecklist: List<Pair<String, Boolean>>,
+        result: PresetResult,
+    ): RestructureAudit {
+        val origCombined = buildString {
+            append(originalBody)
+            if (originalChecklist.isNotEmpty()) {
+                append('\n')
+                originalChecklist.forEach { (text, checked) ->
+                    append(if (checked) "[x] " else "[ ] ").append(text).append('\n')
+                }
+            }
+        }
+        val outCombined = buildString {
+            result.title?.let { append(it).append('\n') }
+            result.text?.let { append(it).append('\n') }
+            result.items?.forEach { append(it).append('\n') }
+        }
+        val missing = mutableListOf<String>()
+        var totalChecks = 0
+
+        // 1. URLs
+        val outUrls = AUDIT_URL_RE.findAll(outCombined).mapTo(HashSet()) { AiDeepInsights.normalizeUrlKey(it.value) }
+        val seenOrigUrls = HashSet<String>()
+        AUDIT_URL_RE.findAll(origCombined).forEach { m ->
+            val key = AiDeepInsights.normalizeUrlKey(m.value)
+            if (key.isNotEmpty() && seenOrigUrls.add(key)) {
+                totalChecks++
+                if (key !in outUrls) missing += "Link: ${m.value.trimEnd('.', ',', ')', ']')}"
+            }
+        }
+
+        // 2. [[Note links]]
+        val outWikiLinks = AUDIT_LINK_RE.findAll(outCombined)
+            .mapTo(HashSet()) { it.groupValues[1].trim().replace(Regex("\\s+"), " ").lowercase() }
+        val seenOrigLinks = HashSet<String>()
+        AUDIT_LINK_RE.findAll(origCombined).forEach { m ->
+            val rawTarget = m.groupValues[1].trim()
+            val norm = rawTarget.replace(Regex("\\s+"), " ").lowercase()
+            if (norm.isNotEmpty() && seenOrigLinks.add(norm)) {
+                totalChecks++
+                if (norm !in outWikiLinks) missing += "Note link: [[$rawTarget]]"
+            }
+        }
+
+        // 3. Emails
+        val outEmails = AUDIT_EMAIL_RE.findAll(outCombined).mapTo(HashSet()) { it.value.lowercase() }
+        val seenEmails = HashSet<String>()
+        AUDIT_EMAIL_RE.findAll(origCombined).forEach { m ->
+            val e = m.value.lowercase()
+            if (seenEmails.add(e)) {
+                totalChecks++
+                if (e !in outEmails) missing += "Email: ${m.value}"
+            }
+        }
+
+        // 4. Phone numbers (last 10 digits or full digits >= 8)
+        val outDigits = outCombined.filter { it.isDigit() }
+        val outPhones = AUDIT_PHONE_RE.findAll(outCombined).mapTo(HashSet()) { m ->
+            val d = m.value.filter { it.isDigit() }
+            if (d.length >= 10) d.takeLast(10) else d
+        }
+        val seenPhones = HashSet<String>()
+        AUDIT_PHONE_RE.findAll(origCombined).forEach { m ->
+            val d = m.value.filter { it.isDigit() }
+            if (d.length >= 8) {
+                val key = if (d.length >= 10) d.takeLast(10) else d
+                if (seenPhones.add(key)) {
+                    totalChecks++
+                    if (key !in outPhones && !outDigits.contains(key)) missing += "Phone: ${m.value.trim()}"
+                }
+            }
+        }
+
+        // 5. Alphanumeric IDs/codes (e.g. ARN-364941, WH-1000XM5)
+        val origWithoutUrls = AUDIT_URL_RE.replace(origCombined, " ")
+        val outWithoutUrls = AUDIT_URL_RE.replace(outCombined, " ")
+        val outCodes = AUDIT_CODE_RE.findAll(outWithoutUrls).mapTo(HashSet()) { it.value.lowercase().replace("-", "") }
+        val seenCodes = HashSet<String>()
+        AUDIT_CODE_RE.findAll(origWithoutUrls).forEach { m ->
+            val key = m.value.lowercase().replace("-", "")
+            if (key.length >= 5 && seenCodes.add(key)) {
+                totalChecks++
+                if (key !in outCodes) missing += "Code: ${m.value}"
+            }
+        }
+
+        // 6. Significant numbers / prices / dates (>= 2 digits, outside URLs & already-checked phones)
+        val outNums = AUDIT_NUM_RE.findAll(outWithoutUrls).mapTo(HashSet()) { it.value.replace(",", "") }
+        val seenNums = HashSet<String>()
+        AUDIT_NUM_RE.findAll(origWithoutUrls).forEach { m ->
+            val clean = m.value.replace(",", "")
+            if (seenPhones.any { it.contains(clean) }) return@forEach
+            if (seenNums.add(clean)) {
+                totalChecks++
+                if (clean !in outNums) missing += "Number: ${m.value}"
+            }
+        }
+
+        // 7. Checked [x] checklist items must remain checked in the output
+        val checkedOutputLines = buildList {
+            Regex("""^\s*(?:[-*+]\s+)?\[[xX]\]\s*(.+)$""", RegexOption.MULTILINE).findAll(result.text.orEmpty()).forEach {
+                add(AiDeepInsights.contentTokens(it.groupValues[1]))
+            }
+            result.items.orEmpty().forEach { raw ->
+                val (txt, done) = parseChecklistLine(raw)
+                if (done) add(AiDeepInsights.contentTokens(txt))
+            }
+        }
+        originalChecklist.filter { it.second && it.first.isNotBlank() }.forEach { (text, _) ->
+            totalChecks++
+            val toks = AiDeepInsights.contentTokens(text)
+            val keptDone = if (toks.isEmpty()) {
+                checkedOutputLines.isNotEmpty()
+            } else {
+                checkedOutputLines.any { lineToks ->
+                    val ov = toks.count { it in lineToks }
+                    ov.toDouble() / toks.size >= 0.6
+                }
+            }
+            if (!keptDone) missing += "Checked item: ${text.trim().take(60)}"
+        }
+
+        // 8. Substantive word retention ratio for non-trivial notes
+        val origWords = AUDIT_WORD_RE.findAll(AiDeepInsights.stripMarkdown(origWithoutUrls).lowercase())
+            .map { it.value }.filter { it !in AUDIT_STOP }.toSet()
+        val outWords = AUDIT_WORD_RE.findAll(AiDeepInsights.stripMarkdown(outWithoutUrls).lowercase())
+            .map { it.value }.filter { it !in AUDIT_STOP }.toSet()
+        if (origWords.size >= 12) {
+            totalChecks++
+            val kept = origWords.count { it in outWords }
+            if (kept.toDouble() / origWords.size < 0.80) {
+                val dropped = origWords.filter { it !in outWords }.take(5)
+                missing += "Words possibly dropped: ${dropped.joinToString(", ")}"
+            }
+        }
+
+        val uniqueMissing = missing.distinct()
+        return RestructureAudit(
+            passed = uniqueMissing.isEmpty(),
+            missingItems = uniqueMissing,
+            checkedCount = totalChecks,
+            preservedCount = (totalChecks - uniqueMissing.size).coerceAtLeast(0),
+        )
+    }
+
+    /** Builds a targeted fix prompt asking the AI to restore exact missing items without breaking clean structure. */
+    fun buildRestructureFixInput(
+        originalNoteText: String,
+        draft: PresetResult,
+        missingItems: List<String>,
+        style: String,
+    ): String = buildList {
+        add("ORIGINAL NOTE (source of truth — keep EVERY detail):")
+        add(originalNoteText)
+        add("")
+        add("PREVIOUS RESTRUCTURED DRAFT (keep this clean organisation, style: ${AiPreset.restructureGuidance(style)}):")
+        add(draft.asText())
+        add("")
+        add("MISSING DETAILS TO RESTORE (must ALL appear accurately in the fixed version):")
+        missingItems.forEach { add("- $it") }
+    }.joinToString("\n")
+
+    suspend fun runRestructureFix(
+        cfg: AiConfig,
+        originalNoteText: String,
+        draft: PresetResult,
+        missingItems: List<String>,
+        style: String,
+        allTags: List<String>,
+    ): PresetResult {
+        val sys = buildPrompt(
+            AiPreset.RESTRUCTURE,
+            "${AiPreset.restructureGuidance(style)}. Fix the previous draft by restoring every single item listed under MISSING DETAILS TO RESTORE without dropping anything else.",
+            allTags,
+        )
+        val userText = buildRestructureFixInput(originalNoteText, draft, missingItems, style)
+        val reply = AiProviders.callModel(cfg, sys, listOf(AiMessage.User(userText)), json = true)
         return parse(reply.text) ?: throw AiException("The AI sent back an empty answer. Try again.")
     }
 }

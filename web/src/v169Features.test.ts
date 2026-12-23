@@ -93,8 +93,8 @@ describe('v1.69.0 features: typography, in-note search, Deeper Insights web imag
     expect(buildDeepPrompt([], Date.now(), false)).not.toContain('"image_queries"')
     expect(buildFollowUpPrompt([], true, Date.now(), true)).toContain('"image_queries"')
 
-    const parsed = parseDeep('```json\n{"summary":"Test","image_queries":["Sony XM5","Sony XM5","Bose Ultra","Third ignored"]}\n```', [])
-    expect(parsed?.imageQueries).toEqual(['Sony XM5', 'Bose Ultra'])
+    const parsed = parseDeep('```json\n{"summary":"Test","image_queries":["Sony XM5","Sony XM5","Bose Ultra","Sennheiser M4","Fourth ignored"]}\n```', [])
+    expect(parsed?.imageQueries).toEqual(['Sony XM5', 'Bose Ultra', 'Sennheiser M4'])
 
     let usedEngine = ''
     const makeImg = (n: number): WebImageResult => ({

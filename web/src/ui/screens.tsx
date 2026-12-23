@@ -236,6 +236,19 @@ export function MergeNotesDialog({ noteIds, defaultTitle, onClose, onMerged }: {
   )
 }
 
+/** Case-insensitive multi-word AND matching across title, body, checklist items, and tag names. */
+export function matchesPickNotesQuery(n: Note, tagById: Map<string, { name: string }>, query: string): boolean {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return true
+  const hay = [
+    n.title,
+    n.body,
+    ...n.checklist.map((c) => c.text),
+    ...n.tagIds.map((tid) => tagById.get(tid)?.name ?? ''),
+  ].join('\n').toLowerCase()
+  return terms.every((t) => hay.includes(t))
+}
+
 export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const s = store.useStore((x) => x)
   const notes = store.displayNotes(s)
@@ -243,6 +256,7 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const [threshold, setThreshold] = useState(0.8)
   const [merging, setMerging] = useState<Suggestion | null>(null)
   const [pickedIds, setPickedIds] = useState<string[]>([])
+  const [pickQuery, setPickQuery] = useState('')
   const [pickFilter, setPickFilter] = useState<string>('all')
   const [pickSortAlpha, setPickSortAlpha] = useState(false)
   const [pickingMergeOpen, setPickingMergeOpen] = useState(false)
@@ -251,6 +265,12 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const settings = s.settings
   const stale = useMemo(() => staleNotes(notes, settings.autoArchiveMonths), [notes, settings.autoArchiveMonths])
   const activeMergeable = useMemo(() => notes.filter((n) => !n.isTrashed && !isPrivate(n)), [notes])
+  const tagById = useMemo(() => new Map(s.tags.map((t) => [t.id, t])), [s.tags])
+  const activeById = useMemo(() => new Map(activeMergeable.map((n) => [n.id, n])), [activeMergeable])
+  const validPickSet = useMemo(() => new Set(activeMergeable.map((n) => n.id)), [activeMergeable])
+  const cleanPickedIds = pickedIds.filter((id) => validPickSet.has(id))
+  const cleanPickedSet = useMemo(() => new Set(cleanPickedIds), [cleanPickedIds])
+  const effectivePickFilter = pickFilter === 'selected' && cleanPickedIds.length === 0 ? 'all' : pickFilter
   const topPickTags = useMemo(() => {
     const counts = new Map<string, number>()
     for (const n of activeMergeable) for (const tid of n.tagIds) counts.set(tid, (counts.get(tid) ?? 0) + 1)
@@ -262,19 +282,40 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
   }, [activeMergeable, s.tags])
   const filteredPickNotes = useMemo(() => {
     const list = activeMergeable.filter((n) => {
-      if (pickFilter === 'pinned') return n.isPinned
-      if (pickFilter === 'checklists') return n.noteType === 'CHECKLIST' || n.checklist.length > 0
-      if (pickFilter.startsWith('tag:')) return n.tagIds.includes(pickFilter.slice(4))
-      return true
+      const kindOk = effectivePickFilter === 'selected'
+        ? cleanPickedSet.has(n.id)
+        : effectivePickFilter === 'pinned'
+          ? n.isPinned
+          : effectivePickFilter === 'checklists'
+            ? (n.noteType === 'CHECKLIST' || n.checklist.length > 0)
+            : effectivePickFilter.startsWith('tag:')
+              ? n.tagIds.includes(effectivePickFilter.slice(4))
+              : true
+      return kindOk && matchesPickNotesQuery(n, tagById, pickQuery)
     })
     return [...list].sort((a, b) => (pickSortAlpha
       ? (a.title || a.body || '').toLowerCase().localeCompare((b.title || b.body || '').toLowerCase())
       : b.updatedAt - a.updatedAt))
-  }, [activeMergeable, pickFilter, pickSortAlpha])
-  const validPickSet = useMemo(() => new Set(activeMergeable.map((n) => n.id)), [activeMergeable])
-  const cleanPickedIds = pickedIds.filter((id) => validPickSet.has(id))
+  }, [activeMergeable, effectivePickFilter, pickSortAlpha, pickQuery, cleanPickedSet, tagById])
   const togglePicked = (id: string) => setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-  const tagById = useMemo(() => new Map(s.tags.map((t) => [t.id, t])), [s.tags])
+  const hasPickQueryOrFilter = pickQuery.trim().length > 0 || effectivePickFilter !== 'all'
+  const allVisiblePicked = filteredPickNotes.length > 0 && filteredPickNotes.every((n) => cleanPickedSet.has(n.id))
+  const toggleSelectVisibleMatches = () => {
+    const visibleIds = filteredPickNotes.map((n) => n.id)
+    if (allVisiblePicked) {
+      const visSet = new Set(visibleIds)
+      setPickedIds((prev) => prev.filter((id) => !visSet.has(id)))
+    } else {
+      setPickedIds((prev) => {
+        const next = [...prev]
+        const cur = new Set(prev)
+        for (const id of visibleIds) {
+          if (!cur.has(id)) { cur.add(id); next.push(id) }
+        }
+        return next
+      })
+    }
+  }
   const card = (n: Note, selected = false) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={selected} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />
   return (
     <div>
@@ -315,19 +356,77 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
         ))}
         {merging && <MergeNotesDialog noteIds={merging.notes.map((n) => n.id)} defaultTitle={merging.defaultTitle} onClose={() => setMerging(null)} onMerged={(id) => openNote(id)} />}
       </>) : (<>
-        <p className="page-sub">Tick any 2 or more notes below to merge them into one note — no keyword search required.</p>
+        <p className="page-sub">Tick any 2 or more notes below to merge — browse, filter, or run multiple keyword searches while keeping your picks.</p>
+        <div className="pick-merge-search-row">
+          <div className="pick-merge-search-box">
+            <Icon name="search" size={18} />
+            <input
+              type="search"
+              className="pick-merge-search-input"
+              value={pickQuery}
+              placeholder="Search notes to pick (title, text, checklist, tags)…"
+              aria-label="Search notes to pick for merging"
+              data-testid="pick-merge-search"
+              onChange={(e) => setPickQuery(e.target.value)}
+            />
+            {pickQuery && (
+              <button
+                type="button"
+                className="icon-btn sm"
+                aria-label="Clear search"
+                data-testid="pick-merge-search-clear"
+                onClick={() => setPickQuery('')}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            )}
+          </div>
+          {hasPickQueryOrFilter && filteredPickNotes.length > 0 && (
+            <button
+              type="button"
+              className="btn tonal sm"
+              data-testid="pick-merge-select-matches"
+              onClick={toggleSelectVisibleMatches}
+            >
+              {allVisiblePicked ? `Deselect matches (${filteredPickNotes.length})` : `Select all (${filteredPickNotes.length})`}
+            </button>
+          )}
+        </div>
         <div className="chips" style={{ marginBottom: 8 }}>
-          <button type="button" className={`chip${pickFilter === 'all' ? ' selected' : ''}`} data-testid="pick-merge-filter-all" onClick={() => setPickFilter('all')}>All ({activeMergeable.length})</button>
-          <button type="button" className={`chip${pickFilter === 'pinned' ? ' selected' : ''}`} data-testid="pick-merge-filter-pinned" onClick={() => setPickFilter(pickFilter === 'pinned' ? 'all' : 'pinned')}>Pinned</button>
-          <button type="button" className={`chip${pickFilter === 'checklists' ? ' selected' : ''}`} data-testid="pick-merge-filter-checklists" onClick={() => setPickFilter(pickFilter === 'checklists' ? 'all' : 'checklists')}>Checklists</button>
+          <button type="button" className={`chip${effectivePickFilter === 'all' ? ' selected' : ''}`} data-testid="pick-merge-filter-all" onClick={() => setPickFilter('all')}>All ({activeMergeable.length})</button>
+          {cleanPickedIds.length > 0 && (
+            <button type="button" className={`chip${effectivePickFilter === 'selected' ? ' selected' : ''}`} data-testid="pick-merge-filter-selected" onClick={() => setPickFilter(effectivePickFilter === 'selected' ? 'all' : 'selected')}>Selected ({cleanPickedIds.length})</button>
+          )}
+          <button type="button" className={`chip${effectivePickFilter === 'pinned' ? ' selected' : ''}`} data-testid="pick-merge-filter-pinned" onClick={() => setPickFilter(effectivePickFilter === 'pinned' ? 'all' : 'pinned')}>Pinned</button>
+          <button type="button" className={`chip${effectivePickFilter === 'checklists' ? ' selected' : ''}`} data-testid="pick-merge-filter-checklists" onClick={() => setPickFilter(effectivePickFilter === 'checklists' ? 'all' : 'checklists')}>Checklists</button>
           <button type="button" className={`chip${pickSortAlpha ? ' selected' : ''}`} data-testid="pick-merge-sort" onClick={() => setPickSortAlpha((v) => !v)}><Icon name="sort" size={16} />{pickSortAlpha ? 'A–Z' : 'Recent'}</button>
           {topPickTags.map((t) => {
             const key = `tag:${t.id}`
-            return <button key={t.id} type="button" className={`chip${pickFilter === key ? ' selected' : ''}`} onClick={() => setPickFilter(pickFilter === key ? 'all' : key)}>{t.name}</button>
+            return <button key={t.id} type="button" className={`chip${effectivePickFilter === key ? ' selected' : ''}`} onClick={() => setPickFilter(effectivePickFilter === key ? 'all' : key)}>{t.name}</button>
           })}
         </div>
+        {cleanPickedIds.length > 0 && (
+          <div className="pick-merge-selected-tray" data-testid="pick-merge-selected-tray" aria-label="Selected notes to merge">
+            {cleanPickedIds.map((id) => {
+              const title = activeById.get(id)?.title.trim() || 'Untitled'
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="chip selected pick-merge-sel-chip"
+                  data-testid={`pick-merge-selected-chip-${id}`}
+                  aria-label={`Remove ${title} from merge selection`}
+                  onClick={() => togglePicked(id)}
+                >
+                  <span>{title.length > 28 ? `${title.slice(0, 27)}…` : title}</span>
+                  <Icon name="close" size={14} />
+                </button>
+              )
+            })}
+          </div>
+        )}
         {filteredPickNotes.length === 0 ? (
-          <div className="panel" data-testid="pick-merge-empty"><p className="muted">{activeMergeable.length === 0 ? 'No notes available to merge.' : 'No notes match this filter.'}</p></div>
+          <div className="panel" data-testid="pick-merge-empty"><p className="muted">{activeMergeable.length === 0 ? 'No notes available to merge.' : pickQuery.trim() ? `No notes match “${pickQuery.trim()}”.` : 'No notes match this filter.'}</p></div>
         ) : (
           <div className="pick-merge-list" data-testid="pick-merge-list">
             {filteredPickNotes.map((n) => {

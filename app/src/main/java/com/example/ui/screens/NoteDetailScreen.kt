@@ -2833,7 +2833,10 @@ private fun NoteDetailContent(
                         if (edit.clearBody) bodyDraft = ""
                         edit.items?.let { items ->
                             val keep = if (edit.keepItems) checklistDraft else emptyList()
-                            checklistDraft = keep + items.mapIndexed { i, t -> ChecklistItemEntity(noteId = noteId, text = t, sortOrder = keep.size + i) }
+                            checklistDraft = keep + items.mapIndexed { i, raw ->
+                                val (cleanText, isChecked) = com.example.ai.AiPresets.parseChecklistLine(raw)
+                                ChecklistItemEntity(noteId = noteId, text = cleanText, isChecked = isChecked, sortOrder = keep.size + i)
+                            }
                             noteTypeDraft = NoteType.CHECKLIST
                         }
                         commitEdits(recordVersion = true, label = edit.label)
