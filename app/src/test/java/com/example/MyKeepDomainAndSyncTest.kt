@@ -156,6 +156,18 @@ private class FakeGoogleDriveApi : GoogleDriveApi {
         storedContent = buf.readUtf8()
         return Response.success(DriveFileItem(id = fileId, name = "mykeep_vault.json"))
     }
+
+    override suspend fun deleteFile(
+        bearerToken: String,
+        fileId: String,
+    ): Response<Unit> {
+        failWithCode?.let { return Response.error(it, "err".toResponseBody()) }
+        if (fileId == storedFileId) {
+            storedFileId = null
+            storedContent = null
+        }
+        return Response.success(Unit)
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)

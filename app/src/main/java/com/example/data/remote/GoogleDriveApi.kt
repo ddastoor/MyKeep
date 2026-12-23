@@ -12,6 +12,7 @@ import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.Multipart
@@ -91,6 +92,12 @@ interface GoogleDriveApi {
         @Query("uploadType") uploadType: String = "media",
         @Body content: RequestBody,
     ): Response<DriveFileItem>
+
+    @DELETE("drive/v3/files/{fileId}")
+    suspend fun deleteFile(
+        @Header("Authorization") bearerToken: String,
+        @Path("fileId") fileId: String,
+    ): Response<Unit>
 
     companion object {
         const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"

@@ -5,6 +5,8 @@
 import { useSyncExternalStore } from 'react'
 import { providerInfo, type AiConfig, type ProviderId } from './providers'
 import * as kdf from '../kdf'
+import { setGoogleImagesKey } from '../domain/webImages'
+import type { AiKeySyncPayload } from './keySync'
 
 const STORE_KEY = 'mykeep-ai-key-v1'
 const PREFS_KEY = 'mykeep-ai-prefs-v1'
@@ -85,7 +87,10 @@ export function needsReseal(sealed: SealedKey): boolean {
 interface Snapshot { sealed: SealedKey | null; unlocked: boolean; prefs: AiPrefs; hasBackup: boolean }
 let apiKey: string | null = null
 let backupKey: string | null = null
+/** Transient in-memory copy of the user's AI password while unlocked; cleared on lock/timeout/delete. Never stored. */
+let sessionPassphrase: string | null = null
 let lockTimer: ReturnType<typeof setTimeout> | null = null
+let onSyncableChange: (() => void) | null = null
 let snapshot: Snapshot = { sealed: readSealed(), unlocked: false, prefs: readPrefs(), hasBackup: readBackup() != null }
 const listeners = new Set<() => void>()
 
@@ -113,6 +118,7 @@ function syncFromStorage(changedKey: string | null) {
     if (keyChanged) {
       apiKey = null
       backupKey = null
+      sessionPassphrase = null
       if (lockTimer) clearTimeout(lockTimer)
       lockTimer = null
     }
@@ -120,6 +126,25 @@ function syncFromStorage(changedKey: string | null) {
     backupKey = null
   }
   emit()
+}
+
+export function setOnSyncableChange(fn: (() => void) | null) { onSyncableChange = fn }
+export function notifySyncableChange() { onSyncableChange?.() }
+export function getSessionPassphrase(): string | null { return apiKey != null ? sessionPassphrase : null }
+
+/** Returns the current unlocked AI key configuration for encrypted Drive sync, or null when locked. */
+export function snapshotForSync(): Omit<AiKeySyncPayload, 'v' | 'serperKey'> | null {
+  const sealed = readSealed()
+  if (!sealed || apiKey == null) return null
+  const prefs = readPrefs()
+  return {
+    provider: sealed.provider,
+    apiKey,
+    backupKey,
+    model: sealed.model || providerInfo(sealed.provider).defaultModel,
+    efforts: { ...prefs.efforts },
+    savedAt: sealed.savedAt || Date.now(),
+  }
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -150,6 +175,36 @@ export async function saveKey(provider: ProviderId, model: string, key: string, 
   localStorage.removeItem(BACKUP_KEY)
   backupKey = null
   apiKey = key.trim()
+  sessionPassphrase = password
+  armTimer()
+  emit()
+}
+
+/**
+ * Imports a decrypted cross-device AI key payload (from `mykeep_ai_key.enc.json`), sealing it
+ * locally with [passphrase] (Argon2id + AES-GCM) and leaving it unlocked in memory.
+ */
+export async function importFromSyncPayload(payload: AiKeySyncPayload, passphrase: string) {
+  const model = payload.model.trim() || providerInfo(payload.provider).defaultModel
+  const sealed = await seal(payload.apiKey.trim(), passphrase, payload.provider, model)
+  localStorage.setItem(STORE_KEY, JSON.stringify({ ...sealed, savedAt: payload.savedAt || sealed.savedAt }))
+  if (payload.backupKey?.trim()) {
+    const backup = await seal(payload.backupKey.trim(), passphrase, payload.provider, model)
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(backup))
+    backupKey = payload.backupKey.trim()
+  } else {
+    localStorage.removeItem(BACKUP_KEY)
+    backupKey = null
+  }
+  const curPrefs = readPrefs()
+  localStorage.setItem(PREFS_KEY, JSON.stringify({
+    ...curPrefs,
+    modelList: undefined,
+    efforts: { ...curPrefs.efforts, ...payload.efforts },
+  }))
+  if (payload.serperKey != null) setGoogleImagesKey(payload.serperKey)
+  apiKey = payload.apiKey.trim()
+  sessionPassphrase = passphrase
   armTimer()
   emit()
 }
@@ -169,6 +224,7 @@ export async function unlock(password: string): Promise<boolean> {
     } catch { /* the old copy still opens */ }
   }
   apiKey = key
+  sessionPassphrase = password
   const backup = readBackup()
   backupKey = backup ? await unseal(backup, password) : null
   armTimer()
@@ -185,8 +241,12 @@ export async function saveBackupKey(key: string, password: string): Promise<bool
   if (!sealed || (await unseal(sealed, password)) == null) return false
   const backup = await seal(key.trim(), password, sealed.provider, sealed.model)
   localStorage.setItem(BACKUP_KEY, JSON.stringify(backup))
-  if (apiKey != null) backupKey = key.trim()
+  if (apiKey != null) {
+    backupKey = key.trim()
+    sessionPassphrase = password
+  }
   emit()
+  notifySyncableChange()
   return true
 }
 
@@ -194,11 +254,13 @@ export function removeBackupKey() {
   localStorage.removeItem(BACKUP_KEY)
   backupKey = null
   emit()
+  notifySyncableChange()
 }
 
 export function lock() {
   apiKey = null
   backupKey = null
+  sessionPassphrase = null
   if (lockTimer) clearTimeout(lockTimer)
   lockTimer = null
   emit()
@@ -219,6 +281,7 @@ export function setModel(model: string) {
   if (next === sealed.model) return
   localStorage.setItem(STORE_KEY, JSON.stringify({ ...sealed, model: next }))
   emit()
+  notifySyncableChange()
 }
 
 export function updatePrefs(patch: Partial<AiPrefs>) {
@@ -240,6 +303,7 @@ export function setEffort(provider: ProviderId, model: string, effort: string) {
   if (effort) efforts[effortKey(provider, model)] = effort
   else delete efforts[effortKey(provider, model)]
   updatePrefs({ efforts })
+  notifySyncableChange()
 }
 /** Keeps the key's model list (from the provider) for the Model menu. */
 export function setModelList(provider: ProviderId, models: string[]) {
@@ -262,6 +326,8 @@ export function config(): AiConfig | null {
 /** For tests: forget the in-memory state. */
 export function resetForTests() {
   apiKey = null
+  backupKey = null
+  sessionPassphrase = null
   if (lockTimer) clearTimeout(lockTimer)
   lockTimer = null
   emit()

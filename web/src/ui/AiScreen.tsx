@@ -6,6 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createPortal } from 'react-dom'
 import * as store from '../store'
 import * as vault from '../ai/keyVault'
+import * as keySync from '../ai/keySync'
+import * as drive from '../sync/drive'
 import { AiUsageBadge, AiUsageSettings } from './AiUsageMeter'
 import { PROVIDERS, providerInfo, testKey, type AiImage, type AiMessage, type ProviderId } from '../ai/providers'
 import { journalQuestion, needsCompletion, runTurn, speakable, STARTER_PROMPTS } from '../ai/agent'
@@ -125,9 +127,11 @@ async function send(text: string, images: AiImage[], context: { noteId: string; 
 // ---------------- Screen ----------------
 export function AiScreen() {
   const ai = vault.useAiState()
+  const syncState = keySync.useAiKeySyncState()
   const [settings, setSettings] = useState(false)
   const [tools, setTools] = useState(false)
   if (!ai.sealed) return <AiSetup />
+  const newerRemote = keySync.hasNewerRemote(syncState, true) ? syncState.remoteEnvelope : null
   return (
     <div data-testid="ai-screen" className="ai-screen">
       <div className="row ai-head" style={{ alignItems: 'center', gap: 8 }}>
@@ -137,10 +141,129 @@ export function AiScreen() {
         {ai.unlocked && <button type="button" className="icon-btn" aria-label="Lock the AI key" title="Lock" data-testid="ai-lock" onClick={() => vault.lock()}><Icon name="lock" /></button>}
         <button type="button" className="icon-btn" aria-label="AI settings" title="AI settings" data-testid="ai-settings" onClick={() => setSettings(true)}><Icon name="settings" /></button>
       </div>
+      {newerRemote && <AiSyncUnlockCard envelope={newerRemote} mode="update" />}
       {ai.unlocked ? <AiChat /> : <AiUnlock />}
       {settings && <AiSettingsDialog onClose={() => setSettings(false)} />}
       {tools && <AiToolsDialog onClose={() => setTools(false)} />}
     </div>
+  )
+}
+
+/**
+ * Unlocks an end-to-end encrypted AI key pulled from Google Drive (`mykeep_ai_key.enc.json`),
+ * either on a fresh browser (`mode="import"`) or when another device uploaded a newer key (`mode="update"`).
+ */
+export function AiSyncUnlockCard({
+  envelope,
+  mode,
+  compact = false,
+  onDone,
+}: {
+  envelope: keySync.AiKeySyncEnvelope
+  mode: 'import' | 'update'
+  compact?: boolean
+  onDone?: () => void
+}) {
+  const [pw, setPw] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const pInfo = providerInfo(envelope.provider)
+  const when = new Date(envelope.updatedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  const sourceLine = envelope.updatedBy ? `${pInfo.name} · synced from ${envelope.updatedBy} (${when})` : `${pInfo.name} · synced ${when}`
+
+  const submit = async () => {
+    if (!pw || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const payload = await keySync.openSyncEnvelope(envelope, pw)
+      if (!payload) {
+        setError('Wrong AI sync passphrase. Try again, or set up your key again to overwrite the synced copy.')
+        return
+      }
+      await vault.importFromSyncPayload(payload, pw)
+      keySync.markImportedRemote(envelope)
+      setPw('')
+      store.toast(mode === 'import' ? `${pInfo.name} key unlocked and synced to this browser` : `Updated ${pInfo.name} key from Google Drive`)
+      onDone?.()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeRemote = async () => {
+    setConfirmRemove(false)
+    const r = await drive.deleteSyncedAiKeyFromDrive()
+    if (r.ok) store.toast(r.queued ? 'Queued removal of synced AI key from Google Drive' : 'Synced AI key removed from Google Drive')
+    else store.toast(r.error || "Couldn't remove synced AI key")
+  }
+
+  return (
+    <form
+      className={compact ? '' : 'panel'}
+      style={{ marginBottom: compact ? 8 : 16 }}
+      data-testid={mode === 'import' ? 'ai-sync-import' : 'ai-sync-update-banner'}
+      onSubmit={(e) => { e.preventDefault(); void submit() }}
+    >
+      <div className="row" style={{ alignItems: 'center', gap: 6, marginBottom: 4 }}>
+        <Icon name="cloud_done" size={18} />
+        <strong>{mode === 'import' ? 'Unlock your synced AI key' : 'Newer synced AI key available'}</strong>
+      </div>
+      <p className="muted small" style={{ margin: '0 0 10px' }}>
+        {sourceLine}. Enter your AI sync passphrase to decrypt and {mode === 'import' ? 'enable AI on this browser' : 'apply the updated key'}.
+      </p>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input
+          className="input"
+          type="password"
+          style={{ flex: '1 1 200px' }}
+          placeholder="AI sync passphrase"
+          aria-label="AI sync passphrase"
+          autoComplete="current-password"
+          value={pw}
+          onChange={(e) => { setPw(e.target.value); setError('') }}
+          data-testid={mode === 'import' ? 'ai-sync-import-password' : 'ai-sync-update-password'}
+        />
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={!pw || busy}
+          data-testid={mode === 'import' ? 'ai-sync-import-submit' : 'ai-sync-update-submit'}
+        >
+          {busy ? 'Unlocking…' : mode === 'import' ? 'Unlock & import' : 'Unlock & apply'}
+        </button>
+        {mode === 'update' && (
+          <button
+            type="button"
+            className="btn text"
+            data-testid="ai-sync-update-dismiss"
+            onClick={() => keySync.dismissRemoteEnvelope(envelope.updatedAt)}
+          >
+            Dismiss
+          </button>
+        )}
+      </div>
+      {error && <p className="error-text small" role="alert" style={{ margin: '8px 0 0' }}>{error}</p>}
+      {mode === 'import' && (
+        <div className="row" style={{ marginTop: 8, justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          <span className="muted small">End-to-end encrypted (Argon2id + AES-256-GCM) in your Google Drive AppData.</span>
+          <button type="button" className="btn text sm" data-testid="ai-sync-import-delete" onClick={() => setConfirmRemove(true)}>
+            Forgot passphrase? Delete synced copy
+          </button>
+        </div>
+      )}
+      {confirmRemove && (
+        <ConfirmDialog
+          title="Delete synced AI key from Google Drive?"
+          message="This removes the encrypted AI key file from Google Drive. Devices that already have a local key aren't affected, and you can paste your API key below to set up a new passphrase."
+          confirmLabel="Delete from Drive"
+          danger
+          onConfirm={() => void removeRemote()}
+          onClose={() => setConfirmRemove(false)}
+        />
+      )}
+    </form>
   )
 }
 
@@ -171,6 +294,7 @@ export function AiUnlock({ compact }: { compact?: boolean }) {
 
 // ---------------- Setup ----------------
 export function AiSetup({ onDone }: { onDone?: () => void }) {
+  const syncState = keySync.useAiKeySyncState()
   const [provider, setProvider] = useState<ProviderId>('gemini')
   const info = providerInfo(provider)
   const [key, setKey] = useState('')
@@ -178,6 +302,7 @@ export function AiSetup({ onDone }: { onDone?: () => void }) {
   const [models, setModels] = useState<string[]>([])
   const [pw, setPw] = useState('')
   const [pw2, setPw2] = useState('')
+  const [syncOptIn, setSyncOptIn] = useState(() => syncState.syncEnabled)
   const [test, setTest] = useState<null | { ok: boolean; text: string }>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => { setModel(providerInfo(provider).defaultModel); setModels([]); setTest(null) }, [provider])
@@ -192,23 +317,43 @@ export function AiSetup({ onDone }: { onDone?: () => void }) {
     } else setTest({ ok: false, text: r.reason })
     return r.ok
   }
-  const pwError = pw && pw.length < 6 ? 'Use at least 6 characters.' : pw2 && pw !== pw2 ? "The passwords don't match." : ''
-  const canSave = key.trim().length > 10 && pw.length >= 6 && pw === pw2 && !busy
+  const minPw = syncOptIn ? keySync.MIN_SYNC_PASSPHRASE : 6
+  const pwError = pw && pw.length < minPw
+    ? `Use at least ${minPw} characters${syncOptIn ? ' when syncing across devices' : ''}.`
+    : pw2 && pw !== pw2
+      ? "The passwords don't match."
+      : ''
+  const canSave = key.trim().length > 10 && pw.length >= minPw && pw === pw2 && !busy
   const save = async () => {
     if (!test?.ok && !(await runTest())) return
     await vault.saveKey(provider, model, key, pw)
     if (models.length) vault.setModelList(provider, models)
+    let toastMsg = 'AI key saved and locked with your password'
+    if (syncOptIn) {
+      const r = await drive.uploadCurrentAiKey(pw)
+      toastMsg = r.ok
+        ? (r.queued ? 'AI key saved — encrypted copy queued for next Google Drive sync' : 'AI key saved and synced (end-to-end encrypted)')
+        : `AI key saved locally (sync failed: ${r.error})`
+    }
     setKey(''); setPw(''); setPw2('')
-    store.toast('AI key saved and locked with your password')
+    store.toast(toastMsg)
     onDone?.()
   }
+
+  const importable = !onDone && keySync.hasImportableRemote(syncState, false) ? syncState.remoteEnvelope : null
 
   return (
     <div data-testid="ai-setup" style={{ maxWidth: 640 }}>
       {!onDone && <>
-        <h1 className="page-title">Add an AI key</h1>
+        <h1 className="page-title">{importable ? 'AI assistant' : 'Add an AI key'}</h1>
         <p className="page-sub muted">MyKeep's AI features are optional. Bring your own key from Google, OpenAI or Anthropic and you get an assistant that understands requests in any language: it finds notes, answers questions about them, writes lists, sets reminders, tags and tidies up. Inside a note, ✨ summarises, translates, fixes grammar, pulls out to-dos and reads text from photos.</p>
       </>}
+      {importable && (
+        <>
+          <AiSyncUnlockCard envelope={importable} mode="import" onDone={onDone} />
+          <p className="muted small" style={{ margin: '0 0 10px' }}>Or add a different key below:</p>
+        </>
+      )}
       <form className="panel" onSubmit={(e) => { e.preventDefault(); if (canSave) void save() }}>
         <label className="field"><span>Service</span>
           <select className="input" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)} data-testid="ai-provider">
@@ -233,9 +378,18 @@ export function AiSetup({ onDone }: { onDone?: () => void }) {
           {test && <span className={test.ok ? '' : 'error-text'} role="status" data-testid="ai-test-result">{test.ok ? '✓ ' : ''}{test.text}</span>}
         </div>
         <h3 className="section-label">Protect the key</h3>
-        <p className="muted" style={{ marginTop: 0, fontSize: 14 }}>The key is encrypted with this password and kept only in this browser. It's never synced, backed up or exported, and it locks itself after a while without use. On your phone, MyKeep uses your fingerprint or screen lock instead.</p>
+        <p className="muted" style={{ marginTop: 0, fontSize: 14 }}>The key is encrypted with this password (Argon2id + AES-256-GCM) and locks itself after a while without use. By default it stays only in this browser. On your phone, MyKeep uses your fingerprint or screen lock.</p>
         <label className="field"><span>AI password</span><input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="ai-new-password" /></label>
         <label className="field"><span>Repeat it</span><input className="input" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} data-testid="ai-new-password2" /></label>
+        <label className="row" style={{ gap: 8, alignItems: 'flex-start', margin: '10px 0 4px', cursor: 'pointer' }}>
+          <input type="checkbox" checked={syncOptIn} onChange={(e) => setSyncOptIn(e.target.checked)} data-testid="ai-sync-optin" style={{ marginTop: 3 }} />
+          <span style={{ fontSize: 14 }}>
+            <strong>Sync AI key across my devices (end-to-end encrypted)</strong>
+            <span className="muted small" style={{ display: 'block', marginTop: 2 }}>
+              Optional. Encrypts your AI key, backup key, model, effort settings &amp; Google Images key with this password (8+ chars) into a separate file in your private Google Drive AppData folder — never in notes or exports.
+            </span>
+          </span>
+        </label>
         {pwError && <p className="error-text">{pwError}</p>}
         {provider === 'gemini' && (
           <p className="notice" style={{ fontSize: 13 }}><Icon name="info" size={16} /> With a free Gemini key, Google may use what you send to improve its products. Use a paid (billing-enabled) key if your notes are sensitive. Locked notes are never sent.</p>
@@ -250,13 +404,126 @@ export function AiSetup({ onDone }: { onDone?: () => void }) {
 }
 
 // ---------------- Settings ----------------
+function AiKeySyncSettingsSection() {
+  const ai = vault.useAiState()
+  const syncState = keySync.useAiKeySyncState()
+  const [askPass, setAskPass] = useState(false)
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [confirmRemoveDrive, setConfirmRemoveDrive] = useState(false)
+
+  const newerRemote = keySync.hasNewerRemote(syncState, true) ? syncState.remoteEnvelope : null
+  const sessionPw = vault.getSessionPassphrase()
+  const canQuickPush = ai.unlocked && sessionPw != null && sessionPw.length >= keySync.MIN_SYNC_PASSPHRASE
+
+  const pushWithPass = async (pass: string) => {
+    setBusy(true)
+    setErr('')
+    const r = await drive.uploadCurrentAiKey(pass)
+    setBusy(false)
+    if (!r.ok) { setErr(r.error || "Couldn't encrypt AI key for sync."); return }
+    setAskPass(false); setPw(''); setPw2('')
+    store.toast(r.queued ? 'Encrypted AI key queued — will upload on next Google Drive sync' : 'Synced encrypted AI key to Google Drive')
+  }
+
+  const handleEnableOrPush = () => {
+    setErr('')
+    if (!ai.unlocked) { setErr('Unlock your AI key first, then enable encrypted sync.'); return }
+    if (canQuickPush) void pushWithPass(sessionPw!)
+    else setAskPass(true)
+  }
+
+  const removeFromDrive = async () => {
+    setConfirmRemoveDrive(false)
+    setBusy(true)
+    const r = await drive.deleteSyncedAiKeyFromDrive()
+    setBusy(false)
+    if (r.ok) store.toast(r.queued ? 'Queued removal of synced AI key from Google Drive' : 'Turned off sync and removed AI key from Google Drive')
+    else setErr(r.error || "Couldn't remove synced key from Google Drive.")
+  }
+
+  const statusText = syncState.pendingDeleteRemote
+    ? 'Queued removal from Google Drive on your next sync.'
+    : syncState.syncEnabled
+      ? syncState.pendingUpload
+        ? 'On · encrypted update queued (will upload on your next Google Drive sync).'
+        : syncState.lastSyncedAt > 0
+          ? `On · end-to-end encrypted in Google Drive (synced ${new Date(syncState.lastSyncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}).`
+          : 'On · end-to-end encrypted in Google Drive.'
+      : 'Off · kept in this browser only.'
+
+  return (
+    <div style={{ margin: '12px 0' }} data-testid="ai-sync-settings">
+      <h3 className="section-label">Encrypted AI key sync</h3>
+      <p className="muted small" style={{ marginTop: 0 }}>{statusText}</p>
+      {newerRemote && <AiSyncUnlockCard envelope={newerRemote} mode="update" compact />}
+      {!askPass ? (
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {!syncState.syncEnabled ? (
+            <button type="button" className="btn tonal sm" disabled={busy} data-testid="ai-sync-enable" onClick={handleEnableOrPush}>
+              <Icon name="cloud_upload" size={16} />{busy ? 'Syncing…' : 'Enable encrypted sync'}
+            </button>
+          ) : (
+            <>
+              <button type="button" className="btn sm" disabled={busy} data-testid="ai-sync-push" onClick={handleEnableOrPush}>
+                <Icon name="sync" size={16} />{busy ? 'Syncing…' : 'Push latest to Drive'}
+              </button>
+              <button type="button" className="btn text sm" disabled={busy} data-testid="ai-sync-remove-drive" onClick={() => setConfirmRemoveDrive(true)}>
+                Turn off &amp; remove from Drive
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="panel" style={{ marginTop: 8, padding: 12 }}>
+          <p className="muted small" style={{ marginTop: 0 }}>Choose an AI sync passphrase (at least {keySync.MIN_SYNC_PASSPHRASE} characters) to encrypt your key, backup key, model, effort settings &amp; Google Images key before uploading to Google Drive.</p>
+          <label className="field"><span>AI sync passphrase</span>
+            <input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => { setPw(e.target.value); setErr('') }} data-testid="ai-sync-passphrase" />
+          </label>
+          <label className="field"><span>Repeat passphrase</span>
+            <input className="input" type="password" autoComplete="new-password" value={pw2} onChange={(e) => { setPw2(e.target.value); setErr('') }} data-testid="ai-sync-passphrase2" />
+          </label>
+          <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+            <button type="button" className="btn text sm" onClick={() => { setAskPass(false); setPw(''); setPw2(''); setErr('') }}>Cancel</button>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={busy || pw.length < keySync.MIN_SYNC_PASSPHRASE || pw !== pw2}
+              data-testid="ai-sync-passphrase-confirm"
+              onClick={() => void pushWithPass(pw)}
+            >
+              {busy ? 'Encrypting…' : 'Encrypt & sync'}
+            </button>
+          </div>
+        </div>
+      )}
+      {err && <p className="error-text small" role="alert">{err}</p>}
+      {confirmRemoveDrive && (
+        <ConfirmDialog
+          title="Turn off AI key sync?"
+          message="This removes the encrypted AI key file from Google Drive. Your AI key stays saved on this browser."
+          confirmLabel="Turn off & remove"
+          danger
+          onConfirm={() => void removeFromDrive()}
+          onClose={() => setConfirmRemoveDrive(false)}
+        />
+      )}
+    </div>
+  )
+}
+
 function AiSettingsDialog({ onClose }: { onClose: () => void }) {
   const ai = vault.useAiState()
+  const syncState = keySync.useAiKeySyncState()
   const [replace, setReplace] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteFromDrive, setDeleteFromDrive] = useState(false)
   const [model, setModel] = useState(ai.sealed?.model ?? '')
   if (!ai.sealed) return null
   const info = providerInfo(ai.sealed.provider)
+  const hasCloudCopy = syncState.syncEnabled || syncState.remoteEnvelope != null
   if (replace) return <Dialog title="Change AI key" onClose={onClose} wide><AiSetup onDone={onClose} /></Dialog>
   return (
     <Dialog title="AI settings" onClose={onClose} testId="ai-settings-dialog" footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
@@ -265,7 +532,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
       <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
         <button type="button" className="btn" onClick={() => setReplace(true)} data-testid="ai-change-key">Change key</button>
         {ai.unlocked && <button type="button" className="btn" onClick={() => vault.lock()}>Lock now</button>}
-        <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)} data-testid="ai-delete-key">Delete key</button>
+        <button type="button" className="btn danger" onClick={() => { setDeleteFromDrive(false); setConfirmDelete(true) }} data-testid="ai-delete-key">Delete key</button>
       </div>
       <ModelPicker provider={ai.sealed.provider} model={model} onChange={(m) => { setModel(m); vault.setModel(m) }} />
       <EffortField provider={ai.sealed.provider} model={model.trim() || info.defaultModel} />
@@ -274,6 +541,7 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
           {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`} without use</option>)}
         </select>
       </label>
+      <AiKeySyncSettingsSection />
       <AiUsageSettings provider={ai.sealed.provider} />
       <BackupKeyField provider={ai.sealed.provider} />
       {ai.prefs.savedPrompts.length > 0 && <>
@@ -284,8 +552,65 @@ function AiSettingsDialog({ onClose }: { onClose: () => void }) {
       </>}
       <WishList />
       <p className="muted" style={{ fontSize: 13 }}>Locked notes are never sent to the AI. Other notes are sent only when you ask the assistant something, and only the parts it needs.</p>
-      {confirmDelete && <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
-        onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />}
+      {confirmDelete && (
+        hasCloudCopy ? (
+          <Dialog
+            title="Delete the AI key?"
+            onClose={() => setConfirmDelete(false)}
+            testId="ai-delete-dialog"
+            footer={
+              <>
+                <button type="button" className="btn text" onClick={() => setConfirmDelete(false)}>Cancel</button>
+                <button
+                  type="button"
+                  className="btn danger"
+                  data-testid="ai-delete-confirm"
+                  onClick={async () => {
+                    vault.deleteKey()
+                    clearChat()
+                    if (deleteFromDrive) {
+                      const r = await drive.deleteSyncedAiKeyFromDrive()
+                      store.toast(r.queued ? 'AI key deleted locally; Drive removal queued' : 'AI key deleted from this browser and Google Drive')
+                    } else {
+                      keySync.disableSyncLocal()
+                      store.toast('AI key removed from this browser only (encrypted Google Drive copy kept)')
+                    }
+                    setConfirmDelete(false)
+                    onClose()
+                  }}
+                >
+                  Delete
+                </button>
+              </>
+            }
+          >
+            <p style={{ marginTop: 0 }}>Choose where to remove your AI key. Your notes aren&apos;t affected.</p>
+            <div className="chips" style={{ flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`chip${!deleteFromDrive ? ' selected' : ''}`}
+                aria-pressed={!deleteFromDrive}
+                data-testid="ai-delete-local-only"
+                onClick={() => setDeleteFromDrive(false)}
+              >
+                This device only
+              </button>
+              <button
+                type="button"
+                className={`chip${deleteFromDrive ? ' selected' : ''}`}
+                aria-pressed={deleteFromDrive}
+                data-testid="ai-delete-include-drive"
+                onClick={() => setDeleteFromDrive(true)}
+              >
+                This device &amp; Google Drive
+              </button>
+            </div>
+          </Dialog>
+        ) : (
+          <ConfirmDialog title="Delete the AI key?" message="AI features will be hidden until you add a key again. Your notes aren't affected." confirmLabel="Delete" danger
+            onConfirm={() => { vault.deleteKey(); clearChat(); store.toast('AI key deleted'); onClose() }} onClose={() => setConfirmDelete(false)} />
+        )
+      )}
     </Dialog>
   )
 }
@@ -439,7 +764,9 @@ function AiChat() {
   const cameraInput = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [c.entries.length, c.busy, c.pending])
+  useEffect(() => {
+    if (c.entries.length || c.busy || c.pending) end.current?.scrollIntoView({ block: 'end' })
+  }, [c.entries.length, c.busy, c.pending])
   const dictation = useDictation(text, setText)
   const closeLibraryEditor = useCallback(() => setEditLibrary(false), [])
   const voice = useVoiceMode(setText, context)

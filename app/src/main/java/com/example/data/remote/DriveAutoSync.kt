@@ -214,6 +214,7 @@ class DriveSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
             preferencesRepository = prefs,
             attachmentsDir = File(applicationContext.filesDir, "attachments"),
             promptLibrary = com.example.ai.PromptLibraryStore.get(applicationContext),
+            aiKeys = com.example.ai.AiKeyStore.get(applicationContext),
         )
         manager.setSignedInAccount(email)
         // Google wants the user to sign in again: only the app can show that, so stop here.

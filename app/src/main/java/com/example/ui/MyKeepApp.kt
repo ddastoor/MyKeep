@@ -1059,6 +1059,11 @@ fun MyKeepApp(
                                     unlocked = vaultSession.unlocked,
                                     unlock = viewModel::verifyAndUnlockVault,
                                 ),
+                                syncActions = com.example.ai.AiSyncActions(
+                                    onPushSyncedKey = viewModel::pushSyncedAiKey,
+                                    onDeleteRemoteKey = viewModel::deleteSyncedAiKeyFromDrive,
+                                    onApplySerperKey = viewModel::applySyncedSerperKey,
+                                ),
                             )
                         }
                         composable(

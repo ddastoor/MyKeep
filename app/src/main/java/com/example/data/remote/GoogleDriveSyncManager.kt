@@ -203,6 +203,8 @@ class GoogleDriveSyncManager(
     private val attachmentsDir: File? = null,
     /** The AI prompt library, which travels in the same bundle; null leaves it out of sync. */
     private val promptLibrary: com.example.ai.PromptLibraryStore? = null,
+    /** Optional AI key store for opt-in end-to-end encrypted AI key sync (`mykeep_ai_key.enc.json`). */
+    private val aiKeys: com.example.ai.AiKeyStore? = null,
 ) {
     private val moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -573,6 +575,9 @@ class GoogleDriveSyncManager(
                 // Images and voice notes go AFTER marking notes Synced, with a bounded per-cycle
                 // budget so slow cellular media transfers never leave the UI stuck on "Syncing…".
                 if (synced is DriveSyncStatus.Synced) {
+                    // Sync the separate opt-in encrypted AI key envelope (isolated so errors never fail note sync).
+                    runCatching { withTimeoutOrNull(20_000L) { syncAiKeyFileInternal(authHeader) } }
+
                     val mediaCompleted = withTimeoutOrNull(mediaSyncTimeoutMs) {
                         syncMediaFiles(authHeader)
                         true
@@ -929,6 +934,74 @@ class GoogleDriveSyncManager(
     /** Where a synced media file is saved on this device. */
     private fun mediaFileFor(attachmentId: String, mimeType: String): File? =
         attachmentsDir?.let { File(it, "sync_${attachmentId}.${extensionFor(mimeType)}") }
+
+    /**
+     * Syncs the separate opt-in end-to-end encrypted AI key file (`mykeep_ai_key.enc.json`) in
+     * Google Drive `appDataFolder`. Returns true if Drive was reached and the sync completed.
+     */
+    suspend fun syncAiKeyFile(accessToken: String? = cachedAccessToken): Boolean =
+        syncMutex.withLock {
+            val token = accessToken?.takeIf { it.isNotBlank() } ?: return@withLock false
+            withContext(Dispatchers.IO) {
+                runCatching { syncAiKeyFileInternal("Bearer $token") }.getOrDefault(false)
+            }
+        }
+
+    private suspend fun syncAiKeyFileInternal(authHeader: String): Boolean {
+        val store = aiKeys ?: return false
+        val fileName = com.example.ai.AiKeySyncCrypto.DRIVE_FILE_NAME
+        val listResp = driveApi.listFiles(
+            bearerToken = authHeader,
+            query = "name = '$fileName' and trashed = false",
+        )
+        if (!listResp.isSuccessful) return false
+        val files = listResp.body()?.files.orEmpty()
+        val state = store.state.value
+
+        if (state.pendingRemoteDelete) {
+            files.forEach { f ->
+                val delResp = driveApi.deleteFile(bearerToken = authHeader, fileId = f.id)
+                if (!delResp.isSuccessful && delResp.code() != 404) return false
+            }
+            store.markRemoteDeleted()
+            return true
+        }
+
+        val primary = files.firstOrNull()
+        val remoteEnv = if (primary != null) {
+            val dl = driveApi.downloadFile(bearerToken = authHeader, fileId = primary.id)
+            if (dl.isSuccessful) com.example.ai.AiKeySyncEnvelope.fromJsonString(dl.body()?.string()) else null
+        } else null
+
+        val pending = state.pendingSyncUpload
+        if (pending != null) {
+            if (remoteEnv == null || pending.updatedAt >= remoteEnv.updatedAt) {
+                val json = pending.toJsonString()
+                val ok = if (primary != null) {
+                    driveApi.updateFileMedia(
+                        bearerToken = authHeader,
+                        fileId = primary.id,
+                        content = json.toRequestBody("application/json; charset=utf-8".toMediaType()),
+                    ).isSuccessful
+                } else {
+                    val meta = """{"name":"$fileName","parents":["appDataFolder"]}"""
+                    driveApi.createMultipartFile(
+                        bearerToken = authHeader,
+                        metadata = GoogleDriveApi.jsonPart("metadata", meta),
+                        media = GoogleDriveApi.jsonPart("file", json),
+                    ).isSuccessful
+                }
+                if (ok) store.markSyncUploaded(pending)
+                return ok
+            }
+            // A newer envelope arrived from another device: surface it without silently overwriting.
+            store.setRemoteSyncEnvelope(remoteEnv)
+            return true
+        }
+
+        store.setRemoteSyncEnvelope(remoteEnv)
+        return true
+    }
 
     /**
      * Images, drawings, voice notes and videos travel as their own appDataFolder files named

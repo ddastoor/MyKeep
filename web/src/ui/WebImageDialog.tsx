@@ -325,7 +325,7 @@ export function WebImageDialog({
         <div className="panel" style={{ padding: 12, marginBottom: 10 }} data-testid="web-image-key-panel">
           <p className="small" style={{ margin: '0 0 6px' }}>
             <strong>Real Google Images search (optional):</strong> Get a free API key at{' '}
-            <a href="https://serper.dev" target="_blank" rel="noopener noreferrer">serper.dev</a> (2,500 free searches, no credit card). Saved on this device only — never synced to Drive.
+            <a href="https://serper.dev" target="_blank" rel="noopener noreferrer">serper.dev</a> (2,500 free searches, no credit card). Saved on this device (also travels encrypted if you turn on AI key sync).
           </p>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input
@@ -346,6 +346,7 @@ export function WebImageDialog({
               onClick={() => {
                 const clean = keyDraft.trim()
                 setGoogleImagesKey(clean)
+                void import('../ai/keyVault').then((m) => m.notifySyncableChange())
                 setSavedKey(clean)
                 setEngine('google')
                 setShowKeySetup(false)
@@ -362,6 +363,7 @@ export function WebImageDialog({
                 data-testid="web-image-key-clear"
                 onClick={() => {
                   clearGoogleImagesKey()
+                  void import('../ai/keyVault').then((m) => m.notifySyncableChange())
                   setSavedKey('')
                   setKeyDraft('')
                   setEngine('free')

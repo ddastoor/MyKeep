@@ -2447,6 +2447,11 @@ private fun NoteDetailContent(
                                 onOpenAiAssistant()
                             }
                         } else null,
+                        syncActions = com.example.ai.AiSyncActions(
+                            onPushSyncedKey = viewModel::pushSyncedAiKey,
+                            onDeleteRemoteKey = viewModel::deleteSyncedAiKeyFromDrive,
+                            onApplySerperKey = viewModel::applySyncedSerperKey,
+                        ),
                     )
                 },
             )

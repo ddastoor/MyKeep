@@ -4,31 +4,30 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.72.1** (Web `Suggested merges` & `Duplicates` card checkbox
-selection fix, Android & Web Insights no-AI-key setup prompt, and Web cross-tab AI key `storage`
-sync, building on v1.72.0 zero-duplicate Deeper Insights + `+ More insights`, lossless AI
-`Restructure note`, and multi-search `Pick notes`:
-- **Web `Suggested merges` & `Duplicates` checkboxes** (`web/src/ui/screens.tsx`,
-  `web/src/ui/NoteCard.tsx`, `web/src/styles.css`): wired real per-suggestion exclusion state
-  (`excludedBySuggestion`) so clicking any card's checkbox unticks/re-ticks individual notes in
-  `Suggested merges` (bringing Web to 1:1 parity with Android's `MergeSuggestionsList`), keeps
-  checkboxes always visible with non-overlapping title padding, dims unticked cards, updates
-  counts (`3 of 4 selected`) & button (`Merge 3 notes…` / `Pick 2 or more`), merges only ticked
-  notes, and wired `Duplicates` tab checkboxes (`keepByGroup`) to pick which copy to keep;
-- **Insights AI-key setup prompt (Android & Web)** (`AiDeepInsightsUi.kt`, `NoteDetailScreen.kt`,
-  `web/src/ui/insights.tsx`, `web/src/ui/NoteEditor.tsx`): shows a subtle `deep_insights_setup` /
-  `deep-insights-setup` prompt with a 1-tap `Add an AI key` button inside an expanded note's
-  Insights panel when no AI key is configured on that device (for non-private notes), while keeping
-  the top-bar `✨` button and active `deep_insights` panel hidden until configured;
-- **Web cross-tab AI key sync** (`web/src/ai/keyVault.ts`): listens to `window` `storage` events
-  for `mykeep-ai-key-v1`, backup key, prefs, and `localStorage.clear()` so all open tabs update
-  immediately (keeping unlocked sessions alive on model-only edits, and locking immediately if key
-  ciphertext changes or is removed);
-zero Room DB / Google Drive sync schema changes; builds on v1.72.0 zero-duplicate Deeper Insights
-+ `+ More insights` / lossless AI `Restructure note` / multi-search `Pick notes`, v1.71.0 web image
-preview lightbox, v1.70.0 full-screen pull-to-sync, and v1.69.x features; full headless Android
-(529 tests across 56 suites) + Wear + Web Vitest (349 tests across 37 files) + Playwright (424
-passed across 6 viewports including WCAG 2.1 AA) verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.73.0** (Opt-In End-to-End Encrypted AI Key Sync across Android
+& Web via dedicated Google Drive `appDataFolder` file `mykeep_ai_key.enc.json`, plus mobile empty-chat
+scroll fix, building on v1.72.1 Web `Suggested merges` checkboxes / Insights AI-key prompt / cross-tab
+sync and v1.72.0 zero-duplicate Deeper Insights / lossless AI `Restructure note` / multi-search `Pick notes`:
+- **Cross-platform zero-knowledge AI key sync core** (`testdata/ai-key-sync-vector.json`,
+  `app/src/main/java/com/example/ai/AiKeySyncCrypto.kt`, `web/src/ai/keySync.ts`): seals main AI API
+  key, optional backup key, provider, model, per-model thinking effort map, optional Google Images
+  (`serper.dev`) key, and `savedAt` using MyKeep's shared Argon2id (`m=19456 KiB, t=2, p=1`) +
+  256-bit AES-GCM (`mkv1:`), rejecting non-Argon2id KDFs, unsealed plaintext, unknown providers, and
+  outer/inner provider mismatches; strictly opt-in (off by default) and completely isolated from
+  `mykeep_vault.json`, Room DB (stays v9), IndexedDB note stores, exports, and scheduled backups;
+- **Android & Web Drive sync + lifecycle UI** (`AiKeyStore.kt`, `GoogleDriveApi.kt`,
+  `GoogleDriveSyncManager.kt`, `MyKeepViewModel.kt`, `AiAssistantScreen.kt`, `AiDeepInsightsUi.kt`,
+  `NoteDetailScreen.kt`, `MyKeepApp.kt`, `web/src/ai/keyVault.ts`, `web/src/sync/drive.ts`,
+  `web/src/ui/AiScreen.tsx`, `web/src/ui/insights.tsx`, `web/src/ui/WebImageDialog.tsx`): fresh
+  devices auto-detect `mykeep_ai_key.enc.json` on Drive sync and show 1-step `Unlock your synced AI
+  key` on `#/ai` and inline inside note Insights (re-sealing into Android Keystore on phone); already
+  configured devices display a non-intrusive `Newer synced AI key available` banner without silently
+  overwriting local keys; Delete AI key dialog defaults to `This device only` vs `This device & Google
+  Drive`, plus standalone `Turn off & remove from Drive` in AI Settings; Web automatically re-seals
+  model/effort/backup/Serper changes while unlocked and guards empty-chat auto-scroll on mobile;
+zero Room DB / Google Drive notes-bundle schema changes; full headless Android (534 tests across 57
+suites) + Wear + Web Vitest (353 tests across 38 files) + Playwright (436 passed across 6 viewports
+including WCAG 2.1 AA) verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

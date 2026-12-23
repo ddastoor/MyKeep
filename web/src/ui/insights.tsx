@@ -17,6 +17,7 @@ import { QrPhotoSection } from './attachmentsExtra'
 import { Dialog, copyText, formatWhen, freshNotes, go, openNote } from './common'
 import { WebImageLightbox, WebImageThumb } from './WebImageLightbox'
 import * as vault from '../ai/keyVault'
+import * as keySync from '../ai/keySync'
 import { type WebImageResult } from '../domain/webImages'
 import * as deep from '../ai/deepInsights'
 import { providerInfo } from '../ai/providers'
@@ -512,8 +513,12 @@ export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInser
  */
 function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, onSetupAiKey, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>; onSetupAiKey?: () => void; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
   const ai = vault.useAiState()
+  const keySyncState = keySync.useAiKeySyncState()
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
+  const [syncPw, setSyncPw] = useState('')
+  const [syncErr, setSyncErr] = useState('')
+  const [syncBusy, setSyncBusy] = useState(false)
   const [thread, setThread] = useState<deep.DeepThread | null>(() => (isPrivate(note) ? null : deep.loadThread(note.id)))
   const [includeImages, setIncludeImages] = useState<boolean>(() => deep.getIncludeWebImages())
   const [hasSeen, setHasSeen] = useState<boolean>(() => !isPrivate(note) && deep.hasSeenHistory(note.id))
@@ -675,6 +680,72 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, onSetup
 
   if (isPrivate(note)) return null
   if (!ai.sealed) {
+    const remoteEnv = keySync.hasImportableRemote(keySyncState, false) ? keySyncState.remoteEnvelope : null
+    if (remoteEnv) {
+      const pInfo = providerInfo(remoteEnv.provider)
+      const unlockSynced = async () => {
+        if (!syncPw || syncBusy) return
+        setSyncBusy(true)
+        setSyncErr('')
+        try {
+          const payload = await keySync.openSyncEnvelope(remoteEnv, syncPw)
+          if (!payload) { setSyncErr('Wrong AI sync passphrase.'); return }
+          await vault.importFromSyncPayload(payload, syncPw)
+          keySync.markImportedRemote(remoteEnv)
+          setSyncPw('')
+          store.toast(`${pInfo.name} key unlocked and ready`)
+        } finally {
+          setSyncBusy(false)
+        }
+      }
+      return (
+        <form
+          className="insights-sec deep-insights-setup"
+          data-testid="deep-insights-sync-unlock"
+          onSubmit={(e) => { e.preventDefault(); void unlockSynced() }}
+        >
+          <div className="row" style={{ gap: 6, alignItems: 'flex-start', flexWrap: 'nowrap', marginBottom: 6 }}>
+            <span style={{ flex: 'none', marginTop: 2, display: 'inline-flex' }}><Icon name="sparkle" size={16} /></span>
+            <span>
+              <strong>Synced {pInfo.name} key found</strong> — unlock once to use Deeper insights on this browser.
+            </span>
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              className="input"
+              type="password"
+              style={{ flex: '1 1 180px' }}
+              placeholder="AI sync passphrase"
+              aria-label="AI sync passphrase"
+              autoComplete="current-password"
+              value={syncPw}
+              onChange={(e) => { setSyncPw(e.target.value); setSyncErr('') }}
+              data-testid="deep-insights-sync-password"
+            />
+            <button
+              type="submit"
+              className="btn primary sm"
+              disabled={!syncPw || syncBusy}
+              data-testid="deep-insights-sync-submit"
+            >
+              {syncBusy ? 'Unlocking…' : 'Unlock & import'}
+            </button>
+            <button
+              type="button"
+              className="btn text sm"
+              data-testid="deep-insights-setup-btn"
+              onClick={() => { if (onSetupAiKey) onSetupAiKey(); else go('ai') }}
+            >
+              Add different key
+            </button>
+          </div>
+          {syncErr && <p className="error-text small" role="alert" style={{ margin: '6px 0 0' }}>{syncErr}</p>}
+          <p className="muted small" style={{ margin: '4px 0 0' }}>
+            {remoteEnv.updatedBy ? `Synced from ${remoteEnv.updatedBy} · ` : ''}End-to-end encrypted in Google Drive AppData.
+          </p>
+        </form>
+      )
+    }
     return (
       <div className="insights-sec deep-insights-setup" data-testid="deep-insights-setup">
         <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -693,7 +764,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, onSetup
           </button>
         </div>
         <p className="muted small" style={{ margin: '4px 0 0' }}>
-          Your AI key stays encrypted in this browser only and is never synced to Google Drive.
+          Your AI key stays encrypted in this browser only unless you turn on encrypted AI key sync.
         </p>
       </div>
     )

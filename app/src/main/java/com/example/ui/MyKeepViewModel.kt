@@ -1885,6 +1885,47 @@ class MyKeepViewModel(
     // AI assistant, bring your own key (see com.example.ai). Optional: nothing shows until a key is saved.
     val aiKeys: com.example.ai.AiKeyStore = com.example.ai.AiKeyStore.get(appContext)
     val webImageKeys: com.example.capture.WebImageKeyStore = com.example.capture.WebImageKeyStore.create(appContext)
+
+    /** Seals the unlocked AI key (+ backup key, model, efforts, Serper key) and pushes it to Google Drive appDataFolder. */
+    suspend fun pushSyncedAiKey(passphrase: String): Pair<Boolean, String> {
+        val payload = aiKeys.buildSyncPayload(webImageKeys.getGoogleImagesKey())
+            ?: return false to "Unlock your AI key first."
+        if (passphrase.length < com.example.ai.AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH) {
+            return false to "Use at least ${com.example.ai.AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH} characters for your AI sync passphrase."
+        }
+        val nextAt = maxOf(System.currentTimeMillis(), (aiKeys.state.value.remoteSyncEnvelope?.updatedAt ?: 0L) + 1L)
+        val env = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.ai.AiKeySyncCrypto.seal(
+                payload = payload,
+                passphrase = passphrase,
+                updatedBy = com.example.domain.DeviceName.current,
+                updatedAt = nextAt,
+            )
+        }
+        aiKeys.stageSyncUpload(env)
+        val uploaded = if (driveSyncManager.hasActiveSession()) driveSyncManager.syncAiKeyFile() else false
+        return true to if (uploaded) {
+            "Synced encrypted AI key to Google Drive"
+        } else {
+            "Encrypted AI key queued — it will upload on your next Google Drive sync"
+        }
+    }
+
+    /** Turns off encrypted AI key sync and removes `mykeep_ai_key.enc.json` from Google Drive appDataFolder. */
+    suspend fun deleteSyncedAiKeyFromDrive(): Pair<Boolean, String> {
+        aiKeys.stageRemoteDelete()
+        val deleted = if (driveSyncManager.hasActiveSession()) driveSyncManager.syncAiKeyFile() else false
+        return true to if (deleted) {
+            "Synced AI key removed from Google Drive"
+        } else {
+            "Queued removal from Google Drive on your next sync"
+        }
+    }
+
+    /** Applies an imported Serper Google Images key from a decrypted AI key sync payload. */
+    fun applySyncedSerperKey(serperKey: String?) {
+        if (serperKey != null) webImageKeys.setGoogleImagesKey(serperKey)
+    }
     fun attachmentsDir(): File = File(appContext.filesDir, "attachments").apply { mkdirs() }
     private val aiPort = com.example.ai.RepositoryAiPort(
         repository,

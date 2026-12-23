@@ -6,6 +6,9 @@ import { recoveryPart, vaultRecoveryIsNewer } from '../vault'
 import * as store from '../store'
 import * as sharedLists from './sharedLists'
 import * as promptLibrary from '../ai/promptLibrary'
+import * as aiKeySync from '../ai/keySync'
+import * as aiVault from '../ai/keyVault'
+import { getGoogleImagesKey } from '../domain/webImages'
 import { BUNDLE_FILE, MEDIA_PREFIX, buildBundle, mergeBundle, type DriveSyncBundle } from './bundle'
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email'].join(' ')
@@ -340,6 +343,10 @@ async function doSync() {
     if (existing) await updateFile(existing.id, blob)
     else await createFile(BUNDLE_FILE, blob)
 
+    // 4. Sync the optional end-to-end encrypted AI key file (`mykeep_ai_key.enc.json`), isolated
+    // so an error here never blocks or fails note sync.
+    try { await syncAiKeyFile() } catch { /* leave pending/cached state intact for next sync */ }
+
     const at = Date.now()
     const durationMs = Math.max(0, at - startedAt)
     await store.markSynced(new Map(after.stored.map((n) => [n.id, n.updatedAt])))
@@ -407,6 +414,104 @@ export function overviewOf(s: store.State) {
 export const OVERVIEW_ICON: Record<ReturnType<typeof syncOverview>['state'], string> = {
   off: 'cloud', synced: 'cloud_done', syncing: 'sync', pending: 'cloud_upload', offline: 'cloud_off', failed: 'sync_problem', signin: 'sync_problem',
 }
+
+// ---------------- Opt-in Encrypted AI Key Sync (`mykeep_ai_key.enc.json`) ----------------
+
+/**
+ * Pulls/pushes/deletes the separate end-to-end encrypted AI key file in Drive `appDataFolder`.
+ * Never touches `mykeep_vault.json` and never overwrites a newer remote envelope without user action.
+ */
+export async function syncAiKeyFile(): Promise<void> {
+  if (!hasValidToken() || !navigator.onLine) return
+  const files = await listFiles(`name = '${aiKeySync.AI_KEY_SYNC_FILE}' and trashed = false`)
+  const state = aiKeySync.getSyncState()
+
+  if (state.pendingDeleteRemote) {
+    for (const f of files) {
+      await api(`/drive/v3/files/${f.id}`, { method: 'DELETE' })
+    }
+    aiKeySync.markRemoteDeleted()
+    return
+  }
+
+  let remoteEnv: aiKeySync.AiKeySyncEnvelope | null = null
+  const primaryFile = files[0]
+  if (primaryFile) {
+    const raw = await (await download(primaryFile.id)).text()
+    remoteEnv = aiKeySync.parseEnvelope(raw)
+  }
+
+  if (state.pendingUpload) {
+    const pending = state.pendingUpload
+    if (!remoteEnv || pending.updatedAt >= remoteEnv.updatedAt) {
+      const body = new Blob([JSON.stringify(pending)], { type: 'application/json' })
+      if (primaryFile) await updateFile(primaryFile.id, body)
+      else await createFile(aiKeySync.AI_KEY_SYNC_FILE, body)
+      aiKeySync.markSyncUploaded(pending)
+      return
+    }
+    // A newer envelope arrived from another device: surface it instead of silently overwriting.
+    aiKeySync.setRemoteEnvelope(remoteEnv)
+    return
+  }
+
+  aiKeySync.setRemoteEnvelope(remoteEnv)
+}
+
+/**
+ * Seals the currently unlocked AI key (+ backup key, model, efforts, Serper key) with Argon2id +
+ * AES-256-GCM and uploads `mykeep_ai_key.enc.json` to Google Drive (or queues it until next sync).
+ */
+export async function uploadCurrentAiKey(passphrase?: string): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
+  const snap = aiVault.snapshotForSync()
+  if (!snap) return { ok: false, error: 'Unlock your AI key first.' }
+  const pw = passphrase ?? aiVault.getSessionPassphrase() ?? ''
+  if (pw.length < aiKeySync.MIN_SYNC_PASSPHRASE) {
+    return { ok: false, error: `Use at least ${aiKeySync.MIN_SYNC_PASSPHRASE} characters for your AI sync passphrase.` }
+  }
+  try {
+    const serper = getGoogleImagesKey()
+    const nextUpdatedAt = Math.max(Date.now(), (aiKeySync.getSyncState().remoteEnvelope?.updatedAt ?? 0) + 1)
+    const env = await aiKeySync.sealSyncEnvelope(
+      { ...snap, serperKey: serper || null },
+      pw,
+      store.deviceName(),
+      undefined,
+      nextUpdatedAt,
+    )
+    aiKeySync.stageSyncUpload(env)
+    if (hasValidToken() && navigator.onLine) {
+      await syncAiKeyFile()
+      return { ok: true, queued: false }
+    }
+    return { ok: true, queued: true }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Couldn't encrypt AI key for sync." }
+  }
+}
+
+/** Turns off encrypted AI key sync and removes `mykeep_ai_key.enc.json` from Google Drive. */
+export async function deleteSyncedAiKeyFromDrive(): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
+  aiKeySync.stageRemoteDelete()
+  if (hasValidToken() && navigator.onLine) {
+    try {
+      await syncAiKeyFile()
+      return { ok: true, queued: false }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : "Couldn't delete synced AI key from Google Drive." }
+    }
+  }
+  return { ok: true, queued: true }
+}
+
+// Auto-re-seal & push when model, effort, backup key, or Serper key changes while unlocked & sync-enabled.
+aiVault.setOnSyncableChange(() => {
+  if (!aiKeySync.getSyncState().syncEnabled) return
+  if (!aiVault.isUnlocked()) return
+  const pw = aiVault.getSessionPassphrase()
+  if (!pw || pw.length < aiKeySync.MIN_SYNC_PASSPHRASE) return
+  void uploadCurrentAiKey(pw)
+})
 
 /** Signs in again from a click (Google needs one) and syncs what's waiting. */
 export async function resumeSync(): Promise<void> {

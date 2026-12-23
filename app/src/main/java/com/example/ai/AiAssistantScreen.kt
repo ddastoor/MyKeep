@@ -1,5 +1,6 @@
 package com.example.ai
 
+import androidx.annotation.VisibleForTesting
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material.icons.filled.AddComment
 import android.content.Context
@@ -52,6 +53,8 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.TipsAndUpdates
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -73,10 +77,12 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -135,8 +141,13 @@ private fun Context.fragmentActivity(): FragmentActivity? {
     return null
 }
 
+/** Test-only hook so headless Robolectric UI tests can stub the system BiometricPrompt. */
+@VisibleForTesting
+internal var aiAuthenticateOverride: ((Context, String, () -> Unit, (String) -> Unit) -> Unit)? = null
+
 /** Asks for the fingerprint, face or screen lock; the AI key's keystore key works for 30 seconds after. */
 fun aiAuthenticate(context: Context, title: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+    aiAuthenticateOverride?.let { return it(context, title, onSuccess, onError) }
     val activity = context.fragmentActivity() ?: return onError("Can't show the unlock prompt here")
     val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(context), object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
@@ -168,6 +179,15 @@ fun simpleMarkdown(text: String): AnnotatedString = buildAnnotatedString {
     }
 }
 
+/** Actions wiring opt-in end-to-end encrypted AI key sync to Google Drive appDataFolder. */
+data class AiSyncActions(
+    val onPushSyncedKey: suspend (String) -> Pair<Boolean, String> = { false to "Google Drive sync isn't connected here" },
+    val onDeleteRemoteKey: suspend () -> Pair<Boolean, String> = { false to "Google Drive sync isn't connected here" },
+    val onApplySerperKey: (String?) -> Unit = {},
+)
+
+enum class AiSyncUnlockMode { IMPORT, UPDATE }
+
 @Composable
 fun AiAssistantScreen(
     keys: AiKeyStore,
@@ -181,6 +201,8 @@ fun AiAssistantScreen(
     onWriteJournal: (String) -> Unit = {},
     /** For "Include locked notes": whether the vault has a PIN and is locked now, and how to unlock it. */
     vault: AiVaultAccess = AiVaultAccess(),
+    /** Opt-in encrypted AI key sync actions (Drive push/delete + Serper key apply). */
+    syncActions: AiSyncActions = AiSyncActions(),
 ) {
     val state by keys.state.collectAsState()
     var settings by remember { mutableStateOf(false) }
@@ -191,7 +213,11 @@ fun AiAssistantScreen(
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().testTag("ai_screen")) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text(if (state.configured) "AI assistant" else "Add an AI key", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text(
+                if (state.configured || state.hasImportableRemote) "AI assistant" else "Add an AI key",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+            )
             if (state.unlocked) IconButton(onClick = { tools = true }, modifier = Modifier.testTag("ai_tools")) { Icon(Icons.Default.Dashboard, contentDescription = "AI tools") }
             if (state.unlocked) IconButton(onClick = { keys.lock() }, modifier = Modifier.testTag("ai_lock")) { Icon(Icons.Default.Lock, contentDescription = "Lock the AI key") }
             if (state.configured) IconButton(onClick = { settings = true }, modifier = Modifier.testTag("ai_settings")) { Icon(Icons.Default.Settings, contentDescription = "AI settings") }
@@ -199,16 +225,222 @@ fun AiAssistantScreen(
         if (state.configured) AiUsageLine(Modifier.padding(start = 16.dp, bottom = 4.dp))
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(modifier = Modifier.fillMaxSize().widthIn(max = com.example.ui.components.FormMaxWidth)) {
+                val newerRemote = if (state.hasNewerRemote) state.remoteSyncEnvelope else null
                 when {
-                    !state.configured -> AiSetup(keys, onSaved = { onMessage("AI key saved, protected by your screen lock") })
-                    !state.unlocked -> Column(Modifier.padding(16.dp)) { AiUnlockCard(keys) }
-                    else -> AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
+                    !state.configured -> AiSetup(
+                        keys = keys,
+                        onSaved = {
+                            if (!keys.state.value.syncEnabled) {
+                                onMessage("AI key saved, protected by your screen lock")
+                            }
+                        },
+                        syncActions = syncActions,
+                        onMessage = onMessage,
+                    )
+                    !state.unlocked -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (newerRemote != null) {
+                            AiSyncUnlockCard(
+                                keys = keys,
+                                envelope = newerRemote,
+                                mode = AiSyncUnlockMode.UPDATE,
+                                syncActions = syncActions,
+                                onMessage = onMessage,
+                            )
+                        }
+                        AiUnlockCard(keys)
+                    }
+                    else -> {
+                        if (newerRemote != null) {
+                            AiSyncUnlockCard(
+                                keys = keys,
+                                envelope = newerRemote,
+                                mode = AiSyncUnlockMode.UPDATE,
+                                syncActions = syncActions,
+                                onMessage = onMessage,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            AiChat(controller, keys, notes, onOpenNote, onMessage, onWriteJournal, vault)
+                        }
+                    }
                 }
             }
         }
     }
     if (tools) AiToolsSheet(keys, controller, notes, onOpenNote, onMessage, onDismiss = { tools = false })
-    if (settings) AiSettingsDialog(keys, onClose = { settings = false }, onDeleted = { controller.clear(); onMessage("AI key deleted") })
+    if (settings) AiSettingsDialog(
+        keys = keys,
+        syncActions = syncActions,
+        onMessage = onMessage,
+        onClose = { settings = false },
+        onDeleted = { msg -> controller.clear(); onMessage(msg) },
+    )
+}
+
+/**
+ * Unlocks an end-to-end encrypted AI key pulled from Google Drive (`mykeep_ai_key.enc.json`),
+ * either on a fresh phone (`IMPORT`) or when another device uploaded a newer key (`UPDATE`).
+ * Same card on the web (`AiSyncUnlockCard` in `web/src/ui/AiScreen.tsx`).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AiSyncUnlockCard(
+    keys: AiKeyStore,
+    envelope: AiKeySyncEnvelope,
+    mode: AiSyncUnlockMode,
+    syncActions: AiSyncActions = AiSyncActions(),
+    onMessage: (String) -> Unit = {},
+    onDone: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pw by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    val whenLabel = remember(envelope.updatedAt) {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            .format(java.util.Date(envelope.updatedAt))
+    }
+    val sourceLine = if (envelope.updatedBy.isNotBlank()) {
+        "${envelope.provider.label} · synced from ${envelope.updatedBy} ($whenLabel)"
+    } else {
+        "${envelope.provider.label} · synced $whenLabel"
+    }
+
+    fun submit() {
+        if (pw.isEmpty() || busy) return
+        scope.launch {
+            busy = true
+            error = null
+            val payload = withContext(Dispatchers.Default) { AiKeySyncCrypto.open(envelope, pw) }
+            if (payload == null) {
+                busy = false
+                error = "Wrong AI sync passphrase. Try again, or add your key again to overwrite the synced copy."
+                return@launch
+            }
+            if (!AiKeyStore.isDeviceSecure(context)) {
+                busy = false
+                error = "Set a screen lock (PIN, pattern or password) on this phone first. MyKeep needs it to protect your key."
+                return@launch
+            }
+            aiAuthenticate(
+                context,
+                "Protect your synced AI key",
+                onSuccess = {
+                    busy = false
+                    if (keys.importFromSyncPayload(payload, envelope)) {
+                        syncActions.onApplySerperKey(payload.serperKey)
+                        pw = ""
+                        onMessage(
+                            if (mode == AiSyncUnlockMode.IMPORT) {
+                                "${envelope.provider.label} key unlocked and synced to this phone"
+                            } else {
+                                "Updated ${envelope.provider.label} key from Google Drive"
+                            },
+                        )
+                        onDone()
+                    } else {
+                        error = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
+                    }
+                },
+                onError = { msg ->
+                    busy = false
+                    error = msg
+                },
+            )
+        }
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(if (mode == AiSyncUnlockMode.IMPORT) "ai_sync_import" else "ai_sync_update_banner"),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    if (mode == AiSyncUnlockMode.IMPORT) "Unlock your synced AI key" else "Newer synced AI key available",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            Text(
+                "$sourceLine. Enter your AI sync passphrase to decrypt and ${if (mode == AiSyncUnlockMode.IMPORT) "enable AI on this phone" else "apply the updated key"}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = pw,
+                onValueChange = { pw = it; error = null },
+                label = { Text("AI sync passphrase") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(if (mode == AiSyncUnlockMode.IMPORT) "ai_sync_import_password" else "ai_sync_update_password"),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { submit() },
+                    enabled = pw.isNotEmpty() && !busy,
+                    modifier = Modifier.testTag(if (mode == AiSyncUnlockMode.IMPORT) "ai_sync_import_submit" else "ai_sync_update_submit"),
+                ) {
+                    Text(
+                        when {
+                            busy -> "Unlocking…"
+                            mode == AiSyncUnlockMode.IMPORT -> "Unlock & import"
+                            else -> "Unlock & apply"
+                        },
+                    )
+                }
+                if (mode == AiSyncUnlockMode.UPDATE) {
+                    TextButton(
+                        onClick = { keys.dismissRemoteEnvelope(envelope.updatedAt) },
+                        modifier = Modifier.testTag("ai_sync_update_dismiss"),
+                    ) { Text("Dismiss") }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            if (mode == AiSyncUnlockMode.IMPORT) {
+                Text(
+                    "End-to-end encrypted (Argon2id + AES-256-GCM) in your Google Drive AppData.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { confirmRemove = true },
+                    modifier = Modifier.testTag("ai_sync_import_delete"),
+                ) { Text("Forgot passphrase? Delete synced copy") }
+            }
+        }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Delete synced AI key from Google Drive?") },
+            text = { Text("This removes the encrypted AI key file from Google Drive. Devices that already have a local key aren't affected, and you can paste your API key below to set up a new passphrase.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemove = false
+                        scope.launch {
+                            val (_, msg) = syncActions.onDeleteRemoteKey()
+                            onMessage(msg)
+                        }
+                    },
+                ) { Text("Delete from Drive", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
@@ -236,9 +468,17 @@ fun AiUnlockCard(keys: AiKeyStore, modifier: Modifier = Modifier) {
 
 // ---------------- Setup ----------------
 @Composable
-fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier, onCancel: (() -> Unit)? = null) {
+fun AiSetup(
+    keys: AiKeyStore,
+    onSaved: () -> Unit,
+    modifier: Modifier = Modifier,
+    onCancel: (() -> Unit)? = null,
+    syncActions: AiSyncActions = AiSyncActions(),
+    onMessage: (String) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val state by keys.state.collectAsState()
     var provider by rememberSaveable { mutableStateOf(AiProvider.GEMINI) }
     var key by remember { mutableStateOf("") }
     var model by rememberSaveable(provider) { mutableStateOf(provider.defaultModel) }
@@ -247,7 +487,19 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
     var busy by remember { mutableStateOf(false) }
     var providerMenu by remember { mutableStateOf(false) }
     var modelMenu by remember { mutableStateOf(false) }
+    var syncOptIn by remember { mutableStateOf(state.syncEnabled) }
+    var syncPw by remember { mutableStateOf("") }
+    var syncPw2 by remember { mutableStateOf("") }
     val secure = remember { AiKeyStore.isDeviceSecure(context) }
+    val importable = if (onCancel == null && state.hasImportableRemote) state.remoteSyncEnvelope else null
+    val syncPwError = when {
+        !syncOptIn -> null
+        syncPw.isNotEmpty() && syncPw.length < AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH ->
+            "Use at least ${AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH} characters for your AI sync passphrase."
+        syncPw2.isNotEmpty() && syncPw != syncPw2 -> "The passphrases don't match."
+        else -> null
+    }
+    val syncReady = !syncOptIn || (syncPw.length >= AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH && syncPw == syncPw2)
 
     suspend fun runTest(): Boolean {
         busy = true
@@ -264,6 +516,21 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
             Text(
                 "MyKeep's AI features are optional. Bring your own key from Google, OpenAI or Anthropic and you get an assistant that understands requests in any language: it finds notes, answers questions about them, writes lists, sets reminders, tags and tidies up. Inside a note, ✨ summarises, translates, fixes grammar, pulls out to-dos and reads text from photos.",
                 style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        if (importable != null) {
+            AiSyncUnlockCard(
+                keys = keys,
+                envelope = importable,
+                mode = AiSyncUnlockMode.IMPORT,
+                syncActions = syncActions,
+                onMessage = onMessage,
+                onDone = onSaved,
+            )
+            Text(
+                "Or add a different key below:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Box {
@@ -308,9 +575,50 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
         }
         Text("Protect the key", style = MaterialTheme.typography.titleSmall)
         Text(
-            "The key is encrypted with a key that never leaves this phone, and opens only with your fingerprint, face or screen lock. It's never synced, backed up or exported, and it locks itself after a while without use. On the web, MyKeep uses a password instead.",
+            "The key is encrypted with a key that never leaves this phone, and opens only with your fingerprint, face or screen lock. By default it stays only on this phone and locks itself after a while without use. On the web, MyKeep uses a password instead.",
             style = MaterialTheme.typography.bodySmall,
         )
+        Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { syncOptIn = !syncOptIn },
+        ) {
+            Checkbox(
+                checked = syncOptIn,
+                onCheckedChange = { syncOptIn = it },
+                modifier = Modifier.testTag("ai_sync_optin"),
+            )
+            Column(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Sync AI key across my devices (end-to-end encrypted)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "Optional. Encrypts your AI key, backup key, model, effort settings & Google Images key with a passphrase (8+ chars) into a separate file in your private Google Drive AppData folder — never in notes or exports. Use the same passphrase on MyKeep Web.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (syncOptIn) {
+            OutlinedTextField(
+                value = syncPw,
+                onValueChange = { syncPw = it },
+                label = { Text("AI sync passphrase (8+ characters)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth().testTag("ai_sync_new_passphrase"),
+            )
+            OutlinedTextField(
+                value = syncPw2,
+                onValueChange = { syncPw2 = it },
+                label = { Text("Repeat AI sync passphrase") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth().testTag("ai_sync_new_passphrase2"),
+            )
+            syncPwError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
         if (!secure) {
             Text("Set a screen lock (PIN, pattern or password) on this phone first. MyKeep needs it to protect your key.", color = MaterialTheme.colorScheme.error)
         }
@@ -331,12 +639,28 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
                         saveError = null
                         if (test?.first != true && !runTest()) return@launch
                         aiAuthenticate(context, "Protect your AI key", onSuccess = {
-                            if (keys.save(provider, model, key)) { if (models.isNotEmpty()) keys.setModels(models); key = ""; onSaved() }
-                            else saveError = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
+                            if (keys.save(provider, model, key)) {
+                                if (models.isNotEmpty()) keys.setModels(models)
+                                val pushPass = if (syncOptIn) syncPw else null
+                                key = ""
+                                syncPw = ""
+                                syncPw2 = ""
+                                if (pushPass != null) {
+                                    scope.launch {
+                                        val (_, msg) = syncActions.onPushSyncedKey(pushPass)
+                                        onMessage(msg)
+                                        onSaved()
+                                    }
+                                } else {
+                                    onSaved()
+                                }
+                            } else {
+                                saveError = "This phone couldn't protect the key. Check that a screen lock is set, then try again."
+                            }
                         }, onError = { saveError = it })
                     }
                 },
-                enabled = secure && key.trim().length >= 10 && !busy,
+                enabled = secure && key.trim().length >= 10 && syncReady && !busy,
                 modifier = Modifier.testTag("ai_save"),
             ) { Text("Save key") }
         }
@@ -347,15 +671,197 @@ fun AiSetup(keys: AiKeyStore, onSaved: () -> Unit, modifier: Modifier = Modifier
 // ---------------- Settings ----------------
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: () -> Unit) {
+private fun AiKeySyncSettingsSection(
+    keys: AiKeyStore,
+    syncActions: AiSyncActions,
+    onMessage: (String) -> Unit,
+) {
     val state by keys.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var askPass by remember { mutableStateOf(false) }
+    var pw by remember { mutableStateOf("") }
+    var pw2 by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var confirmRemoveDrive by remember { mutableStateOf(false) }
+
+    val statusText = when {
+        state.pendingRemoteDelete -> "Queued removal from Google Drive on your next sync."
+        state.syncEnabled -> when {
+            state.pendingSyncUpload != null -> "On · encrypted update queued (will upload on your next Google Drive sync)."
+            state.lastKeySyncedAt > 0L -> {
+                val formatted = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                    .format(java.util.Date(state.lastKeySyncedAt))
+                "On · end-to-end encrypted in Google Drive (synced $formatted)."
+            }
+            else -> "On · end-to-end encrypted in Google Drive."
+        }
+        else -> "Off · kept on this phone only."
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_sync_settings")) {
+        Text("Encrypted AI key sync", style = MaterialTheme.typography.labelLarge)
+        Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (state.hasNewerRemote) {
+            state.remoteSyncEnvelope?.let { env ->
+                AiSyncUnlockCard(
+                    keys = keys,
+                    envelope = env,
+                    mode = AiSyncUnlockMode.UPDATE,
+                    syncActions = syncActions,
+                    onMessage = onMessage,
+                )
+            }
+        }
+        if (!askPass) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!state.syncEnabled) {
+                    FilledTonalButton(
+                        enabled = !busy,
+                        onClick = {
+                            err = null
+                            if (!state.unlocked) {
+                                err = "Unlock your AI key first, then enable encrypted sync."
+                            } else {
+                                askPass = true
+                            }
+                        },
+                        modifier = Modifier.testTag("ai_sync_enable"),
+                    ) {
+                        Icon(Icons.Default.CloudUpload, null, Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (busy) "Syncing…" else "Enable encrypted sync")
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            err = null
+                            if (!state.unlocked) {
+                                err = "Unlock your AI key first to push an update to Google Drive."
+                            } else {
+                                askPass = true
+                            }
+                        },
+                        modifier = Modifier.testTag("ai_sync_push"),
+                    ) {
+                        Icon(Icons.Default.Sync, null, Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (busy) "Syncing…" else "Push latest to Drive")
+                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { confirmRemoveDrive = true },
+                        modifier = Modifier.testTag("ai_sync_remove_drive"),
+                    ) { Text("Turn off & remove from Drive") }
+                }
+            }
+        } else {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter your AI sync passphrase (at least ${AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH} characters). MyKeep encrypts your key, backup key, model, effort settings & Google Images key before uploading to Google Drive.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = { pw = it; err = null },
+                        label = { Text("AI sync passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_sync_passphrase"),
+                    )
+                    OutlinedTextField(
+                        value = pw2,
+                        onValueChange = { pw2 = it; err = null },
+                        label = { Text("Repeat passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_sync_passphrase2"),
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { askPass = false; pw = ""; pw2 = ""; err = null }) { Text("Cancel") }
+                        Button(
+                            enabled = !busy && pw.length >= AiKeySyncCrypto.MIN_PASSPHRASE_LENGTH && pw == pw2,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    err = null
+                                    val (ok, msg) = syncActions.onPushSyncedKey(pw)
+                                    busy = false
+                                    if (ok) {
+                                        askPass = false
+                                        pw = ""
+                                        pw2 = ""
+                                        onMessage(msg)
+                                    } else {
+                                        err = msg
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("ai_sync_passphrase_confirm"),
+                        ) { Text(if (busy) "Encrypting…" else "Encrypt & sync") }
+                    }
+                }
+            }
+        }
+        err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
+
+    if (confirmRemoveDrive) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveDrive = false },
+            title = { Text("Turn off AI key sync?") },
+            text = { Text("This removes the encrypted AI key file from Google Drive. Your AI key stays saved on this phone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveDrive = false
+                        scope.launch {
+                            busy = true
+                            val (ok, msg) = syncActions.onDeleteRemoteKey()
+                            busy = false
+                            if (ok) onMessage(msg) else err = msg
+                        }
+                    },
+                ) { Text("Turn off & remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveDrive = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiSettingsDialog(
+    keys: AiKeyStore,
+    syncActions: AiSyncActions = AiSyncActions(),
+    onMessage: (String) -> Unit = {},
+    onClose: () -> Unit,
+    onDeleted: (String) -> Unit,
+) {
+    val state by keys.state.collectAsState()
+    val scope = rememberCoroutineScope()
     var replace by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var deleteFromDrive by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(state.model) }
+    val hasCloudCopy = state.syncEnabled || state.remoteSyncEnvelope != null
     if (replace) {
         AlertDialog(
             onDismissRequest = onClose, confirmButton = {}, title = { Text("Change AI key") },
-            text = { AiSetup(keys, onSaved = onClose, onCancel = onClose, modifier = Modifier.height(520.dp)) },
+            text = {
+                AiSetup(
+                    keys = keys,
+                    onSaved = onClose,
+                    onCancel = onClose,
+                    syncActions = syncActions,
+                    onMessage = onMessage,
+                    modifier = Modifier.height(520.dp),
+                )
+            },
         )
         return
     }
@@ -370,7 +876,10 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { replace = true }, modifier = Modifier.testTag("ai_change_key")) { Text("Change key") }
                     if (state.unlocked) OutlinedButton(onClick = { keys.lock() }) { Text("Lock now") }
-                    OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("ai_delete_key")) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
+                    OutlinedButton(
+                        onClick = { deleteFromDrive = false; confirmDelete = true },
+                        modifier = Modifier.testTag("ai_delete_key"),
+                    ) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
                 }
                 state.provider?.let { p -> ModelPicker(keys, p, model, onPick = { model = it; keys.setModel(it) }) }
                 state.provider?.let { p -> EffortField(keys, p, model.trim().ifEmpty { p.defaultModel }) }
@@ -378,12 +887,13 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
                 Text("Lock after this long without use", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(5, 15, 30, 60, 240).forEach { m ->
-                        androidx.compose.material3.FilterChip(
+                        FilterChip(
                             selected = state.idleMinutes == m, onClick = { keys.setIdleMinutes(m) },
                             label = { Text(if (m < 60) "$m min" else "${m / 60} h") },
                         )
                     }
                 }
+                AiKeySyncSettingsSection(keys, syncActions, onMessage)
                 AiUsageSettingsSection(state.provider)
                 if (state.savedPrompts.isNotEmpty()) {
                     Text("Saved prompts (tap to remove)", style = MaterialTheme.typography.labelLarge)
@@ -403,8 +913,50 @@ private fun AiSettingsDialog(keys: AiKeyStore, onClose: () -> Unit, onDeleted: (
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete the AI key?") },
-            text = { Text("AI features will be hidden until you add a key again. Your notes aren't affected.") },
-            confirmButton = { TextButton(onClick = { keys.delete(); confirmDelete = false; onDeleted(); onClose() }, modifier = Modifier.testTag("ai_delete_confirm")) { Text("Delete") } },
+            text = {
+                if (hasCloudCopy) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_delete_dialog")) {
+                        Text("Choose where to remove your AI key. Your notes aren't affected.")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = !deleteFromDrive,
+                                onClick = { deleteFromDrive = false },
+                                label = { Text("This phone only") },
+                                modifier = Modifier.testTag("ai_delete_local_only"),
+                            )
+                            FilterChip(
+                                selected = deleteFromDrive,
+                                onClick = { deleteFromDrive = true },
+                                label = { Text("This phone & Google Drive") },
+                                modifier = Modifier.testTag("ai_delete_include_drive"),
+                            )
+                        }
+                    }
+                } else {
+                    Text("AI features will be hidden until you add a key again. Your notes aren't affected.")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        keys.delete()
+                        confirmDelete = false
+                        if (hasCloudCopy && deleteFromDrive) {
+                            scope.launch {
+                                val (_, msg) = syncActions.onDeleteRemoteKey()
+                                onDeleted(msg)
+                            }
+                        } else if (hasCloudCopy) {
+                            keys.disableSyncLocal()
+                            onDeleted("AI key removed from this phone only (encrypted Google Drive copy kept)")
+                        } else {
+                            onDeleted("AI key deleted")
+                        }
+                        onClose()
+                    },
+                    modifier = Modifier.testTag("ai_delete_confirm"),
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }

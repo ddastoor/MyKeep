@@ -87,6 +87,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,8 +99,10 @@ import com.example.data.local.NoteWithDetails
 import com.example.data.local.TagEntity
 import com.example.domain.INote
 import com.example.domain.Insights
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
@@ -149,9 +153,12 @@ fun DeepInsightsSection(
     onAutoRunConsumed: () -> Unit = {},
     /** Opens the "Add an AI key" screen when no AI key is configured on this phone yet. */
     onSetupAiKey: (() -> Unit)? = null,
+    /** Opt-in encrypted AI key sync actions (used when importing a synced key inline). */
+    syncActions: AiSyncActions = AiSyncActions(),
 ) {
     val keyState by keys.state.collectAsState()
     val context = LocalContext.current
+    val syncScope = rememberCoroutineScope()
     LaunchedEffect(details.note.id, details.note.isLocked, details.note.sensitiveKey) {
         if (details.note.isPrivate) {
             AiDeepInsights.clearThread(context, details.note.id)
@@ -160,6 +167,102 @@ fun DeepInsightsSection(
     }
     if (details.note.isPrivate) return
     if (!keyState.configured) {
+        val remoteEnv = if (keyState.hasImportableRemote) keyState.remoteSyncEnvelope else null
+        if (remoteEnv != null) {
+            var syncPw by remember(remoteEnv.updatedAt) { mutableStateOf("") }
+            var syncBusy by remember(remoteEnv.updatedAt) { mutableStateOf(false) }
+            var syncErr by remember(remoteEnv.updatedAt) { mutableStateOf<String?>(null) }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("deep_insights_sync_unlock"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(AiIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Deeper insights", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text(
+                        "Synced ${remoteEnv.provider.label} key found in Google Drive" +
+                            (if (remoteEnv.updatedBy.isNotBlank()) " (from ${remoteEnv.updatedBy})" else "") +
+                            ". Enter your AI sync passphrase to unlock and import it on this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = syncPw,
+                        onValueChange = { syncPw = it; syncErr = null },
+                        label = { Text("AI sync passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth().testTag("deep_insights_sync_password"),
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            enabled = syncPw.isNotEmpty() && !syncBusy,
+                            onClick = {
+                                syncScope.launch {
+                                    syncBusy = true
+                                    syncErr = null
+                                    val payload = withContext(Dispatchers.Default) { AiKeySyncCrypto.open(remoteEnv, syncPw) }
+                                    if (payload == null) {
+                                        syncBusy = false
+                                        syncErr = "Wrong AI sync passphrase. Try again or add your key on the AI screen."
+                                        return@launch
+                                    }
+                                    if (!AiKeyStore.isDeviceSecure(context)) {
+                                        syncBusy = false
+                                        syncErr = "Set a screen lock (PIN, pattern or password) on this phone first."
+                                        return@launch
+                                    }
+                                    aiAuthenticate(
+                                        context,
+                                        "Protect your synced AI key",
+                                        onSuccess = {
+                                            syncBusy = false
+                                            if (keys.importFromSyncPayload(payload, remoteEnv)) {
+                                                syncActions.onApplySerperKey(payload.serperKey)
+                                                syncPw = ""
+                                            } else {
+                                                syncErr = "This phone couldn't protect the key. Check that a screen lock is set."
+                                            }
+                                        },
+                                        onError = { msg ->
+                                            syncBusy = false
+                                            syncErr = msg
+                                        },
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("deep_insights_sync_submit"),
+                        ) {
+                            Text(if (syncBusy) "Unlocking…" else "Unlock & import")
+                        }
+                        if (onSetupAiKey != null) {
+                            TextButton(
+                                onClick = onSetupAiKey,
+                                modifier = Modifier.testTag("deep_insights_setup_btn"),
+                            ) {
+                                Text("Add different key")
+                            }
+                        }
+                    }
+                    syncErr?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            return
+        }
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -181,7 +284,7 @@ fun DeepInsightsSection(
                     Text("Deeper insights", style = MaterialTheme.typography.titleSmall)
                 }
                 Text(
-                    "Set up an AI key on this phone to research notes on the web. Keys stay encrypted on-device and are never synced.",
+                    "Set up an AI key on this phone (or enable encrypted AI key sync on another device) to research notes on the web.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

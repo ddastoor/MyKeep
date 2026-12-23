@@ -1,0 +1,24 @@
+{
+  "description": "Shared cross-platform test vector for opt-in end-to-end encrypted AI key sync (mykeep_ai_key.enc.json). Verified by both Android (AiKeySyncCrypto.kt) and Web (web/src/ai/keySync.ts).",
+  "passphrase": "mykeep-sync-passphrase-2026!",
+  "expected": {
+    "v": 1,
+    "provider": "gemini",
+    "apiKey": "AIzaSyCrossPlatformTestKey987654321",
+    "backupKey": "AIzaSyBackupFreeTierKey123456789",
+    "model": "gemini-2.5-flash",
+    "efforts": {
+      "gemini:gemini-2.5-flash": "low"
+    },
+    "serperKey": "serper_cross_platform_test_key_42",
+    "savedAt": 1798047600000
+  },
+  "envelope": {
+    "schemaVersion": 1,
+    "provider": "gemini",
+    "updatedAt": 1798047600500,
+    "updatedBy": "Web (Chrome on Linux)",
+    "kdf": "argon2id$v=19$m=64,t=1,p=1$AQIDBAUGBwgJCgsMDQ4PEA==",
+    "ciphertext": "mkv1:FRYXGBkaGxwdHh8gP+aBlBqobetDDBjnDpANxsY7rQPuc+vbTMuUIi0pp+J5OCw8fIuSD+x9jE/ML98ysR86fU6+Y5WE7cXTR55CjUgD+DhC96JPs4ZznxpsheKowWjhAM05ZIVmwy9P1hWEOgd0Ol9HW/fyF2Lee4HDYBRKFvyVekCh3AQBIr02/i+/PFfYVK+1agVh1spnTkTOL3xcs6JBnl52Hv0pE70IYXM9hGTiGAon04rVHyoxkzb6/Y+XChgLct+rkIcEhEhz8twypFuRERF3+OQEcKyfUTIdVTweuJnusj9VGCtuDR2e+3ka8r5azANsv+knlTH3fy7f1ElDXV9bddDnYBWR+4p4gACKwofeKYo8Qo5+2ZyxIVIJPhMgKQ=="
+  }
+}

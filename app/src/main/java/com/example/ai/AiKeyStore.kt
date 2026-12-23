@@ -105,8 +105,26 @@ data class AiKeyState(
     val maskPersonal: Boolean = false,
     /** With masking on, also mask the people the notes mention. */
     val maskNames: Boolean = false,
+    /** Opt-in end-to-end encrypted AI key sync (`mykeep_ai_key.enc.json` in Drive appDataFolder). Off by default. */
+    val syncEnabled: Boolean = false,
+    /** Timestamp (`updatedAt`) of the last encrypted AI key envelope uploaded or imported by this phone. */
+    val lastKeySyncedAt: Long = 0L,
+    /** Encrypted envelope last seen in Google Drive (ciphertext only, never plaintext keys). */
+    val remoteSyncEnvelope: AiKeySyncEnvelope? = null,
+    /** Encrypted envelope staged locally waiting for the next Drive sync. */
+    val pendingSyncUpload: AiKeySyncEnvelope? = null,
+    /** True when the user asked to delete the remote Drive AI key copy while offline. */
+    val pendingRemoteDelete: Boolean = false,
+    /** Timestamp of a remote update the user dismissed from the update banner. */
+    val dismissedRemoteAt: Long = 0L,
 ) {
     val configured: Boolean get() = provider != null
+    /** True when this phone has no local AI key yet and Drive has a synced encrypted key ready to import. */
+    val hasImportableRemote: Boolean get() = !configured && !pendingRemoteDelete && remoteSyncEnvelope != null
+    /** True when this phone already has a key and Drive holds a newer synced envelope not yet applied or dismissed. */
+    val hasNewerRemote: Boolean
+        get() = configured && !pendingRemoteDelete && remoteSyncEnvelope != null &&
+            remoteSyncEnvelope.updatedAt > lastKeySyncedAt && remoteSyncEnvelope.updatedAt > dismissedRemoteAt
 }
 
 /**
@@ -150,6 +168,12 @@ class AiKeyStore(
         wishes = prefs.getString(K_WISHES, null)?.let { s ->
             runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getJSONObject(it).let { o -> AiWish(o.getString("step"), o.optString("request"), o.optLong("at")) } } } }.getOrNull()
         }.orEmpty(),
+        syncEnabled = prefs.getBoolean(K_SYNC_ENABLED, false),
+        lastKeySyncedAt = prefs.getLong(K_SYNC_LAST_AT, 0L),
+        remoteSyncEnvelope = AiKeySyncEnvelope.fromJsonString(prefs.getString(K_SYNC_REMOTE, null)),
+        pendingSyncUpload = AiKeySyncEnvelope.fromJsonString(prefs.getString(K_SYNC_PENDING, null)),
+        pendingRemoteDelete = prefs.getBoolean(K_SYNC_PENDING_DELETE, false),
+        dismissedRemoteAt = prefs.getLong(K_SYNC_DISMISSED_AT, 0L),
     )
     private fun emit() { _state.value = read() }
 
@@ -308,6 +332,137 @@ class AiKeyStore(
         emit()
     }
 
+    /** Builds a plaintext snapshot of the currently unlocked AI key configuration for encrypted Drive sync. */
+    fun buildSyncPayload(serperKey: String? = null): AiKeySyncPayload? {
+        lockIfIdle()
+        val s = _state.value
+        val key = apiKey ?: return null
+        val provider = s.provider ?: return null
+        lastUsed = clock()
+        return AiKeySyncPayload(
+            provider = provider,
+            apiKey = key,
+            backupKey = backupKey,
+            model = s.model.ifBlank { provider.defaultModel },
+            efforts = s.efforts,
+            serperKey = serperKey?.trim()?.takeIf { it.isNotEmpty() },
+            savedAt = if (s.savedAt > 0L) s.savedAt else clock(),
+        )
+    }
+
+    /**
+     * Imports a decrypted synced AI key payload into Android Keystore. Call right after the
+     * fingerprint / screen-lock prompt succeeded. Returns false if the keystore refused.
+     */
+    fun importFromSyncPayload(payload: AiKeySyncPayload, envelope: AiKeySyncEnvelope): Boolean {
+        cipher.reset()
+        val cleanKey = payload.apiKey.trim()
+        if (cleanKey.isEmpty()) return false
+        val (iv, data) = cipher.encrypt(cleanKey.toByteArray()) ?: return false
+        val cleanBackup = payload.backupKey?.trim()?.takeIf { it.isNotEmpty() }
+        val backupEnc = cleanBackup?.let { cipher.encrypt(it.toByteArray()) ?: return false }
+        val mergedEfforts = _state.value.efforts.toMutableMap().apply { putAll(payload.efforts) }
+        val syncAt = maxOf(_state.value.lastKeySyncedAt, envelope.updatedAt)
+        val ed = prefs.edit()
+            .putString(K_PROVIDER, payload.provider.id)
+            .putString(K_MODEL, payload.model.trim().ifEmpty { payload.provider.defaultModel })
+            .putString(K_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+            .putString(K_DATA, Base64.encodeToString(data, Base64.NO_WRAP))
+            .putLong(K_SAVED_AT, if (payload.savedAt > 0L) payload.savedAt else clock())
+            .putString(K_EFFORTS, JSONObject(mergedEfforts as Map<*, *>).toString())
+            .remove(K_MODELS).remove(K_MODELS_AT)
+            .putBoolean(K_SYNC_ENABLED, true)
+            .putLong(K_SYNC_LAST_AT, syncAt)
+            .putString(K_SYNC_REMOTE, envelope.toJsonString())
+            .remove(K_SYNC_PENDING)
+            .putBoolean(K_SYNC_PENDING_DELETE, false)
+            .putLong(K_SYNC_DISMISSED_AT, maxOf(_state.value.dismissedRemoteAt, envelope.updatedAt))
+        if (backupEnc != null) {
+            ed.putString(K_BACKUP_IV, Base64.encodeToString(backupEnc.first, Base64.NO_WRAP))
+            ed.putString(K_BACKUP_DATA, Base64.encodeToString(backupEnc.second, Base64.NO_WRAP))
+        } else {
+            ed.remove(K_BACKUP_IV).remove(K_BACKUP_DATA)
+        }
+        ed.apply()
+        apiKey = cleanKey
+        backupKey = cleanBackup
+        lastUsed = clock()
+        emit()
+        return true
+    }
+
+    fun stageSyncUpload(envelope: AiKeySyncEnvelope) {
+        prefs.edit()
+            .putBoolean(K_SYNC_ENABLED, true)
+            .putString(K_SYNC_PENDING, envelope.toJsonString())
+            .putBoolean(K_SYNC_PENDING_DELETE, false)
+            .apply()
+        emit()
+    }
+
+    fun markSyncUploaded(envelope: AiKeySyncEnvelope) {
+        val cur = _state.value
+        val ed = prefs.edit()
+            .putBoolean(K_SYNC_ENABLED, true)
+            .putLong(K_SYNC_LAST_AT, maxOf(cur.lastKeySyncedAt, envelope.updatedAt))
+            .putString(K_SYNC_REMOTE, envelope.toJsonString())
+            .putBoolean(K_SYNC_PENDING_DELETE, false)
+            .putLong(K_SYNC_DISMISSED_AT, maxOf(cur.dismissedRemoteAt, envelope.updatedAt))
+        if (cur.pendingSyncUpload == null || cur.pendingSyncUpload.updatedAt <= envelope.updatedAt) {
+            ed.remove(K_SYNC_PENDING)
+        }
+        ed.apply()
+        emit()
+    }
+
+    fun setRemoteSyncEnvelope(envelope: AiKeySyncEnvelope?) {
+        val cur = _state.value
+        if (cur.remoteSyncEnvelope == envelope) return
+        val ed = prefs.edit()
+        if (envelope == null) {
+            ed.remove(K_SYNC_REMOTE).putLong(K_SYNC_DISMISSED_AT, 0L)
+        } else {
+            ed.putString(K_SYNC_REMOTE, envelope.toJsonString())
+        }
+        ed.apply()
+        emit()
+    }
+
+    fun dismissRemoteEnvelope(updatedAt: Long) {
+        prefs.edit().putLong(K_SYNC_DISMISSED_AT, maxOf(_state.value.dismissedRemoteAt, updatedAt)).apply()
+        emit()
+    }
+
+    fun stageRemoteDelete() {
+        prefs.edit()
+            .putBoolean(K_SYNC_ENABLED, false)
+            .remove(K_SYNC_PENDING)
+            .putBoolean(K_SYNC_PENDING_DELETE, true)
+            .remove(K_SYNC_REMOTE)
+            .apply()
+        emit()
+    }
+
+    fun markRemoteDeleted() {
+        prefs.edit()
+            .putBoolean(K_SYNC_ENABLED, false)
+            .putLong(K_SYNC_LAST_AT, 0L)
+            .remove(K_SYNC_REMOTE)
+            .remove(K_SYNC_PENDING)
+            .putBoolean(K_SYNC_PENDING_DELETE, false)
+            .putLong(K_SYNC_DISMISSED_AT, 0L)
+            .apply()
+        emit()
+    }
+
+    fun disableSyncLocal() {
+        prefs.edit()
+            .putBoolean(K_SYNC_ENABLED, false)
+            .remove(K_SYNC_PENDING)
+            .apply()
+        emit()
+    }
+
     /** The config to call the model with; null when locked. Each use pushes the auto-lock back. */
     fun config(): AiConfig? {
         lockIfIdle()
@@ -338,6 +493,12 @@ class AiKeyStore(
         private const val K_MODELS_AT = "model_list_at"
         private const val K_MASK_PERSONAL = "mask_personal"
         private const val K_MASK_NAMES = "mask_names"
+        private const val K_SYNC_ENABLED = "sync_enabled"
+        private const val K_SYNC_LAST_AT = "sync_last_at"
+        private const val K_SYNC_REMOTE = "sync_remote_env"
+        private const val K_SYNC_PENDING = "sync_pending_env"
+        private const val K_SYNC_PENDING_DELETE = "sync_pending_delete"
+        private const val K_SYNC_DISMISSED_AT = "sync_dismissed_at"
 
         fun effortKey(provider: AiProvider, model: String) = "${provider.id}:$model"
 
