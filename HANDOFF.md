@@ -4,26 +4,30 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.70.0** (full-screen pull-to-sync & top-right direct sync
-parity across Android & Web:
-- **Android** (`DriveAutoSync.kt`, `MyKeepViewModel.kt`, `HomeScreen.kt`, `MyKeepApp.kt`): added
-  `runManualDriveSync` with offline check, silent `restoreSession` for expired OAuth tokens, single
-  HTTP 401 retry, and `isManualSyncing` state keeping both `PullToRefreshBox` and the rotating
-  top-right cloud icon active for the full sync duration; replaced the `home_top_bar` Quick Switcher
-  downward drag with pull-to-sync so swiping down anywhere on Home triggers Drive sync (Quick
-  Switcher stays on `Ctrl+K` / `>` search); tapping the top-right cloud icon when signed in & healthy
-  now triggers immediate sync directly on Home (long-press, drawer, or signed-out/error/SIGN_IN
-  states open `Routes.SYNC`);
-- **Web** (`drive.ts`, `NotesView.tsx`, `App.tsx`, `styles.css`): added unified `triggerManualSync`
-  handling offline, valid-token sync + completion toast, expired-token `resumeSync`, and signed-out
-  prompt across both pull-to-sync (now including `.topbar` touches and all scroll containers) and
-  the top-right sync button, plus `overscroll-behavior-y: contain` so mobile Chrome/Safari don't
-  hijack downward swipes for page reload;
-zero Room DB / Google Drive sync schema changes; builds on v1.69.1 web image append fix, Android
-inline `VoiceAttachmentPlayer`, and capture-bar daily note append, plus v1.69.0 pull-to-sync, font
-sliders, in-note search, Deeper Insights web images & dedup, and keyword-free merge picker; full
-headless Android (517 tests) + Wear + Web Vitest (342 tests) + Playwright (384 passed across 6
-viewports) verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.71.0** (resilient web image previews & full-screen preview
+lightbox across Android & Web:
+- **Android** (`WebImageSearch.kt`, `MainActivity.kt`, `WebImagePreviewDialog.kt`,
+  `AiDeepInsightsUi.kt`, `WebImageSearchDialog.kt`): installed an app-wide Coil `ImageLoader` via
+  `WebImageLoader.installCoilImageLoader` attaching MyKeep's compliant `User-Agent` & `Accept`
+  headers (fixing Wikimedia Commons/Wikipedia HTTP 403 blank thumbnails app-wide); added
+  `RemoteWebImage` with automatic `thumbnailUrl ↔ imageUrl` fallback, loading spinner, and
+  `"Preview unavailable"` placeholder; built full-screen `WebImagePreviewDialog` lightbox with
+  tap-to-zoom, Prev/Next, source link, Close, and in-place `Add to note` → `✓ Added` / `Select` ↔
+  `✓ Selected`; wired Deeper Insights thumbnails to open the lightbox while keeping a compact
+  top-right corner selector for multi-select (`Add N to note`) and `+ Add`, plus a top-left zoom
+  button on `WebImageSearchDialog` tiles;
+- **Web** (`WebImageLightbox.tsx`, `insights.tsx`, `insights.css`, `WebImageDialog.tsx`,
+  `common.tsx`, `NoteEditor.tsx`, `styles.css`): built matching `WebImageThumb`
+  (`referrerPolicy="no-referrer"`, automatic `thumbnailUrl ↔ imageUrl` fallback, loading shimmer,
+  `"Preview unavailable"` state) and portal `WebImageLightbox` (`z-index: 110`, keyboard
+  `ArrowLeft`/`ArrowRight`/`Escape` guarded so underlying modals/notes stay open, tap-to-zoom,
+  in-place `Add to note` → `✓ Added` / `Select` ↔ `✓ Selected`) across both Deeper Insights and
+  Search web images;
+zero Room DB / Google Drive sync schema changes; builds on v1.70.0 full-screen pull-to-sync &
+top-right direct sync parity, v1.69.1 web image append / Android `VoiceAttachmentPlayer` / daily
+note append fixes, and v1.69.0 pull-to-sync, font sliders, in-note search, Deeper Insights images
+& dedup, and keyword-free merge picker; full headless Android (522 tests) + Wear + Web Vitest
+(344 tests) + Playwright (394 passed across 6 viewports) verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

@@ -22,6 +22,7 @@ import java.net.URLEncoder
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -156,6 +157,61 @@ class WebImageKeyStore(
     }
 }
 
+internal const val WEB_IMAGE_USER_AGENT = "MyKeep/1.71 (https://github.com/ddastoor/MyKeep)"
+internal const val WEB_IMAGE_ACCEPT = "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8"
+
+/**
+ * Shared Coil image loader configuration for remote web image previews.
+ * Wikimedia (`thumb.wikimedia.org` / `upload.wikimedia.org`) rejects Coil's default `okhttp`
+ * User-Agent with HTTP 403; attaching MyKeep's compliant User-Agent fixes thumbnails app-wide.
+ */
+object WebImageLoader {
+    private val installed = AtomicBoolean(false)
+
+    private val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val next = req.newBuilder()
+                    .header("User-Agent", WEB_IMAGE_USER_AGENT)
+                    .header("Accept", WEB_IMAGE_ACCEPT)
+                    .build()
+                chain.proceed(next)
+            }
+            .build()
+    }
+
+    /** Installs the app-wide Coil ImageLoader once so every remote AsyncImage sends MyKeep's User-Agent. */
+    fun installCoilImageLoader(context: Context) {
+        if (!installed.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(appCtx)
+                .okHttpClient(okHttpClient)
+                .crossfade(true)
+                .build(),
+        )
+    }
+
+    /** Builds a Coil ImageRequest with explicit User-Agent & Accept headers for remote web images. */
+    fun imageRequest(context: Context, url: String): coil.request.ImageRequest =
+        coil.request.ImageRequest.Builder(context)
+            .data(url)
+            .addHeader("User-Agent", WEB_IMAGE_USER_AGENT)
+            .addHeader("Accept", WEB_IMAGE_ACCEPT)
+            .crossfade(true)
+            .build()
+
+    /** Ordered distinct candidate http(s) URLs to attempt when loading a preview or full-screen view. */
+    fun candidateUrls(item: WebImageResult, preferFullRes: Boolean): List<String> {
+        val ordered = if (preferFullRes) listOf(item.imageUrl, item.thumbnailUrl) else listOf(item.thumbnailUrl, item.imageUrl)
+        return ordered.map { it.trim() }.filter { CaptureAppend.isAllowedImageUrl(it) }.distinct()
+    }
+}
+
 /**
  * Web Image Search engine (1:1 mirror of web/src/domain/webImages.ts):
  * - Free built-in search using Openverse + Wikimedia Commons / Wikipedia (zero setup, no key).
@@ -164,7 +220,7 @@ class WebImageKeyStore(
  */
 object WebImageSearch {
     private const val MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
-    private const val USER_AGENT = "MyKeep/1.68 (https://github.com/ddastoor/MyKeep)"
+    private const val USER_AGENT = WEB_IMAGE_USER_AGENT
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()

@@ -19,6 +19,7 @@ import {
 } from '../domain/webImages'
 import { Icon } from './Icon'
 import { Dialog } from './common'
+import { WebImageLightbox, WebImageThumb } from './WebImageLightbox'
 
 export interface SelectedWebImageFile {
   blob: Blob
@@ -61,6 +62,7 @@ export function WebImageDialog({
   const [pasteError, setPasteError] = useState('')
   const [pastedFiles, setPastedFiles] = useState<{ id: string; blob: Blob; mimeType: string; caption: string; previewUrl: string }[]>([])
   const [corsBlocked, setCorsBlocked] = useState<WebImageResult[]>([])
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => () => {
@@ -115,6 +117,7 @@ export function WebImageDialog({
     if (!append) {
       setResults([])
       setSelectedIds([])
+      setPreviewIdx(null)
       setNotice(null)
     }
     try {
@@ -445,20 +448,36 @@ export function WebImageDialog({
               const selIdx = selectedIds.indexOf(item.id)
               const selected = selIdx >= 0
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
                   className={`web-img-tile${selected ? ' selected' : ''}`}
-                  aria-pressed={selected}
-                  aria-label={`${selected ? 'Deselect' : 'Select'} ${item.title}`}
-                  data-testid={`web-image-tile-${idx}`}
-                  onClick={() => toggleSelect(item.id)}
                 >
-                  <img src={item.thumbnailUrl} alt={item.title} loading="lazy" />
+                  <button
+                    type="button"
+                    className="web-img-tile-main"
+                    aria-pressed={selected}
+                    aria-label={`${selected ? 'Deselect' : 'Select'} ${item.title}`}
+                    data-testid={`web-image-tile-${idx}`}
+                    onClick={() => toggleSelect(item.id)}
+                  >
+                    <div className="web-img-media">
+                      <WebImageThumb item={item} />
+                    </div>
+                    <span className="web-img-cap">{item.title}</span>
+                    <span className="web-img-src">{item.source}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="web-img-preview-btn"
+                    aria-label={`Preview ${item.title || 'web image'}`}
+                    title="Preview larger"
+                    data-testid={`web-image-preview-btn-${idx}`}
+                    onClick={() => setPreviewIdx(idx)}
+                  >
+                    <Icon name="fullscreen" size={14} />
+                  </button>
                   {selected && <span className="web-img-badge" aria-hidden="true">{selIdx + 1}</span>}
-                  <span className="web-img-cap">{item.title}</span>
-                  <span className="web-img-src">{item.source}</span>
-                </button>
+                </div>
               )
             })}
           </div>
@@ -484,6 +503,18 @@ export function WebImageDialog({
             ? `No images found for “${lastQuery}”. Try different keywords or open Google Images above and paste an image with Ctrl+V.`
             : 'Type keywords above to search free web images (Openverse + Wikimedia) or switch to Google Images with a free Serper.dev key.'}
         </p>
+      )}
+
+      {previewIdx != null && results.length > 0 && (
+        <WebImageLightbox
+          images={results}
+          initialIndex={previewIdx}
+          isCompleted={(img) => selectedIds.includes(img.id)}
+          actionLabel={(_, isSelected) => (isSelected ? 'Selected' : 'Select')}
+          allowActionWhenCompleted
+          onPrimaryAction={(img) => toggleSelect(img.id)}
+          onClose={() => setPreviewIdx(null)}
+        />
       )}
     </Dialog>
   )

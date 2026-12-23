@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,10 +36,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.capture.WebImageKeyStore
 import com.example.capture.WebImageResult
+import com.example.ui.components.RemoteWebImage
+import com.example.ui.components.WebImagePreviewDialog
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -167,6 +174,9 @@ fun DeepInsightsSection(
     var draftQ by remember(details.note.id) { mutableStateOf("") }
     var webSearch by remember(details.note.id) { mutableStateOf(true) }
     var expanded by remember(details.note.id) { mutableStateOf(false) }
+    var previewTurnId by remember(details.note.id) { mutableStateOf<String?>(null) }
+    var previewImages by remember(details.note.id) { mutableStateOf<List<WebImageResult>>(emptyList()) }
+    var previewIndex by remember(details.note.id) { mutableStateOf(0) }
     val showSourcesMap = remember(details.note.id) { mutableStateMapOf<String, Boolean>() }
     val showSentMap = remember(details.note.id) { mutableStateMapOf<String, Boolean>() }
 
@@ -315,6 +325,8 @@ fun DeepInsightsSection(
         error = null
         draftQ = ""
         expanded = false
+        previewTurnId = null
+        previewImages = emptyList()
     }
 
     fun resetSeenHistoryForNote() {
@@ -665,30 +677,67 @@ fun DeepInsightsSection(
                                 ),
                                 modifier = Modifier
                                     .width(134.dp)
-                                    .clickable(enabled = !added && addImgAction != null) {
-                                        selectedImagesByTurn[turn.id] = if (selected) selectedUrls - urlKey else selectedUrls + urlKey
-                                    }
                                     .testTag(tid("deep_image_tile_$imgIdx", "deep_turn_image_tile_${idx}_$imgIdx")),
                             ) {
                                 Column {
-                                    Box(modifier = Modifier.fillMaxWidth().height(86.dp)) {
-                                        AsyncImage(
-                                            model = img.thumbnailUrl.ifBlank { img.imageUrl },
-                                            contentDescription = img.title.ifBlank { "Suggested web image" },
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(92.dp)
+                                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "Preview ${img.title.ifBlank { "suggested image" }}",
+                                            ) {
+                                                previewTurnId = turn.id
+                                                previewImages = r.suggestedImages
+                                                previewIndex = imgIdx
+                                            }
+                                            .testTag(tid("deep_image_thumb_$imgIdx", "deep_turn_image_thumb_${idx}_$imgIdx")),
+                                    ) {
+                                        RemoteWebImage(
+                                            item = img,
+                                            preferFullRes = false,
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
+                                            modifier = Modifier.fillMaxSize(),
                                         )
-                                        if (selected) {
+                                        if (!added && addImgAction != null) {
+                                            val selectLabel = if (selected) {
+                                                "Deselect ${img.title.ifBlank { "suggested image" }}"
+                                            } else {
+                                                "Select ${img.title.ifBlank { "suggested image" }}"
+                                            }
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
-                                                    .padding(6.dp)
-                                                    .size(22.dp)
+                                                    .padding(5.dp)
+                                                    .size(24.dp)
                                                     .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary),
+                                                    .background(
+                                                        if (selected) MaterialTheme.colorScheme.primary
+                                                        else Color.Black.copy(alpha = 0.5f),
+                                                    )
+                                                    .border(
+                                                        width = 1.5.dp,
+                                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.9f),
+                                                        shape = CircleShape,
+                                                    )
+                                                    .semantics { contentDescription = selectLabel }
+                                                    .clickable(role = Role.Checkbox) {
+                                                        selectedImagesByTurn[turn.id] =
+                                                            if (selected) selectedUrls - urlKey else selectedUrls + urlKey
+                                                    }
+                                                    .testTag(tid("deep_image_select_$imgIdx", "deep_turn_image_select_${idx}_$imgIdx")),
                                             ) {
-                                                Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                                                if (selected) {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -998,6 +1047,37 @@ fun DeepInsightsSection(
                 }
             }
         }
+    }
+
+    val pTurnId = previewTurnId
+    if (pTurnId != null && previewImages.isNotEmpty()) {
+        val pTurn = turns.firstOrNull { it.id == pTurnId }
+        val pDone = pTurn?.addedKeys?.toSet().orEmpty()
+        val addImgAction = actions.onAddImages
+        WebImagePreviewDialog(
+            images = previewImages,
+            initialIndex = previewIndex,
+            isCompleted = { img -> "img:${AiDeepInsights.normalizeUrlKey(img.imageUrl)}" in pDone },
+            isBusy = savingImagesForTurn == pTurnId,
+            actionLabel = { _, isDone -> if (isDone) "Added" else "Add to note" },
+            allowActionWhenCompleted = false,
+            onPrimaryAction = if (addImgAction != null) {
+                { img ->
+                    val urlKey = AiDeepInsights.normalizeUrlKey(img.imageUrl)
+                    scope.launch {
+                        savingImagesForTurn = pTurnId
+                        val saved = runCatching { addImgAction(listOf(img)) }.getOrDefault(0)
+                        if (saved > 0) {
+                            markAdded(pTurnId, "img:$urlKey")
+                            val prevSel = selectedImagesByTurn[pTurnId].orEmpty()
+                            selectedImagesByTurn[pTurnId] = prevSel - urlKey
+                        }
+                        savingImagesForTurn = null
+                    }
+                }
+            } else null,
+            onDismiss = { previewTurnId = null },
+        )
     }
 }
 

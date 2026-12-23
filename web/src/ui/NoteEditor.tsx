@@ -349,7 +349,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
   // Keyboard: Esc exits (prompting if unsaved in EDIT); Ctrl+S saves; Ctrl+Enter saves & toggles READ; i/e enter EDIT.
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (panel || viewer != null || pendingExit != null || document.querySelector('.menu, .dialog-wrap')) return
+      if (panel || viewer != null || pendingExit != null || document.querySelector('.menu, .dialog-wrap, .web-img-lightbox')) return
       const target = e.target as HTMLElement
       // Ctrl/Cmd+J: exit the note (prompting if unsaved), then open the AI assistant (or "Add an AI key").
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {

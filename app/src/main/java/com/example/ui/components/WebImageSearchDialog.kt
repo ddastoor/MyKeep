@@ -71,7 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
+import androidx.compose.material.icons.filled.ZoomIn
 import com.example.capture.DownloadedWebImage
 import com.example.capture.ImageSearchEngine
 import com.example.capture.WebImageKeyStore
@@ -117,6 +117,7 @@ fun WebImageSearchDialog(
     var keyDraft by remember { mutableStateOf(savedKey) }
     var pasteUrl by remember { mutableStateOf("") }
     var pastedDownloads by remember { mutableStateOf<List<DownloadedWebImage>>(emptyList()) }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
 
     fun runSearch(qRaw: String = query, eng: ImageSearchEngine = engine, nextPage: Int = 1, append: Boolean = false) {
         val q = qRaw.trim()
@@ -476,12 +477,29 @@ fun WebImageSearchDialog(
                                     ) {
                                         Column {
                                             Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f)) {
-                                                AsyncImage(
-                                                    model = item.thumbnailUrl,
-                                                    contentDescription = item.title,
+                                                RemoteWebImage(
+                                                    item = item,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.58f))
+                                                        .clickable(onClickLabel = "Preview full screen") { previewIndex = idx }
+                                                        .testTag("web_image_preview_btn_$idx"),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.ZoomIn,
+                                                        contentDescription = "Preview image full screen",
+                                                        tint = androidx.compose.ui.graphics.Color.White,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
                                                 if (isSelected) {
                                                     Box(
                                                         contentAlignment = Alignment.Center,
@@ -566,6 +584,22 @@ fun WebImageSearchDialog(
                     }
                 }
             }
+        }
+    }
+
+    previewIndex?.let { startIdx ->
+        if (results.isNotEmpty()) {
+            WebImagePreviewDialog(
+                images = results,
+                initialIndex = startIdx,
+                isCompleted = { it.id in selectedIds },
+                actionLabel = { _, sel -> if (sel) "Selected" else "Select" },
+                allowActionWhenCompleted = true,
+                onPrimaryAction = { img ->
+                    selectedIds = if (img.id in selectedIds) selectedIds - img.id else selectedIds + img.id
+                },
+                onDismiss = { previewIndex = null },
+            )
         }
     }
 }

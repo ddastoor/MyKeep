@@ -15,6 +15,7 @@ import { summarizeSpending } from '../domain/knowledgeTools'
 import { Icon } from './Icon'
 import { QrPhotoSection } from './attachmentsExtra'
 import { Dialog, copyText, formatWhen, freshNotes, go, openNote } from './common'
+import { WebImageLightbox, WebImageThumb } from './WebImageLightbox'
 import * as vault from '../ai/keyVault'
 import { type WebImageResult } from '../domain/webImages'
 import * as deep from '../ai/deepInsights'
@@ -524,6 +525,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
   const [draftQ, setDraftQ] = useState('')
   const [webSearch, setWebSearch] = useState(true)
   const [expanded, setExpanded] = useState(false)
+  const [preview, setPreview] = useState<{ turnId: string; images: WebImageResult[]; index: number } | null>(null)
   const controller = useRef<AbortController | null>(null)
   const expandedScrollRef = useRef<HTMLDivElement>(null)
 
@@ -539,6 +541,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
     setThread(deep.loadThread(note.id))
     setHasSeen(deep.hasSeenHistory(note.id))
     setSelectedImages({})
+    setPreview(null)
     setError('')
     setDraftQ('')
   }, [note.id, note.isLocked, note.sensitiveKey])
@@ -678,6 +681,7 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
     setError('')
     setDraftQ('')
     setExpanded(false)
+    setPreview(null)
   }
   const resetSeen = () => {
     deep.resetSeenHistory(note.id)
@@ -900,10 +904,29 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
                       className={`deep-image-card${sel ? ' selected' : ''}`}
                       data-testid={tid(`deep-image-tile-${imgIdx}`, `deep-turn-image-tile-${idx}-${imgIdx}`)}
                     >
-                      <button type="button" className="deep-image-thumb-btn" disabled={added || !onAddImages} onClick={toggle} aria-pressed={sel} aria-label={img.title || 'Suggested web image'}>
-                        <img src={img.thumbnailUrl || img.imageUrl} alt={img.title || 'Suggested image'} loading="lazy" />
-                        {sel && <span className="deep-image-check"><Icon name="check" size={14} /></span>}
-                      </button>
+                      <div className="deep-image-media">
+                        <button
+                          type="button"
+                          className="deep-image-thumb-btn"
+                          data-testid={tid(`deep-image-thumb-${imgIdx}`, `deep-turn-image-thumb-${idx}-${imgIdx}`)}
+                          aria-label={`Preview ${img.title || 'suggested web image'}`}
+                          onClick={() => setPreview({ turnId: turn.id, images: imgs, index: imgIdx })}
+                        >
+                          <WebImageThumb item={img} />
+                        </button>
+                        {!added && onAddImages && (
+                          <button
+                            type="button"
+                            className={`deep-image-select-btn${sel ? ' selected' : ''}`}
+                            aria-pressed={sel}
+                            aria-label={`${sel ? 'Deselect' : 'Select'} ${img.title || 'suggested web image'}`}
+                            data-testid={tid(`deep-image-select-${imgIdx}`, `deep-turn-image-select-${idx}-${imgIdx}`)}
+                            onClick={toggle}
+                          >
+                            {sel && <Icon name="check" size={14} />}
+                          </button>
+                        )}
+                      </div>
                       <div className="deep-image-foot">
                         <span className="deep-image-cap" title={img.title || img.source}>{img.title || img.source || 'Web image'}</span>
                         {added ? <span className="muted small"><Icon name="check" size={13} /> Added</span>
@@ -1085,6 +1108,35 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
           </div>
         </Dialog>
       )}
+
+      {preview && preview.images.length > 0 && (() => {
+        const pTurn = turns.find((t) => t.id === preview.turnId)
+        const pDone = new Set(pTurn?.addedKeys ?? [])
+        return (
+          <WebImageLightbox
+            images={preview.images}
+            initialIndex={preview.index}
+            isCompleted={(img) => pDone.has(`img:${deep.normalizeUrlKey(img.imageUrl)}`)}
+            isBusy={savingImagesFor === preview.turnId}
+            actionLabel={(_, isDone) => (isDone ? 'Added' : 'Add to note')}
+            allowActionWhenCompleted={false}
+            onPrimaryAction={onAddImages ? (img) => {
+              const urlKey = deep.normalizeUrlKey(img.imageUrl)
+              setSavingImagesFor(preview.turnId)
+              void onAddImages([img]).then((res) => {
+                if (res.added > 0) {
+                  mark(preview.turnId, `img:${urlKey}`)
+                  setSelectedImages((prev) => ({
+                    ...prev,
+                    [preview.turnId]: (prev[preview.turnId] ?? []).filter((k) => k !== urlKey),
+                  }))
+                }
+              }).finally(() => setSavingImagesFor(null))
+            } : undefined}
+            onClose={() => setPreview(null)}
+          />
+        )
+      })()}
     </div>
   )
 }

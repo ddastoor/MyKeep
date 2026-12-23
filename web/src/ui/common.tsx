@@ -79,7 +79,13 @@ export function Dialog({ title, onClose, children, footer, wide, testId }: {
     const prev = document.activeElement as HTMLElement | null
     const first = ref.current?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button:not([aria-label="Close"])')
     first?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close.current() } }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      const modals = document.querySelectorAll('[aria-modal="true"]')
+      if (modals.length && modals[modals.length - 1] !== ref.current) return
+      e.stopPropagation()
+      close.current()
+    }
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('keydown', onKey, true); prev?.focus?.() }
   }, [])

@@ -64,6 +64,7 @@ class MainActivity : FragmentActivity() {
         NotificationChannels.ensureCreated(this)
         com.example.domain.DeviceName.init(applicationContext)
         com.example.ai.AiUsage.attach(applicationContext)
+        com.example.capture.WebImageLoader.installCoilImageLoader(applicationContext)
 
         val db = MyKeepDatabase.getInstance(applicationContext)
         val repository = NotesRepository(db.dao())
