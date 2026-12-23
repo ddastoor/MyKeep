@@ -119,6 +119,69 @@ object CaptureAppend {
         )
     }
 
+    /**
+     * Appends today's daily note section neatly onto [target] without modifying or deleting any
+     * standalone daily note:
+     * - Pulls items from today's daily note if one already exists (excluding [target] itself),
+     *   otherwise unticked carry-over items from the latest earlier daily note.
+     * - TEXT note: appends `## Daily · <date>` + any body text + Markdown checkboxes (or a starter `- [ ] `).
+     * - CHECKLIST note: appends an unchecked `"Daily · <date>"` heading row followed by each daily item.
+     */
+    fun appendDailyToNote(
+        target: NoteWithDetails,
+        allNotes: List<NoteWithDetails>,
+        now: Long = System.currentTimeMillis(),
+    ): AppendResult {
+        val heading = DailyNote.title(now)
+        val others = allNotes.filter { it.note.id != target.note.id }
+        val today = DailyNote.findToday(others, now)
+        val dailyBody = today?.note?.body?.trim().orEmpty()
+        val dailyItems: List<ChecklistItemEntity> = if (today != null) {
+            today.sortedChecklist.filter { it.text.isNotBlank() }
+        } else {
+            DailyNote.carryOver(DailyNote.previous(others, now), target.note.id)
+        }
+
+        if (target.note.noteType == NoteType.CHECKLIST) {
+            val existing = target.sortedChecklist
+            val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val added = mutableListOf<ChecklistItemEntity>()
+            added += ChecklistItemEntity(noteId = target.note.id, text = heading, isChecked = false, sortOrder = nextOrder)
+            if (dailyBody.isNotEmpty()) {
+                parseAppendLines(dailyBody).forEach { line ->
+                    added += ChecklistItemEntity(noteId = target.note.id, text = line, isChecked = false, sortOrder = nextOrder + added.size)
+                }
+            }
+            dailyItems.forEach { item ->
+                added += ChecklistItemEntity(
+                    noteId = target.note.id,
+                    text = item.text.trim(),
+                    isChecked = item.isChecked,
+                    sortOrder = nextOrder + added.size,
+                    indentLevel = item.indentLevel,
+                )
+            }
+            return AppendResult(target.note.body, existing + added, changed = true)
+        }
+
+        val lines = mutableListOf("## $heading")
+        if (dailyBody.isNotEmpty()) lines += dailyBody
+        if (dailyItems.isNotEmpty()) {
+            dailyItems.forEach { item ->
+                val indent = "  ".repeat(item.indentLevel.coerceIn(0, 3))
+                val mark = if (item.isChecked) "x" else " "
+                lines += "$indent- [$mark] ${item.text.trim()}"
+            }
+        } else if (dailyBody.isEmpty()) {
+            lines += "- [ ]"
+        }
+        return AppendResult(
+            body = buildAppendedText(target.note.body, lines.joinToString("\n")),
+            checklist = target.sortedChecklist,
+            changed = true,
+        )
+    }
+
     /** Formats a concise, readable target label for the bottom capture bar's pinned pill. */
     fun targetLabel(details: NoteWithDetails): String {
         val t = Insights.noteTitle(INote.from(details)).trim()

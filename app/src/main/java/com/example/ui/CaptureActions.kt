@@ -212,27 +212,51 @@ suspend fun MyKeepViewModel.appendChecklistItemsToExistingNote(noteId: String, i
     return noteId
 }
 
+/** Neatly appends today's daily note heading + items onto an existing note, with a Version History snapshot. */
+suspend fun MyKeepViewModel.appendDailyToExistingNote(
+    noteId: String,
+    now: Long = System.currentTimeMillis(),
+): String? {
+    val d = repository.getNoteOnce(noteId) ?: return null
+    if (d.note.isTrashed || d.note.isPrivate) return null
+    val all = repository.getAllNotesOnce()
+    val res = com.example.domain.CaptureAppend.appendDailyToNote(d, all, now)
+    if (!res.changed) return null
+    repository.saveNoteEdits(
+        note = d.note.copy(body = res.body),
+        checklistItems = res.checklist,
+        recordVersion = true,
+        versionLabel = "Appended today's daily note",
+        forceVersion = true,
+    )
+    emitMessage("Added today's daily note to ${com.example.domain.CaptureAppend.targetLabel(d)}")
+    return noteId
+}
+
 /** Creates a new note or appends downloaded web images to [targetNoteId], with a Version History snapshot. */
 suspend fun MyKeepViewModel.saveWebImages(
     images: List<com.example.capture.DownloadedWebImage>,
     targetNoteId: String? = null,
-): String? {
-    if (images.isEmpty()) return null
+    allowUnlockedPrivate: Boolean = false,
+    emitToast: Boolean = true,
+): String? = withContext(kotlinx.coroutines.NonCancellable) {
+    val validImages = images.filter { it.file.isFile && it.file.length() > 0L }
+    if (validImages.isEmpty()) return@withContext null
     val id = if (targetNoteId != null) {
         val d = repository.getNoteOnce(targetNoteId)
-        if (d == null || d.note.isTrashed || d.note.isPrivate) return null
+        if (d == null || d.note.isTrashed || (d.note.isPrivate && !allowUnlockedPrivate)) return@withContext null
         repository.saveNoteEdits(
             d.note,
             d.sortedChecklist,
             recordVersion = true,
-            versionLabel = if (images.size == 1) "Added 1 web image" else "Added ${images.size} web images",
+            versionLabel = if (validImages.size == 1) "Added 1 web image" else "Added ${validImages.size} web images",
             forceVersion = true,
         )
         targetNoteId
     } else {
         createNewNote(title = "")
     }
-    images.forEach { img ->
+    validImages.forEach { img ->
         repository.addAttachment(
             com.example.data.local.AttachmentEntity(
                 noteId = id,
@@ -243,9 +267,11 @@ suspend fun MyKeepViewModel.saveWebImages(
             ),
         )
     }
-    val msg = if (images.size == 1) "Added 1 web image" else "Added ${images.size} web images"
-    emitMessage(msg)
-    return id
+    if (emitToast) {
+        val msg = if (validImages.size == 1) "Added 1 web image" else "Added ${validImages.size} web images"
+        emitMessage(msg)
+    }
+    id
 }
 
 /**

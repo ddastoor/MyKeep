@@ -226,7 +226,8 @@ fun MyKeepApp(
             scope.launch {
                 val id = viewModel.createNoteFromScan(pages, targetNoteId = target)
                 withContext(Dispatchers.Main.immediate) {
-                    navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = target != null))
+                    // Images/scans render at the top of NoteDetailScreen; keep scroll at top so they are immediately visible.
+                    navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = false))
                 }
             }
         },
@@ -235,8 +236,9 @@ fun MyKeepApp(
     val cameraNote = rememberCameraNoteActions(
         viewModel = viewModel,
         targetNoteId = { appendTargetNote?.note?.id },
-    ) { id, wasAppend ->
-        navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = wasAppend)) { popUpTo(Routes.HOME) }
+    ) { id, _ ->
+        // Visual media renders in AttachmentsSection at the top of NoteDetailScreen.
+        navController.navigate(Routes.noteDetail(id, startInEditMode = false, scrollToBottom = false)) { popUpTo(Routes.HOME) }
     }
     val templates by viewModel.templatesFlow.collectAsStateWithLifecycle()
     val syncLogs by viewModel.syncLogsFlow.collectAsStateWithLifecycle()
@@ -729,7 +731,21 @@ fun MyKeepApp(
                                 suggestSearchName = viewModel::suggestSearchName,
                                 onSaveSearch = viewModel::saveCurrentSearch,
                                 onOpenSwitcher = { showSwitcher = true },
-                                onOpenDailyNote = ::openDailyNote,
+                                onOpenDailyNote = {
+                                    val targetId = appendTargetNote?.note?.id
+                                    if (targetId != null) {
+                                        scope.launch {
+                                            val updatedId = viewModel.appendDailyToExistingNote(targetId)
+                                            if (updatedId != null) {
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    navController.navigate(Routes.noteDetail(updatedId, startInEditMode = false, scrollToBottom = true))
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        openDailyNote()
+                                    }
+                                },
                                 aiConfigured = aiKeyState.configured,
                                 onRunCommand = { id ->
                                     viewModel.setSearchQuery("")
@@ -1212,12 +1228,15 @@ fun MyKeepApp(
                             targetLabel = target?.let { com.example.domain.CaptureAppend.targetLabel(it) },
                             onDismiss = { showHomeWebImages = false },
                             onAdd = { downloaded ->
-                                showHomeWebImages = false
                                 val savedId = viewModel.saveWebImages(downloaded, targetNoteId = target?.note?.id)
+                                showHomeWebImages = false
                                 if (savedId != null) {
                                     withContext(Dispatchers.Main.immediate) {
-                                        navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = target != null))
+                                        // Images render in AttachmentsSection at the top of NoteDetailScreen.
+                                        navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = false))
                                     }
+                                } else {
+                                    viewModel.emitMessage("Couldn't add image to that note")
                                 }
                             },
                             onAddToExisting = if (target == null) ({ downloaded ->
@@ -1239,8 +1258,10 @@ fun MyKeepApp(
                                     val savedId = viewModel.saveWebImages(pendingImgs, targetNoteId = picked.note.id)
                                     if (savedId != null) {
                                         withContext(Dispatchers.Main.immediate) {
-                                            navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = true))
+                                            navController.navigate(Routes.noteDetail(savedId, startInEditMode = false, scrollToBottom = false))
                                         }
+                                    } else {
+                                        viewModel.emitMessage("Couldn't add image to that note")
                                     }
                                 }
                             },

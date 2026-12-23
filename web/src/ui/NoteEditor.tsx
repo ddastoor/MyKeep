@@ -1430,13 +1430,21 @@ function ImageTile({ att, onOpen, onRemove }: { att: Attachment; onOpen: () => v
 }
 
 function VoiceRow({ att, onRemove }: { att: Attachment; onRemove?: () => void }) {
-  const url = useObjectUrl(att.id)
+  const url = useObjectUrl(att.id, att.mimeType || 'audio/mp4')
+  const [playErr, setPlayErr] = useState(false)
+  useEffect(() => { setPlayErr(false) }, [url])
   return (
     <div className="att-row" data-testid="attachment-voice">
       <Icon name="mic" />
       <div className="grow">
         <div className="title">{att.caption || 'Voice note'} · {formatDuration(att.durationMs)}</div>
-        {url ? <audio controls preload="metadata" src={url} /> : <div className="muted small">Audio not downloaded yet. It arrives with the next sync.</div>}
+        {url ? (
+          playErr
+            ? <div className="muted small" data-testid="voice-play-error">Couldn't play this audio clip in this browser.</div>
+            : <audio controls preload="metadata" src={url} onError={() => setPlayErr(true)} />
+        ) : (
+          <div className="muted small">Audio not downloaded yet. It arrives with the next sync.</div>
+        )}
         {att.transcript && <div className="transcript">{att.transcript}</div>}
       </div>
       {onRemove && <button type="button" className="icon-btn sm" aria-label="Delete voice note" onClick={onRemove}><Icon name="delete" size={18} /></button>}

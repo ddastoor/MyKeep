@@ -400,6 +400,7 @@ fun VoiceNoteScreen(
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var transcript by remember { mutableStateOf("") }
     var recordedFile by remember { mutableStateOf<File?>(null) }
+    var recordedReadyFile by remember { mutableStateOf<File?>(null) }
     var statusMessage by remember { mutableStateOf("Tap Record to capture audio or dictate speech into this note.") }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
@@ -421,19 +422,33 @@ fun VoiceNoteScreen(
         }
     }
 
-    fun stopRecording() {
-        runCatching {
-            recorder?.stop()
-            recorder?.release()
+    fun stopRecording(discardIfTooShort: Boolean = true): Boolean {
+        val activeRecorder = recorder
+        var stoppedOk = true
+        if (activeRecorder != null) {
+            stoppedOk = runCatching { activeRecorder.stop() }.isSuccess
+            runCatching { activeRecorder.release() }
+            recorder = null
         }
-        recorder = null
         runCatching { speechRecognizer?.stopListening() }
         isRecording = false
+        val f = recordedFile
+        if (activeRecorder != null && f != null) {
+            if (!stoppedOk || !f.isFile || f.length() == 0L) {
+                if (discardIfTooShort) runCatching { f.delete() }
+                recordedFile = null
+                recordedReadyFile = null
+                return false
+            }
+            recordedReadyFile = f
+        }
+        return true
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            stopRecording()
+            com.example.ui.components.VoicePlaybackCoordinator.stopAll()
+            stopRecording(discardIfTooShort = false)
             runCatching { speechRecognizer?.destroy() }
         }
     }
@@ -450,6 +465,7 @@ fun VoiceNoteScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = {
+                    com.example.ui.components.VoicePlaybackCoordinator.stopAll()
                     stopRecording()
                     onCancel()
                 }, modifier = Modifier.testTag("voice_back_button")) {
@@ -503,9 +519,16 @@ fun VoiceNoteScreen(
                                     return@Button
                                 }
                                 if (isRecording) {
-                                    stopRecording()
-                                    statusMessage = "Recording stopped. Review transcript and attach."
+                                    val saved = stopRecording()
+                                    statusMessage = if (saved) {
+                                        "Recording stopped. Listen back below, then attach."
+                                    } else {
+                                        "Recording was too short. Try recording for at least a second."
+                                    }
                                 } else {
+                                    com.example.ui.components.VoicePlaybackCoordinator.stopAll()
+                                    recordedReadyFile?.let { runCatching { it.delete() } }
+                                    recordedReadyFile = null
                                     val dir = File(context.filesDir, "attachments").apply { mkdirs() }
                                     val outFile = File(dir, "voice_${UUID.randomUUID().toString().take(8)}.m4a")
                                     recordedFile = outFile
@@ -519,13 +542,19 @@ fun VoiceNoteScreen(
                                         mr.setAudioSource(MediaRecorder.AudioSource.MIC)
                                         mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                                         mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                                        mr.setAudioChannels(1)
+                                        mr.setAudioSamplingRate(44100)
+                                        mr.setAudioEncodingBitRate(128000)
                                         mr.setOutputFile(outFile.absolutePath)
                                         mr.prepare()
                                         mr.start()
                                         recorder = mr
+                                        elapsedMs = 0L
                                         isRecording = true
                                         statusMessage = "Recording audio…"
                                     }.onFailure { err ->
+                                        runCatching { outFile.delete() }
+                                        recordedFile = null
                                         statusMessage = "Audio hardware unavailable (${err.localizedMessage}); you can still type or dictate below."
                                     }
                                 }
@@ -580,6 +609,22 @@ fun VoiceNoteScreen(
                 }
             }
 
+            if (!isRecording) {
+                recordedReadyFile?.takeIf { it.isFile && it.length() > 0L }?.let { previewFile ->
+                    com.example.ui.components.VoiceAttachmentPlayer(
+                        attachment = AttachmentEntity(
+                            id = "preview",
+                            noteId = noteId,
+                            type = AttachmentType.VOICE,
+                            localPath = previewFile.absolutePath,
+                            caption = "Preview recording",
+                            mimeType = "audio/mp4",
+                            durationMs = elapsedMs,
+                        ),
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = transcript,
                 onValueChange = { transcript = it },
@@ -590,8 +635,9 @@ fun VoiceNoteScreen(
                     .testTag("voice_transcript_input"),
             )
 
-            suspend fun persistVoiceCapture() {
+            suspend fun persistVoiceCapture(): Boolean {
                 val current = viewModel.repository.getNoteOnce(noteId)
+                var wroteAnything = false
                 if (current != null && transcript.isNotBlank()) {
                     val res = com.example.domain.CaptureAppend.appendText(current, transcript)
                     viewModel.repository.saveNoteEdits(
@@ -600,9 +646,10 @@ fun VoiceNoteScreen(
                         recordVersion = true,
                         versionLabel = "Added voice transcript",
                     )
+                    wroteAnything = true
                 }
-                val file = recordedFile
-                if (file != null && file.exists()) {
+                val file = recordedReadyFile ?: recordedFile
+                if (file != null && file.isFile && file.length() > 0L) {
                     val attachment = AttachmentEntity(
                         noteId = noteId,
                         type = AttachmentType.VOICE,
@@ -613,21 +660,32 @@ fun VoiceNoteScreen(
                         transcript = transcript.trim(),
                     )
                     viewModel.repository.addAttachment(attachment)
+                    wroteAnything = true
                     // Nothing was dictated: transcribe the recording itself so search can find it.
                     if (transcript.isBlank() && viewModel.canTranscribeRecordings()) {
                         viewModel.transcribeVoiceAttachment(attachment, quiet = true)
                     }
                 }
+                return wroteAnything
             }
 
-            val canSaveVoice = transcript.isNotBlank() || (recordedFile?.exists() == true)
+            val hasValidRecording = recordedReadyFile?.let { it.isFile && it.length() > 0L } == true
+            val canSaveVoice = transcript.isNotBlank() || hasValidRecording || isRecording
             Button(
                 onClick = {
-                    stopRecording()
+                    com.example.ui.components.VoicePlaybackCoordinator.stopAll()
+                    val stoppedOk = stopRecording()
+                    if (!stoppedOk && transcript.isBlank()) {
+                        statusMessage = "Recording was too short. Try recording for at least a second."
+                        return@Button
+                    }
                     scope.launch {
-                        persistVoiceCapture()
-                        viewModel.emitMessage("Voice note saved")
-                        onDone()
+                        if (persistVoiceCapture()) {
+                            viewModel.emitMessage("Voice note saved")
+                            onDone()
+                        } else {
+                            statusMessage = "Nothing to attach yet. Record audio or enter a transcript."
+                        }
                     }
                 },
                 enabled = canSaveVoice,
@@ -640,10 +698,18 @@ fun VoiceNoteScreen(
             if (onSaveToExisting != null) {
                 OutlinedButton(
                     onClick = {
-                        stopRecording()
+                        com.example.ui.components.VoicePlaybackCoordinator.stopAll()
+                        val stoppedOk = stopRecording()
+                        if (!stoppedOk && transcript.isBlank()) {
+                            statusMessage = "Recording was too short. Try recording for at least a second."
+                            return@OutlinedButton
+                        }
                         scope.launch {
-                            persistVoiceCapture()
-                            onSaveToExisting()
+                            if (persistVoiceCapture()) {
+                                onSaveToExisting()
+                            } else {
+                                statusMessage = "Nothing to attach yet. Record audio or enter a transcript."
+                            }
                         }
                     },
                     enabled = canSaveVoice,

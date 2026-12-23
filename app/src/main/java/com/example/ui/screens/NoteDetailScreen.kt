@@ -2422,14 +2422,20 @@ private fun NoteDetailContent(
                                 val destDir = File(context.filesDir, "attachments").apply { mkdirs() }
                                 val (downloaded, _) = com.example.capture.WebImageSearch.downloadSelected(images, destDir)
                                 if (downloaded.isNotEmpty()) {
-                                    viewModel.saveWebImages(downloaded, targetNoteId = noteId)
-                                    viewModel.emitMessage(
-                                        if (downloaded.size == 1) "Image added to note" else "${downloaded.size} images added to note",
-                                    )
+                                    val savedId = viewModel.saveWebImages(downloaded, targetNoteId = noteId, emitToast = false)
+                                    if (savedId != null) {
+                                        viewModel.emitMessage(
+                                            if (downloaded.size == 1) "Image added to note" else "${downloaded.size} images added to note",
+                                        )
+                                        downloaded.size
+                                    } else {
+                                        viewModel.emitMessage("Couldn't add image to this note")
+                                        0
+                                    }
                                 } else {
                                     viewModel.emitMessage("Couldn't download the selected image")
+                                    0
                                 }
-                                downloaded.size
                             },
                         ),
                         tags = insightTags,
@@ -2790,8 +2796,17 @@ private fun NoteDetailContent(
             destDir = viewModel.attachmentsDir(),
             onDismiss = { showWebImageSearch = false },
             onAdd = { downloaded ->
+                val savedId = viewModel.saveWebImages(
+                    downloaded,
+                    targetNoteId = noteId,
+                    allowUnlockedPrivate = true,
+                )
                 showWebImageSearch = false
-                viewModel.saveWebImages(downloaded, targetNoteId = noteId)
+                if (savedId != null) {
+                    scope.launch { bodyScroll.animateScrollTo(0) }
+                } else {
+                    viewModel.emitMessage("Couldn't add image to this note")
+                }
             },
         )
     }
@@ -3581,11 +3596,13 @@ private fun AttachmentsSection(
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                         }
                     ) {
-                        if (File(att.localPath).exists()) {
+                        var loadFailed by remember(att.id, att.localPath) { mutableStateOf(false) }
+                        if (File(att.localPath).exists() && !loadFailed) {
                             AsyncImage(
                                 model = File(att.localPath),
                                 contentDescription = att.caption.ifBlank { att.type },
                                 contentScale = if (isCleanQr) ContentScale.Fit else ContentScale.Crop,
+                                onError = { loadFailed = true },
                                 modifier = if (isCleanQr) {
                                     Modifier
                                         .fillMaxSize()
@@ -3608,7 +3625,11 @@ private fun AttachmentsSection(
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("${att.type}: ${att.caption}", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (loadFailed) "Couldn't display image: ${att.caption.ifBlank { "Image" }}" else "${att.type}: ${att.caption}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                         if (canDelete) {
@@ -3652,52 +3673,14 @@ private fun AttachmentsSection(
                         }
                     }
                 }
-                AttachmentType.VOICE -> {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Default.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(att.caption.ifBlank { "Voice Note" }, style = MaterialTheme.typography.titleSmall)
-                                if (att.durationMs > 0) {
-                                    Text("${att.durationMs / 1000}s audio clip", style = MaterialTheme.typography.bodySmall)
-                                }
-                                when {
-                                    att.id in transcribingIds -> Text(
-                                        "Transcribing…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    att.transcript.isNotBlank() && att.transcript != att.caption -> Text(
-                                        "“${att.transcript}”",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("voice_transcript_preview"),
-                                    )
-                                    att.transcript.isBlank() && canTranscribe && att.localPath.isNotBlank() -> TextButton(
-                                        onClick = { onTranscribe(att) },
-                                        modifier = Modifier.testTag("voice_transcribe_button"),
-                                    ) { Text("Transcribe for search") }
-                                }
-                            }
-                            if (canDelete) {
-                                IconButton(onClick = { onDeleteAttachment(att.id) }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Delete voice note")
-                                }
-                            }
-                        }
-                    }
-                }
+                AttachmentType.VOICE -> com.example.ui.components.VoiceAttachmentPlayer(
+                    attachment = att,
+                    canDelete = canDelete,
+                    onDelete = { onDeleteAttachment(att.id) },
+                    isTranscribing = att.id in transcribingIds,
+                    canTranscribe = canTranscribe,
+                    onTranscribe = { onTranscribe(att) },
+                )
                 AttachmentType.VIDEO -> com.example.ui.components.VideoAttachment(
                     attachment = att,
                     canDelete = canDelete,

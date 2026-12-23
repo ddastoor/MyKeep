@@ -78,6 +78,7 @@ import com.example.capture.WebImageKeyStore
 import com.example.capture.WebImageResult
 import com.example.capture.WebImageSearch
 import com.example.domain.CaptureAppend
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -214,6 +215,8 @@ fun WebImageSearchDialog(
                 } else {
                     onAdd(allReady)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Download failed."
             } finally {

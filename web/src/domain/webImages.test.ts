@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   clearGoogleImagesKey,
+  detectRasterMime,
   downloadSelectedWebImages,
   getGoogleImagesKey,
   googleImagesBrowserUrl,
@@ -140,5 +141,34 @@ describe('webImages search & download', () => {
     expect(report.downloaded[0].caption).toBe('Beach · flickr')
     expect(report.downloaded[0].mimeType).toBe('image/png')
     expect(report.corsBlocked.map((x) => x.id)).toEqual(['cors'])
+  })
+
+  it('validates raster magic bytes and falls back to thumbnail when full URL returns spoofed HTML or SVG', async () => {
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html>blocked</html>')
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+
+    expect(detectRasterMime(jpgBytes)).toBe('image/jpeg')
+    expect(detectRasterMime(htmlBytes)).toBeNull()
+    expect(detectRasterMime(svgBytes)).toBeNull()
+
+    setWebImageFetchForTests((async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === 'https://origin.example/fake.jpg') return new Response(htmlBytes, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+      if (url === 'https://origin.example/thumb.jpg') return new Response(jpgBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+      if (url === 'https://origin.example/logo.svg') return new Response(svgBytes, { status: 200, headers: { 'content-type': 'image/svg+xml' } })
+      return new Response('', { status: 404 })
+    }) as typeof fetch)
+
+    const items: WebImageResult[] = [
+      { id: 'fallback', title: 'Sunset', imageUrl: 'https://origin.example/fake.jpg', thumbnailUrl: 'https://origin.example/thumb.jpg', pageUrl: 'https://origin.example', source: 'Web', attribution: 'Web', width: 800, height: 600, provider: 'google' },
+      { id: 'svg', title: 'Vector', imageUrl: 'https://origin.example/logo.svg', thumbnailUrl: 'https://origin.example/logo.svg', pageUrl: 'https://origin.example', source: 'Web', attribution: 'Web', width: 400, height: 400, provider: 'google' },
+    ]
+    const report = await downloadSelectedWebImages(items)
+    expect(report.downloaded).toHaveLength(1)
+    expect(report.downloaded[0].result.id).toBe('fallback')
+    expect(report.downloaded[0].mimeType).toBe('image/jpeg')
+    expect(report.downloaded[0].blob.type).toBe('image/jpeg')
+    expect(report.failed.map((f) => f.result.id)).toEqual(['svg'])
   })
 })

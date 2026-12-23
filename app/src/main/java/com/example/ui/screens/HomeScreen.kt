@@ -787,7 +787,10 @@ fun HomeScreen(
                         val extraCaptures = (if (hasCameraButton) emptyList() else cameraActions) + listOfNotNull(
                             onScanDocument?.let { Triple("Scan a document", Icons.Default.DocumentScanner, it) to "quick_scan_button" },
                             onCreatePhotoTextNote?.let { Triple("Text from photo", Icons.Default.TextFields, it) to "quick_photo_text_button" },
-                            onOpenDailyNote?.let { Triple("Today's daily note", Icons.Default.Today, it) to "quick_daily_note_button" },
+                            onOpenDailyNote?.let {
+                                val label = if (appendTargetNote != null) "Append today's daily note" else "Today's daily note"
+                                Triple(label, Icons.Default.Today, it) to "quick_daily_note_button"
+                            },
                         )
                         if (extraCaptures.size == 1) {
                             val (action, tag) = extraCaptures.single()

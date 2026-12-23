@@ -205,15 +205,20 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-export function useObjectUrl(attId: string | null): string | null {
-  const [url, setUrl] = useState<string | null>(null)
+export function useObjectUrl(attId: string | null, fallbackMime?: string): string | null {
+  const [entry, setEntry] = useState<{ key: string; url: string } | null>(null)
   const rev = store.useStore((s) => s.blobRevision)
+  const key = attId ? `${attId}|${fallbackMime ?? ''}` : ''
   useEffect(() => {
     let live = true
-    if (attId && !url) store.attachmentUrl(attId).then((u) => { if (live) setUrl(u) })
+    if (!attId) return
+    if (entry?.key === key) return
+    store.attachmentUrl(attId, fallbackMime).then((u) => {
+      if (live && u) setEntry({ key, url: u })
+    })
     return () => { live = false }
-  }, [attId, rev, url])
-  return url
+  }, [attId, fallbackMime, key, rev, entry])
+  return entry?.key === key ? entry.url : null
 }
 
 export async function copyText(text: string, what = 'Copied to clipboard') {

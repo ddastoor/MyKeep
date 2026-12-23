@@ -353,6 +353,20 @@ export async function searchWebImages(
   return { results: merged, hasMore: ov.hasMore || wm.hasMore, notice }
 }
 
+/**
+ * Detects a decodable raster image format from magic bytes (PNG, JPEG, GIF, WebP, BMP).
+ * Mirrors Android WebImageSearch.detectRasterMime so HTML hotlink-block pages or SVG/AVIF
+ * responses with spoofed headers are rejected and fall back cleanly to `thumbnailUrl`.
+ */
+export function detectRasterMime(bytes: Uint8Array): string | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif'
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp'
+  return null
+}
+
 /** Fetches a single remote image URL into a local Blob (rejecting non-image responses or huge files). */
 export async function fetchImageBlob(url: string, signal?: AbortSignal): Promise<{ blob: Blob; mimeType: string }> {
   if (!isAllowedImageUrl(url)) throw new Error('Only http(s) image URLs are supported.')
@@ -361,11 +375,11 @@ export async function fetchImageBlob(url: string, signal?: AbortSignal): Promise
   const blob = await res.blob()
   if (blob.size === 0) throw new Error('Empty image')
   if (blob.size > MAX_DOWNLOAD_BYTES) throw new Error('Image is larger than 12 MB')
-  const mime = (blob.type || res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
-  if (mime && !mime.startsWith('image/') && mime !== 'application/octet-stream') {
-    throw new Error('URL did not return an image')
-  }
-  return { blob, mimeType: mime.startsWith('image/') ? mime : 'image/jpeg' }
+  const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer())
+  const detected = detectRasterMime(head)
+  if (!detected) throw new Error('URL did not return a supported image')
+  const typedBlob = blob.type === detected ? blob : new Blob([blob], { type: detected })
+  return { blob: typedBlob, mimeType: detected }
 }
 
 /**

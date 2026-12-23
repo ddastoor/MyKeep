@@ -1,8 +1,9 @@
 // Pure 1:1 mirrored helpers for choosing an existing note to append to and building neat append
 // patches across every capture bar entity (Text, Checklist, Sketch, Voice, Camera, Images, Web
 // images, Document scan, OCR text, Place, WhatsApp import). Same logic on Android (CaptureAppend.kt).
-import { isPrivate, newChecklistItem, type Attachment, type ChecklistItem, type Note, type Tag } from '../model'
+import { isPrivate, newChecklistItem, sortedChecklist, type Attachment, type ChecklistItem, type Note, type Tag } from '../model'
 import { noteTitle } from './insights'
+import { carryOverItems, dailyTitle, findTodaysDaily, previousDaily } from './timeSavers'
 
 /** Normalises a note query into lower-cased search tokens. */
 function tokensOf(query: string): string[] {
@@ -144,6 +145,80 @@ export function appendPlaceToNotePatch(
     }
   }
   return Object.keys(patch).length ? patch : null
+}
+
+/**
+ * Builds the patch to append today's daily note heading + items neatly onto [target] without
+ * modifying or deleting any standalone daily note (1:1 mirror of Android CaptureAppend.appendDailyToNote).
+ */
+export function appendDailyToNotePatch(
+  target: Note,
+  allNotes: Note[],
+  now = Date.now(),
+): Partial<Note> {
+  const heading = dailyTitle(now)
+  const others = allNotes.filter((n) => n.id !== target.id)
+  const today = findTodaysDaily(others, now)
+  const dailyBody = today?.body.trim() ?? ''
+  const dailyItems: ChecklistItem[] = today
+    ? sortedChecklist(today).filter((c) => c.text.trim().length > 0)
+    : carryOverItems(previousDaily(others, now))
+
+  if (target.noteType === 'CHECKLIST') {
+    const existing = sortedChecklist(target)
+    const nextOrder = existing.length ? Math.max(...existing.map((c) => c.sortOrder)) + 1 : 0
+    const added: ChecklistItem[] = [newChecklistItem(heading, { sortOrder: nextOrder })]
+    if (dailyBody) {
+      for (const line of parseAppendLines(dailyBody)) {
+        added.push(newChecklistItem(line, { sortOrder: nextOrder + added.length }))
+      }
+    }
+    for (const item of dailyItems) {
+      added.push(newChecklistItem(item.text.trim(), {
+        isChecked: item.isChecked,
+        sortOrder: nextOrder + added.length,
+        indentLevel: item.indentLevel,
+      }))
+    }
+    return { checklist: [...existing, ...added] }
+  }
+
+  const lines: string[] = [`## ${heading}`]
+  if (dailyBody) lines.push(dailyBody)
+  if (dailyItems.length) {
+    for (const item of dailyItems) {
+      const indent = '  '.repeat(Math.max(0, Math.min(3, item.indentLevel || 0)))
+      const mark = item.isChecked ? 'x' : ' '
+      lines.push(`${indent}- [${mark}] ${item.text.trim()}`)
+    }
+  } else if (!dailyBody) {
+    lines.push('- [ ]')
+  }
+  return { body: buildAppendedText(target.body, lines.join('\n')) }
+}
+
+/** Appends a headed section (e.g. Today's agenda or Today's journal) neatly onto [target]. */
+export function appendSectionToNotePatch(
+  target: Note,
+  heading: string,
+  bodyText = '',
+): Partial<Note> | null {
+  const cleanHeading = heading.trim()
+  const cleanBody = bodyText.trim()
+  if (!cleanHeading && !cleanBody) return null
+  if (target.noteType === 'CHECKLIST') {
+    const items = [
+      ...(cleanHeading ? [cleanHeading] : []),
+      ...(cleanBody ? parseAppendLines(cleanBody) : []),
+    ]
+    return appendChecklistItemsToNotePatch(target, items)
+  }
+  const section = cleanHeading && cleanBody
+    ? `## ${cleanHeading}\n\n${cleanBody}`
+    : cleanHeading
+      ? `## ${cleanHeading}`
+      : cleanBody
+  return { body: buildAppendedText(target.body, section) }
 }
 
 /** Formats a concise, readable target label for the bottom capture bar's pinned pill. */

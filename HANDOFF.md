@@ -4,39 +4,31 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.69.0** (6 cross-platform 1:1 Android & Web upgrades:
-(1) **Pull-to-sync on Home** (`HomeScreen.kt` Material 3 `PullToRefreshBox` ↔ `NotesView.tsx` touch
-pull-to-refresh with `pullDistRef`): triggers immediate Drive sync when signed in or shows a
-`"Sign in to Google Drive to sync"` prompt with a 1-tap `Sync` action when signed out, keeping the
-Android search-bar swipe-down for Quick Switcher untouched;
-(2) **Device-local Note Font Size & Boldness sliders** (`NoteTypography.kt`,
-`NoteTypographySettings.kt`, `UserPreferencesRepository.kt` ↔ `store.ts`, `App.tsx`, `screens.tsx`,
-`styles.css`): `80%–160%` scale + `Normal / Medium / Semi-bold / Bold` (400–700) with live preview
-and Reset, applied to open note READ/EDIT content and Home card previews while keeping app chrome
-untouched;
-(3) **Full In-Note Search in READ & EDIT modes** (`InNoteFind.kt`, `EditingTools.kt`,
-`EditingPrivacyScreens.kt`, `MarkdownReader.kt`, `RichMarkdownEditor.kt`, `NoteDetailScreen.kt` ↔
-`editing.ts`, `editingTools.tsx`, `Markdown.tsx`, `RichMarkdownEditor.tsx`, `NoteEditor.tsx`):
-direct top-bar 🔍 icon visible on all screen widths (including 320px), inline amber/terracotta
-highlights (React `<mark>` in READ + non-mutating CSS Custom Highlight API in Web Rich Text +
-`VisualTransformation`/`AnnotatedString` on Android), `X of Y` Prev/Next auto-scroll across Title,
-Body, and Checklists, `Aa` & Whole word toggles, and Replace gated to EDIT mode;
-(4) **Deeper Insights optional Web Images** (`AiDeepInsights.kt` / `AiDeepInsightsUi.kt` ↔
-`deepInsights.ts` / `insights.tsx`): device-local `Include web images` toggle (Off by default)
-pulling up to 6 relevant images on both initial run and follow-ups via `v1.68.0` Web Image Search
-with multi-select & 1-tap offline attachment insert;
-(5) **Deeper Insights duplicate-free per-note history (`DeepSeenHistory`)**: persisted locally per
-note across Refresh & Clear (`deep_insights_seen.json` / `mykeep_deep_seen_v1`), injected into
-prompts (redacted when masking is on) and hard-filtered client-side against both seen history and
-live note content, with explicit `Reset history` button and automatic wipe on Vault lock / permanent
-delete;
-(6) **Keyword-free note merge selection**: new 3rd **`Pick notes`** tab inside **Duplicates & merges**
-(`DuplicatesAndMeetingScreens.kt` ↔ `screens.tsx`) with clickable filter/sort chips + sticky
-`Merge N…` bar, plus a 1-tap **`Select to merge`** Home chip with card checkboxes and direct `Merge`
-bar button; zero Room DB / Google Drive sync schema changes; zero new main Kotlin/Vite warnings;
-builds on v1.68.0 Web Image Search & Sticky Append-to-Existing-Note, v1.67.0 Conversational Deeper
-Insights, v1.66.2 web deploy blank-screen fix, v1.66.0 QR reconstruction & multi-select Rich Text
-Editor; full headless Android + Wear + Web + Playwright suites verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.69.1** (3 targeted bug fixes across Android & Web with 1:1
+parity:
+(1) **Reliable web image search append to existing notes** (`WebImageSearch.kt`, `CaptureActions.kt`,
+`WebImageSearchDialog.kt`, `MyKeepApp.kt`, `NoteDetailScreen.kt` ↔ `webImages.ts`, `App.tsx`):
+fixed coroutine cancellation when dismissing `WebImageSearchDialog` before `saveWebImages` finished
+(`NonCancellable` DB persistence + dismiss-after-save), added strict magic-byte raster validation
+(`PNG`/`JPEG`/`GIF`/`WebP`/`BMP`) with automatic `thumbnailUrl` fallback for spoofed HTML/SVG/AVIF
+responses, fixed Deeper Insights double-toast & null-save guard, allowed toolbar web-image insert in
+unlocked private notes, and kept scroll at the top when appending image-only captures;
+(2) **Inline Android voice note playback & Web synced audio hardening** (`VoiceAttachmentPlayer.kt`,
+`NoteDetailScreen.kt`, `DrawingAndVoiceScreens.kt` ↔ `store.ts`, `common.tsx`, `NoteEditor.tsx`):
+built reusable Warm Editorial `VoiceAttachmentPlayer` (Play/Pause, seek bar, elapsed/total clock,
+`1×/1.5×/2×` speed, `VoicePlaybackCoordinator` single-active auto-pause, injectable `VoicePlayerEngine`
+for tests) in both `NoteDetailScreen` and `VoiceNoteScreen` preview, configured `44.1 kHz / 128 kbps`
+mono AAC-LC recording with 0-byte guards, and re-wrapped `application/octet-stream` Drive-synced
+audio blobs with `att.mimeType` on Web;
+(3) **Capture-bar "Today's daily note" append to pinned existing note** (`CaptureAppend.kt`,
+`CaptureActions.kt`, `HomeScreen.kt`, `MyKeepApp.kt` ↔ `captureAppend.ts`, `store.ts`, `App.tsx`):
+appends dated `Daily · <date>` heading + today's daily items (or unticked carry-over items, or
+clean starter) into Text & Checklist pinned targets (plus Web capture-bar Agenda & Journal) without
+mutating standalone daily notes, while drawer/top-bar/`Ctrl+T` keep opening standalone daily notes;
+zero Room DB / Google Drive sync schema changes; builds on v1.69.0 pull-to-sync, font sliders,
+in-note search, Deeper Insights web images & dedup, and keyword-free merge picker; full headless
+Android (510 tests) + Wear + Web Vitest (340 tests) + Playwright (384 passed across 6 viewports)
+verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

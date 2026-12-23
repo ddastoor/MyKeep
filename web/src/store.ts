@@ -14,7 +14,7 @@ import { deduplicateAttachments, noteContentHash } from './domain/contentHash'
 import { BUILT_IN_TEMPLATES } from './domain/templates'
 import { toggleItem as toggleWithChildren } from './domain/powerLists'
 import { carryOverItems, dailyKey, dailyTitle, findTodaysDaily, previousDaily, type SavedSearch } from './domain/timeSavers'
-import { appendAttachmentsToNotePatch, appendChecklistItemsToNotePatch, appendPlaceToNotePatch, appendTextToNotePatch } from './domain/captureAppend'
+import { appendAttachmentsToNotePatch, appendChecklistItemsToNotePatch, appendDailyToNotePatch, appendPlaceToNotePatch, appendSectionToNotePatch, appendTextToNotePatch } from './domain/captureAppend'
 import { webDeviceName, resolveConflict, parseConflict, type Resolution } from './domain/reliability'
 import { replaceInNote, togglePinInTag, type FindOptions } from './domain/editing'
 import { encodeRecurrence, mergeNotes, nextResetAfter, parseRecurrence, renameLinks, normalizeTitle, uncheckMarkdownTasks, sortByAisle, type Recurrence } from './domain/notes'
@@ -461,6 +461,32 @@ export async function openOrCreateDailyNote(now = Date.now()): Promise<{ note: N
   return { note, created: true, carried: checklist.length }
 }
 
+/** Appends today's daily note heading + items neatly onto an existing note (with Version History + Drive sync). */
+export async function appendDailyToNote(noteId: string, now = Date.now()): Promise<Note | null> {
+  const existing = noteById(noteId)
+  if (!existing || existing.isTrashed || isPrivate(existing)) return null
+  const patch = appendDailyToNotePatch(existing, displayNotes(), now)
+  const next: Note = { ...existing, ...patch }
+  await saveNote(next, { recordVersion: true, label: "Appended today's daily note" })
+  return noteById(noteId) ?? next
+}
+
+/** Appends a headed section (e.g. Today's agenda or Today's journal) neatly onto an existing note. */
+export async function appendSectionToNote(
+  noteId: string,
+  heading: string,
+  bodyText: string,
+  label: string,
+): Promise<Note | null> {
+  const existing = noteById(noteId)
+  if (!existing || existing.isTrashed || isPrivate(existing)) return null
+  const patch = appendSectionToNotePatch(existing, heading, bodyText)
+  if (!patch) return existing
+  const next: Note = { ...existing, ...patch }
+  await saveNote(next, { recordVersion: true, label })
+  return noteById(noteId) ?? next
+}
+
 export async function markOpened(id: string) {
   const s = state.stored.find((n) => n.id === id)
   if (!s) return
@@ -581,18 +607,25 @@ export async function removeAttachment(noteId: string, attId: string) {
 }
 
 const blobUrls = new Map<string, string>()
-export async function attachmentUrl(attId: string): Promise<string | null> {
-  if (blobUrls.has(attId)) return blobUrls.get(attId)!
+export async function attachmentUrl(attId: string, fallbackMime?: string): Promise<string | null> {
+  const mime = fallbackMime?.split(';')[0].trim().toLowerCase() || ''
+  const key = mime ? `${attId}|${mime}` : attId
+  if (blobUrls.has(key)) return blobUrls.get(key)!
   const b = await db.getBlob(attId)
   if (!b) return null
-  const url = URL.createObjectURL(b)
-  blobUrls.set(attId, url)
+  const needsMime = !!mime && (!b.type || b.type === 'application/octet-stream')
+  const typed = needsMime ? new Blob([b], { type: mime }) : b
+  const url = URL.createObjectURL(typed)
+  blobUrls.set(key, url)
   return url
 }
 export function forgetAttachmentUrl(attId: string) {
-  const u = blobUrls.get(attId)
-  if (u) URL.revokeObjectURL(u)
-  blobUrls.delete(attId)
+  for (const [k, u] of blobUrls.entries()) {
+    if (k === attId || k.startsWith(`${attId}|`)) {
+      URL.revokeObjectURL(u)
+      blobUrls.delete(k)
+    }
+  }
 }
 
 // ---------------- Checklists ----------------

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { newChecklistItem, newNote, type Attachment, type Tag } from '../model'
+import { dailyKey, dailyTitle } from './timeSavers'
 import {
   appendAttachmentsToNotePatch,
   appendChecklistItemsToNotePatch,
+  appendDailyToNotePatch,
   appendPlaceToNotePatch,
+  appendSectionToNotePatch,
   appendTargetLabel,
   appendTextToNotePatch,
   buildAppendedText,
@@ -105,5 +108,63 @@ describe('captureAppend domain logic', () => {
     const longNote = newNote({ title: 'A very long note title that definitely exceeds thirty six characters in length' })
     expect(appendTargetLabel(longNote).length).toBeLessThanOrEqual(36)
     expect(appendTargetLabel(longNote).endsWith('…')).toBe(true)
+  })
+
+  it('appends today daily note heading + items (today or carry-over) neatly into TEXT and CHECKLIST targets', () => {
+    const yesterday = new Date(2026, 11, 22, 9, 0).getTime()
+    const today = new Date(2026, 11, 23, 9, 0).getTime()
+    const heading = dailyTitle(today)
+
+    const prevDaily = newNote({
+      title: dailyTitle(yesterday),
+      noteType: 'CHECKLIST',
+      sourceFingerprint: dailyKey(yesterday),
+      checklist: [
+        newChecklistItem('Pay electricity bill', { sortOrder: 0, isChecked: false }),
+        newChecklistItem('Done yesterday', { sortOrder: 1, isChecked: true }),
+        newChecklistItem('Call plumber', { sortOrder: 2, isChecked: false, indentLevel: 1 }),
+      ],
+    })
+
+    // 1. Carry-over from yesterday when no daily note exists for today yet.
+    const textPatch = appendDailyToNotePatch(activeOld, [prevDaily, activeOld], today)
+    expect(textPatch.body).toBe(`Sunscreen and flip-flops\n\n## ${heading}\n- [ ] Pay electricity bill\n  - [ ] Call plumber`)
+
+    const clPatch = appendDailyToNotePatch(activeNew, [prevDaily, activeNew], today)
+    expect(clPatch.checklist?.map((c) => c.text)).toEqual(['Milk', 'Eggs', heading, 'Pay electricity bill', 'Call plumber'])
+    expect(clPatch.checklist?.[4].indentLevel).toBe(1)
+
+    // 2. Uses today's standalone daily note items & body when present (leaving standalone note untouched).
+    const todayDaily = newNote({
+      title: heading,
+      body: 'Focus: ship v1.69.1',
+      noteType: 'CHECKLIST',
+      sourceFingerprint: dailyKey(today),
+      checklist: [
+        newChecklistItem('Fix audio playback', { sortOrder: 0, isChecked: true }),
+        newChecklistItem('Verify APK', { sortOrder: 1, isChecked: false }),
+      ],
+    })
+    const fromToday = appendDailyToNotePatch(activeOld, [prevDaily, todayDaily, activeOld], today)
+    expect(fromToday.body).toBe(`Sunscreen and flip-flops\n\n## ${heading}\nFocus: ship v1.69.1\n- [x] Fix audio playback\n- [ ] Verify APK`)
+
+    // 3. Clean starter when no daily notes exist yet.
+    const emptyText = appendDailyToNotePatch(activeOld, [activeOld], today)
+    expect(emptyText.body).toBe(`Sunscreen and flip-flops\n\n## ${heading}\n- [ ]`)
+    const emptyCl = appendDailyToNotePatch(activeNew, [activeNew], today)
+    expect(emptyCl.checklist?.map((c) => c.text)).toEqual(['Milk', 'Eggs', heading])
+
+    // 4. Target is today's daily note itself -> doesn't duplicate its own items.
+    const selfPatch = appendDailyToNotePatch(todayDaily, [todayDaily], today)
+    expect(selfPatch.checklist?.map((c) => c.text)).toEqual(['Fix audio playback', 'Verify APK', heading])
+  })
+
+  it('appends agenda/journal sections cleanly onto TEXT and CHECKLIST targets', () => {
+    const tPatch = appendSectionToNotePatch(activeOld, 'Journal · Wed, 23 Dec 2026', 'What went well today?')!
+    expect(tPatch.body).toBe('Sunscreen and flip-flops\n\n## Journal · Wed, 23 Dec 2026\n\nWhat went well today?')
+
+    const cPatch = appendSectionToNotePatch(activeNew, 'Agenda · Wed, 23 Dec 2026', '- 10:00 Standup\n- 15:00 Design review')!
+    expect(cPatch.checklist?.map((c) => c.text)).toEqual(['Milk', 'Eggs', 'Agenda · Wed, 23 Dec 2026', '10:00 Standup', '15:00 Design review'])
+    expect(appendSectionToNotePatch(activeOld, '  ', '  ')).toBeNull()
   })
 })

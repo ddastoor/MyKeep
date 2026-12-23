@@ -417,18 +417,39 @@ object WebImageSearch {
         mime.contains("png") -> "png"
         mime.contains("webp") -> "webp"
         mime.contains("gif") -> "gif"
+        mime.contains("bmp") -> "bmp"
         else -> "jpg"
     }
 
-    private fun detectMime(bytes: ByteArray, headerMime: String): String? {
-        val clean = headerMime.substringBefore(';').trim().lowercase()
-        if (clean.startsWith("image/")) return clean
-        if (bytes.size >= 4) {
-            if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "image/png"
-            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) return "image/jpeg"
-            if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) return "image/gif"
-            if (bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte()) return "image/webp"
-        }
+    /**
+     * Detects a decodable raster image format strictly from magic bytes (PNG, JPEG, GIF, WebP, BMP).
+     * Rejects HTML error/hotlink-block pages with spoofed image content-type headers as well as SVG/AVIF/HEIC
+     * payloads that Android's default image decoders cannot render reliably, allowing `downloadSelected`
+     * to fall back to the clean `thumbnailUrl`.
+     */
+    internal fun detectRasterMime(bytes: ByteArray): String? {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+        ) return "image/png"
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        ) return "image/jpeg"
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() &&
+            bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) return "image/webp"
+        if (bytes.size >= 2 &&
+            bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()
+        ) return "image/bmp"
         return null
     }
 
@@ -439,7 +460,8 @@ object WebImageSearch {
         if (reply.code !in 200..299) throw IllegalStateException("HTTP ${reply.code}")
         if (reply.body.isEmpty()) throw IllegalStateException("Empty image")
         if (reply.body.size > MAX_DOWNLOAD_BYTES) throw IllegalStateException("Image is larger than 12 MB")
-        val mime = detectMime(reply.body, reply.contentType) ?: throw IllegalStateException("URL did not return an image")
+        val mime = detectRasterMime(reply.body)
+            ?: throw IllegalStateException("URL did not return a supported image")
         destDir.mkdirs()
         val file = File(destDir, "webimg_${UUID.randomUUID()}.${extForMime(mime)}")
         file.writeBytes(reply.body)

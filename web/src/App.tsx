@@ -32,6 +32,7 @@ import * as insightPrefs from './insightsStore'
 import { AppLockGate, ClipboardBanner, openFloatingNote } from './ui/privacy'
 import { ActivityScreen, RecentScreen, ReplaceAcrossScreen } from './ui/editingTools'
 import { agendaBody, agendaKey, agendaTitle, morningBriefing, refreshAgendaBody } from './domain/integrations'
+import { journalPrompt, journalTitle } from './domain/insights'
 import { NAV } from './nav'
 import './ui/insights.css'
 
@@ -478,11 +479,11 @@ export function App() {
                 { label: 'Voice note', icon: 'mic', onClick: () => setCapture('voice') },
                 { label: 'Photo or video', icon: 'camera', testId: 'fab-camera', onClick: () => setCapture('camera') },
                 { label: 'Search web images', icon: 'image_search', testId: 'fab-web-images', onClick: () => setCapture('webimages') },
-                { label: "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void openDaily() },
-                { label: "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void openAgenda() },
+                { label: appendTargetNote ? "Append today's daily note" : "Today's daily note", icon: 'today', testId: 'fab-daily', onClick: () => void captureDaily() },
+                { label: appendTargetNote ? "Append today's agenda" : "Today's agenda (Calendar)", icon: 'event', testId: 'fab-agenda', onClick: () => void captureAgenda() },
                 { label: 'Scan a document', icon: 'scan', testId: 'fab-scan', onClick: () => setCapture('scan') },
                 { label: 'From a template', icon: 'sparkle', onClick: () => go('templates') },
-                { label: "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void openJournalLazy() },
+                { label: appendTargetNote ? "Append today's journal" : "Today's journal", icon: 'journal', testId: 'fab-journal', onClick: () => void captureJournal() },
                 { label: 'New habit', icon: 'habit', onClick: () => go('habits') },
                 { label: 'From Google Photos', icon: 'picture', divider: true, testId: 'fab-google-photos', onClick: () => setCapture('gphotos') },
                 { label: 'Place from Google Maps', icon: 'place', testId: 'fab-place', onClick: () => setCapture('place') },
@@ -520,7 +521,7 @@ export function App() {
           onClose={() => setCapture(null)}
           saveLabel={appendTargetNote ? `Add to ${appendTargetLabel(appendTargetNote)}` : 'Save voice note'}
           onSave={async (blob, ms, transcript) => {
-            const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
+            const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type || 'audio/webm', durationMs: ms, createdAt: Date.now(), transcript }
             await db.putBlob(a.id, blob)
             setCapture(null)
             if (appendTargetNote) await finishAppend(appendTargetNote.id, { attachments: [a], text: transcript, label: 'Appended voice note' }, 'Voice note added')
@@ -531,7 +532,7 @@ export function App() {
             setPendingExistingAction({
               subtitle: 'Pick the note to append this voice recording to.',
               run: async (target) => {
-                const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type, durationMs: ms, createdAt: Date.now(), transcript }
+                const a: Attachment = { id: uuid(), type: 'VOICE', caption: transcript.slice(0, 40) || 'Voice Recording', mimeType: blob.type || 'audio/webm', durationMs: ms, createdAt: Date.now(), transcript }
                 await db.putBlob(a.id, blob)
                 await finishAppend(target.id, { attachments: [a], text: transcript, label: 'Appended voice note' }, 'Voice note added')
               },
@@ -735,7 +736,7 @@ export function App() {
     return atts
   }
 
-  /** Appends to [noteId], toasts cleanly, and immediately opens the note scrolled to the bottom. */
+  /** Appends to [noteId], toasts cleanly, and immediately opens the note (top for image-only appends, bottom for text/list/voice). */
   async function finishAppend(
     noteId: string,
     payload: Parameters<typeof store.appendToNote>[1],
@@ -747,7 +748,13 @@ export function App() {
       return
     }
     store.toast(toastMsg)
-    openNote(updated.id, { scrollToBottom: true })
+    const onlyVisualImages =
+      !!payload.attachments?.length
+      && payload.attachments.every((a) => a.type === 'IMAGE' || a.type === 'DRAWING')
+      && !payload.text?.trim()
+      && !payload.checklistItems?.length
+      && !payload.place
+    openNote(updated.id, { scrollToBottom: !onlyVisualImages })
   }
 
   /** New note (or append to pinned note) with the images picked in a file chooser. */
@@ -875,6 +882,50 @@ export function App() {
     if (r.created) freshNotes.add(r.note.id)
     openNote(r.note.id)
     if (r.carried) store.toast(`Carried over ${r.carried} unticked item${r.carried === 1 ? '' : 's'} from your last daily note`)
+  }
+
+  /** Bottom capture bar: appends today's daily section when a target note is pinned, else opens standalone daily note. */
+  async function captureDaily() {
+    if (!appendTargetNote) { await openDaily(); return }
+    const updated = await store.appendDailyToNote(appendTargetNote.id)
+    if (!updated) { store.toast("Couldn't append to that note"); return }
+    store.toast(`Added today's daily note to ${appendTargetLabel(appendTargetNote)}`)
+    openNote(updated.id, { scrollToBottom: true })
+  }
+
+  /** Bottom capture bar: appends today's calendar agenda when a target note is pinned, else opens standalone agenda. */
+  async function captureAgenda() {
+    if (!appendTargetNote) { await openAgenda(); return }
+    try {
+      const { todaysEvents } = await import('./sync/googleExtras')
+      const events = await todaysEvents()
+      const updated = await store.appendSectionToNote(
+        appendTargetNote.id,
+        agendaTitle(),
+        agendaBody(events),
+        "Appended today's agenda",
+      )
+      if (!updated) { store.toast("Couldn't append to that note"); return }
+      store.toast(`Added today's agenda to ${appendTargetLabel(appendTargetNote)}`)
+      openNote(updated.id, { scrollToBottom: true })
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : "Couldn't read Google Calendar")
+    }
+  }
+
+  /** Bottom capture bar: appends today's journal prompt when a target note is pinned, else opens standalone journal. */
+  async function captureJournal() {
+    if (!appendTargetNote) { await openJournalLazy(); return }
+    const now = Date.now()
+    const updated = await store.appendSectionToNote(
+      appendTargetNote.id,
+      journalTitle(now),
+      journalPrompt(now),
+      "Appended today's journal",
+    )
+    if (!updated) { store.toast("Couldn't append to that note"); return }
+    store.toast(`Added today's journal to ${appendTargetLabel(appendTargetNote)}`)
+    openNote(updated.id, { scrollToBottom: true })
   }
 
   async function newNote(type: NoteType, partial: Parameters<typeof store.createNote>[0] = {}, fresh = true) {
