@@ -4,39 +4,31 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.72.0** (zero-duplicate Deeper Insights + continuous
-`+ More insights` discovery, lossless AI `Restructure note` with Preservation Audit, and
-multi-search `Pick notes` merge selection across Android & Web:
-- **Part A — Zero-Duplicate Deeper Insights & `+ More insights`** (`AiDeepInsights.kt`,
-  `AiDeepInsightsUi.kt`, `web/src/ai/deepInsights.ts`, `web/src/ui/insights.tsx`,
-  `web/src/ui/insights.css`): added multi-signal semantic client-side deduplication against the
-  live note (title, body, checklist, attachment captions/transcripts, tags, active reminder ±15 min)
-  and prior `DeepSeenHistory` (`rounds`, `summaries`, `imageStems`, `imageTitles`), with whole-phrase
-  containment, phone/email/code matching, numeric/code conflict guards so distinct numbered specs
-  survive, Wikimedia `640px-`/`960px-` canonical filename-stem dedup, multi-page image pagination
-  (`page = 1..3`), rotating Pass 2+ fresh-angle prompts, a 1-shot silent novelty retry, and a new
-  **`+ More insights`** button that appends `More insights · Round N` turns without wiping prior
-  rounds alongside **Refresh**;
-- **Part B — Lossless AI `Restructure note`** (`AiPresets.kt`, `AiNoteSheet.kt`, `AiAgent.kt`,
-  `NoteDetailScreen.kt`, `web/src/ai/presets.ts`, `web/src/ui/AiNoteDialog.tsx`,
-  `web/src/ai/agent.ts`, `web/src/polish.css`): added `AiPreset.RESTRUCTURE` (featured right under
-  Deeper insights in ✨ AI + `Organise` + Prompt Library), top style picker (`Restructure
-  automatically (best fit)`, 4 quick style chips, optional 1-line focus), deterministic client-side
-  **Preservation Audit** (`auditRestructurePreservation`) checking URLs, `[[note links]]`, emails,
-  phones, codes/IDs, numbers/prices/dates, checked `[x]` items, and substantive word retention,
-  green verified badge or amber warning + 1-tap `Restore missing details` (`runRestructureFix`),
-  `Preview` | `Compare before / after` toggle, and `[x]`/`[ ]` checklist-state preservation on apply
-  (plus fixed a synchronous-completion `job` race in `AiNoteSheet.kt` with an explicit `busy` flag);
-- **Part C — Multi-Search `Pick notes` (Merge)** (`DuplicatesAndMeetingScreens.kt`,
-  `web/src/ui/screens.tsx`, `web/src/styles.css`): added inline multi-word keyword search across
-  title, body, checklist items, and tag names inside `Duplicates & merges → Pick notes` while
-  preserving selections across consecutive searches, plus 1-tap `Select all (N)` / `Deselect
-  matches (N)`, `Selected (N)` filter chip, and a horizontally scrollable removable selected-notes
-  chip tray;
-zero Room DB / Google Drive sync schema changes; builds on v1.71.0 resilient web image previews &
-full-screen preview lightbox, v1.70.0 full-screen pull-to-sync, and v1.69.x features; full headless
-Android (528 tests across 56 suites) + Wear + Web Vitest (348 tests across 37 files) + Playwright
-(412 passed across 6 viewports including WCAG 2.1 AA) verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.72.1** (Web `Suggested merges` & `Duplicates` card checkbox
+selection fix, Android & Web Insights no-AI-key setup prompt, and Web cross-tab AI key `storage`
+sync, building on v1.72.0 zero-duplicate Deeper Insights + `+ More insights`, lossless AI
+`Restructure note`, and multi-search `Pick notes`:
+- **Web `Suggested merges` & `Duplicates` checkboxes** (`web/src/ui/screens.tsx`,
+  `web/src/ui/NoteCard.tsx`, `web/src/styles.css`): wired real per-suggestion exclusion state
+  (`excludedBySuggestion`) so clicking any card's checkbox unticks/re-ticks individual notes in
+  `Suggested merges` (bringing Web to 1:1 parity with Android's `MergeSuggestionsList`), keeps
+  checkboxes always visible with non-overlapping title padding, dims unticked cards, updates
+  counts (`3 of 4 selected`) & button (`Merge 3 notes…` / `Pick 2 or more`), merges only ticked
+  notes, and wired `Duplicates` tab checkboxes (`keepByGroup`) to pick which copy to keep;
+- **Insights AI-key setup prompt (Android & Web)** (`AiDeepInsightsUi.kt`, `NoteDetailScreen.kt`,
+  `web/src/ui/insights.tsx`, `web/src/ui/NoteEditor.tsx`): shows a subtle `deep_insights_setup` /
+  `deep-insights-setup` prompt with a 1-tap `Add an AI key` button inside an expanded note's
+  Insights panel when no AI key is configured on that device (for non-private notes), while keeping
+  the top-bar `✨` button and active `deep_insights` panel hidden until configured;
+- **Web cross-tab AI key sync** (`web/src/ai/keyVault.ts`): listens to `window` `storage` events
+  for `mykeep-ai-key-v1`, backup key, prefs, and `localStorage.clear()` so all open tabs update
+  immediately (keeping unlocked sessions alive on model-only edits, and locking immediately if key
+  ciphertext changes or is removed);
+zero Room DB / Google Drive sync schema changes; builds on v1.72.0 zero-duplicate Deeper Insights
++ `+ More insights` / lossless AI `Restructure note` / multi-search `Pick notes`, v1.71.0 web image
+preview lightbox, v1.70.0 full-screen pull-to-sync, and v1.69.x features; full headless Android
+(529 tests across 56 suites) + Wear + Web Vitest (349 tests across 37 files) + Playwright (424
+passed across 6 viewports including WCAG 2.1 AA) verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

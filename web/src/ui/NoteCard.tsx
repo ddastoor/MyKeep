@@ -32,7 +32,7 @@ function CoverImage({ id }: { id: string }) {
   return <div className="cover" data-testid="card-cover" style={{ backgroundImage: url ? `url("${url}")` : undefined, background: url ? undefined : 'var(--surface-variant)' }} />
 }
 
-export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, titleOnly, syncState, pinnedHere, drag }: {
+export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selected, selecting, onOpen, onToggleSelect, titleOnly, syncState, pinnedHere, drag, selectTestId, selectLabel }: {
   /** Drag-to-reorder handlers, in Sort: Custom. */
   drag?: React.HTMLAttributes<HTMLDivElement> & { draggable?: boolean }
   note: Note
@@ -48,6 +48,8 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
   selecting: boolean
   onOpen: (n: Note) => void
   onToggleSelect: (n: Note) => void
+  selectTestId?: string
+  selectLabel?: string
 }) {
   // Note colors by rule: notes left in the default color take the first matching rule's color.
   const rules = usePower((p) => p.colorRules)
@@ -86,7 +88,8 @@ export const NoteCard = memo(function NoteCard({ note, open, tags, dark, selecte
         <div className="card-media">{visuals.slice(0, 3).map((a) => <Thumb key={a.id} id={a.id} alt={a.caption || 'Image'} />)}</div>
       )}
       {!masked && !hidden && !cover && visuals.length === 0 && videos.length > 0 && <VideoThumb att={videos[0]} />}
-      <button type="button" className="icon-btn sm select-box" aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected}
+      <button type="button" className="icon-btn sm select-box" aria-label={selectLabel ?? (selected ? 'Deselect note' : 'Select note')} aria-pressed={selected}
+        data-testid={selectTestId}
         onClick={(e) => { e.stopPropagation(); onToggleSelect(note) }}>
         <Icon name={selected ? 'checkbox' : 'checkbox_blank'} size={20} />
       </button>

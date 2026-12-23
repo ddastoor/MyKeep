@@ -643,6 +643,38 @@ describe('AI key vault', () => {
     expect(await vault.unseal(now, password)).toBe('AIzaOLD')
     vault.deleteKey()
   })
+  it('syncs AI key state across browser tabs via storage events', async () => {
+    vault.deleteKey()
+    let notifications = 0
+    const unsub = vault.subscribe(() => { notifications++ })
+    try {
+      // Another tab saves a key into localStorage
+      const sealed = await vault.seal('AIzaTAB1', 'pw123456', 'gemini', 'gemini-flash-latest', { memoryKiB: 64, iterations: 1, parallelism: 1 })
+      localStorage.setItem('mykeep-ai-key-v1', JSON.stringify(sealed))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mykeep-ai-key-v1' }))
+      expect(vault.isConfigured()).toBe(true)
+      expect(vault.getSnapshot().sealed?.model).toBe('gemini-flash-latest')
+      expect(notifications).toBeGreaterThan(0)
+
+      // Unlock here, then another tab changes only the model -> stays unlocked with updated model
+      expect(await vault.unlock('pw123456')).toBe(true)
+      expect(vault.isUnlocked()).toBe(true)
+      const currentSealed = JSON.parse(localStorage.getItem('mykeep-ai-key-v1')!) as vault.SealedKey
+      localStorage.setItem('mykeep-ai-key-v1', JSON.stringify({ ...currentSealed, model: 'gemini-2.5-flash' }))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mykeep-ai-key-v1' }))
+      expect(vault.isUnlocked()).toBe(true)
+      expect(vault.getSnapshot().sealed?.model).toBe('gemini-2.5-flash')
+
+      // Another tab clears storage -> locks and clears sealed state
+      localStorage.removeItem('mykeep-ai-key-v1')
+      window.dispatchEvent(new StorageEvent('storage', { key: null }))
+      expect(vault.isConfigured()).toBe(false)
+      expect(vault.isUnlocked()).toBe(false)
+    } finally {
+      unsub()
+      vault.deleteKey()
+    }
+  })
 })
 
 describe('AI tools across notes', () => {

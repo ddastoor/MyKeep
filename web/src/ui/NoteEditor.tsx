@@ -1109,7 +1109,7 @@ function Editor({ id, dark, onClose }: { id: string; dark: boolean; onClose: () 
               ))}</div>}
             </div>
           )}
-          {!focus && !draft.isTrashed && <Suspense fallback={null}><NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertQr={insertCleanQr} onInsertLink={!draft.isTrashed ? (t) => {
+          {!focus && !draft.isTrashed && <Suspense fallback={null}><NoteInsights note={draft} openRequest={deepInsightsReq} autoRun={pendingDeepRun} onAutoRunConsumed={() => setPendingDeepRun(false)} onInsertQr={insertCleanQr} onSetupAiKey={() => requestExit(() => { history.replaceState(null, '', '#/ai'); window.dispatchEvent(new HashChangeEvent('hashchange')) })} onInsertLink={!draft.isTrashed ? (t) => {
             const cur = draftRef.current
             if (noteAlreadyLinks(cur, t)) { store.toast('Already linked'); return }
             if (cur.noteType === 'CHECKLIST') {

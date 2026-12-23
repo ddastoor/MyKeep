@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -578,5 +581,49 @@ class V172DeepInsightsAndRestructureTest {
         composeRule.onNodeWithTag("pick_merge_button").performClick()
         composeRule.onNodeWithText("Merge").performClick()
         assertEquals(listOf("n1", "n3"), mergedSelection)
+    }
+
+    // ==================== v1.72.1: INSIGHTS AI-KEY SETUP PROMPT ====================
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h568dp-mdpi", fontScale = 2.0f)
+    fun deepInsightsSection_withoutKeyShowsSetupPromptAndNavigatesCleanlyAt320dp200Percent() {
+        val prefs = context.getSharedPreferences("v1721_nokey_${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val keys = AiKeyStore(prefs, PlainTestCipher())
+        val normalNote = NoteWithDetails(note = NoteEntity(id = "n-nokey", title = "Asian Store", body = "Check hours"))
+        val privateNote = NoteWithDetails(note = NoteEntity(id = "n-priv", title = "Vault Secret", body = "Hidden", isLocked = true))
+        val actions = DeepInsightsActions(
+            onOpenNote = {}, onLinkNote = null, onAddTag = {}, onSetReminder = {},
+            onAddTodos = null, onNewChecklist = {}, onAppendText = null,
+        )
+        var setupClicked = 0
+        var activeNote by mutableStateOf(normalNote)
+        composeRule.setContent {
+            MyKeepTheme {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    DeepInsightsSection(
+                        keys = keys,
+                        details = activeNote,
+                        allNotes = listOf(normalNote),
+                        noteTagPaths = emptyList(),
+                        allTagPaths = emptyList(),
+                        actions = actions,
+                        onSetupAiKey = { setupClicked++ },
+                    )
+                }
+            }
+        }
+        // Without a key: deep_insights is absent, subtle setup prompt appears and navigates cleanly.
+        composeRule.onNodeWithTag("deep_insights").assertDoesNotExist()
+        composeRule.onNodeWithTag("deep_insights_setup").assertIsDisplayed()
+        composeRule.onNodeWithTag("deep_insights_setup_btn").assertIsDisplayed().performClick()
+        assertEquals(1, setupClicked)
+        val violations = LayoutLint.check(composeRule.onRoot().fetchSemanticsNode())
+        assertEquals("LayoutLint violations:\n${violations.joinToString("\n")}", emptyList<LayoutLint.Violation>(), violations)
+
+        // Private notes show neither Deeper insights nor the setup prompt.
+        composeRule.runOnIdle { activeNote = privateNote }
+        composeRule.onNodeWithTag("deep_insights_setup").assertDoesNotExist()
+        composeRule.onNodeWithTag("deep_insights").assertDoesNotExist()
     }
 }

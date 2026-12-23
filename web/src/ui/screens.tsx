@@ -6,7 +6,7 @@ import * as store from '../store'
 import * as drive from '../sync/drive'
 import { DEFAULT_TAG_COLOR, NOTE_COLORS, isPrivate, noteColor, tagColorCss, uuid, type Note, type NoteTemplate, type Tag } from '../model'
 import { findDuplicates, groupTimeline, staleNotes } from '../domain/notes'
-import { suggest as suggestMerges, type Suggestion } from '../domain/mergeSuggestions'
+import { suggest as suggestMerges } from '../domain/mergeSuggestions'
 import { DRIVE_READONLY_SCOPE, downloadDriveFile, findTakeoutFiles, formatSize, type DriveZip } from '../sync/driveTakeout'
 import { exportJsonBundle, exportMarkdownZip, importJsonBundle, importTakeoutFile, type ImportSummary } from '../domain/takeout'
 import { Icon } from './Icon'
@@ -254,7 +254,9 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
   const notes = store.displayNotes(s)
   const [tab, setTab] = useState<'duplicates' | 'suggestions' | 'pick'>('duplicates')
   const [threshold, setThreshold] = useState(0.8)
-  const [merging, setMerging] = useState<Suggestion | null>(null)
+  const [merging, setMerging] = useState<{ noteIds: string[]; defaultTitle: string } | null>(null)
+  const [excludedBySuggestion, setExcludedBySuggestion] = useState<Record<string, string[]>>({})
+  const [keepByGroup, setKeepByGroup] = useState<Record<string, string>>({})
   const [pickedIds, setPickedIds] = useState<string[]>([])
   const [pickQuery, setPickQuery] = useState('')
   const [pickFilter, setPickFilter] = useState<string>('all')
@@ -316,7 +318,36 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
       })
     }
   }
-  const card = (n: Note, selected = false) => <NoteCard key={n.id} note={n} open tags={s.tags} dark={dark} selected={selected} selecting={false} onOpen={(x) => openNote(x.id)} onToggleSelect={() => undefined} />
+  const toggleSuggestionNote = (sgKey: string, noteId: string) => {
+    setExcludedBySuggestion((prev) => {
+      const cur = prev[sgKey] ?? []
+      return {
+        ...prev,
+        [sgKey]: cur.includes(noteId) ? cur.filter((id) => id !== noteId) : [...cur, noteId],
+      }
+    })
+  }
+  const card = (
+    n: Note,
+    selected = false,
+    onToggleSelect: (x: Note) => void = () => undefined,
+    selectTestId?: string,
+    selectLabel?: string,
+  ) => (
+    <NoteCard
+      key={n.id}
+      note={n}
+      open
+      tags={s.tags}
+      dark={dark}
+      selected={selected}
+      selecting={false}
+      onOpen={(x) => openNote(x.id)}
+      onToggleSelect={onToggleSelect}
+      selectTestId={selectTestId}
+      selectLabel={selectLabel}
+    />
+  )
   return (
     <div>
       <h1 className="page-title">Duplicates &amp; merges</h1>
@@ -326,35 +357,79 @@ export function DuplicatesScreen({ dark }: { dark: boolean }) {
         <button type="button" role="tab" aria-selected={tab === 'pick'} className={`chip${tab === 'pick' ? ' selected' : ''}`} data-testid="pick-merge-tab" onClick={() => setTab('pick')}>Pick notes</button>
       </div>
       {tab === 'duplicates' ? (<>
-        <p className="page-sub">Notes that say (nearly) the same thing. Merging keeps everything: lines and items only in the copies are added to the note you keep, and the copies go to Trash.</p>
+        <p className="page-sub">Notes that say (nearly) the same thing. Tick the note you want to keep; lines and items only in the copies are merged into it, and the copies go to Trash.</p>
         <label className="field" style={{ maxWidth: 420 }}><span>How similar: {Math.round(threshold * 100)}%</span>
           <input type="range" min={0.5} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
         </label>
         {groups.length === 0 && <div className="panel"><p className="muted">No duplicates found.</p></div>}
-        {groups.map((g) => (
-          <div key={g.primary.id} className="panel">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <strong>{g.duplicates.length + 1} notes, {Math.round(g.similarity * 100)}% alike</strong>
-              <button type="button" className="btn primary" onClick={() => store.mergeInto(g.primary.id, g.duplicates.map((d) => d.id))}><Icon name="merge" size={18} /><span>Merge into kept note</span></button>
+        {groups.map((g) => {
+          const allGroupNotes = [g.primary, ...g.duplicates]
+          const gKey = allGroupNotes.map((n) => n.id).sort().join(',')
+          const keepId = allGroupNotes.some((n) => n.id === keepByGroup[gKey]) ? keepByGroup[gKey] : g.primary.id
+          const otherIds = allGroupNotes.filter((n) => n.id !== keepId).map((n) => n.id)
+          return (
+            <div key={gKey} className="panel">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong>{allGroupNotes.length} notes, {Math.round(g.similarity * 100)}% alike</strong>
+                <button type="button" className="btn primary" onClick={() => store.mergeInto(keepId, otherIds)}><Icon name="merge" size={18} /><span>Merge into kept note</span></button>
+              </div>
+              <div className="grid dup-keep-grid" style={{ marginTop: 12 }}>
+                {allGroupNotes.map((n) => card(
+                  n,
+                  n.id === keepId,
+                  (x) => setKeepByGroup((prev) => ({ ...prev, [gKey]: x.id })),
+                  `dup-keep-${n.id}`,
+                  n.id === keepId ? `Keeping ${n.title.trim() || 'Untitled note'}` : `Keep ${n.title.trim() || 'Untitled note'} instead`,
+                ))}
+              </div>
             </div>
-            <div className="grid" style={{ marginTop: 12 }}>
-              {[g.primary, ...g.duplicates].map((n) => card(n, n.id === g.primary.id))}
-            </div>
-          </div>
-        ))}
+          )
+        })}
       </>) : tab === 'suggestions' ? (<>
-        <p className="page-sub">Notes that belong together: they share a number (Aadhaar, PAN, an account), an email address, a word in their titles, or a small tag. Merging makes one new note with everything in them.</p>
+        <p className="page-sub">Notes that belong together: they share a number (Aadhaar, PAN, an account), an email address, a word in their titles, or a small tag. Untick any that don&apos;t belong, then merge the rest into one new note.</p>
         {suggestions.length === 0 && <div className="panel"><p className="muted">No suggestions right now.</p></div>}
-        {suggestions.map((sg) => (
-          <div key={sg.notes.map((n) => n.id).join()} className="panel" data-testid="merge-suggestion">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <div style={{ minWidth: 0 }}><strong>{sg.label}</strong><div className="muted small">{sg.reason} · {sg.notes.length} notes</div></div>
-              <button type="button" className="btn primary" data-testid="merge-suggestion-button" onClick={() => setMerging(sg)}><Icon name="merge" size={18} /><span>Merge…</span></button>
+        {suggestions.map((sg) => {
+          const sgKey = sg.notes.map((n) => n.id).sort().join(',')
+          const offSet = new Set(excludedBySuggestion[sgKey] ?? [])
+          const chosen = sg.notes.filter((n) => !offSet.has(n.id))
+          const canMerge = chosen.length >= 2
+          const subtitleCount = chosen.length === sg.notes.length
+            ? `${sg.notes.length} notes`
+            : `${chosen.length} of ${sg.notes.length} selected`
+          return (
+            <div key={sgKey} className="panel" data-testid="merge-suggestion">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div style={{ minWidth: 0 }}><strong>{sg.label}</strong><div className="muted small">{sg.reason} · {subtitleCount}</div></div>
+                <button
+                  type="button"
+                  className="btn primary"
+                  data-testid="merge-suggestion-button"
+                  disabled={!canMerge}
+                  onClick={() => setMerging({
+                    noteIds: chosen.map((n) => n.id),
+                    defaultTitle: sg.defaultTitle,
+                  })}
+                >
+                  <Icon name="merge" size={18} />
+                  <span>{canMerge ? `Merge ${chosen.length} notes…` : 'Pick 2 or more'}</span>
+                </button>
+              </div>
+              <div className="grid merge-selectable-grid" style={{ marginTop: 12 }}>
+                {sg.notes.map((n) => {
+                  const included = !offSet.has(n.id)
+                  return card(
+                    n,
+                    included,
+                    (x) => toggleSuggestionNote(sgKey, x.id),
+                    `merge-suggestion-pick-${n.id}`,
+                    included ? `Exclude ${n.title.trim() || 'Untitled note'} from merge` : `Include ${n.title.trim() || 'Untitled note'} in merge`,
+                  )
+                })}
+              </div>
             </div>
-            <div className="grid" style={{ marginTop: 12 }}>{sg.notes.map((n) => card(n))}</div>
-          </div>
-        ))}
-        {merging && <MergeNotesDialog noteIds={merging.notes.map((n) => n.id)} defaultTitle={merging.defaultTitle} onClose={() => setMerging(null)} onMerged={(id) => openNote(id)} />}
+          )
+        })}
+        {merging && <MergeNotesDialog noteIds={merging.noteIds} defaultTitle={merging.defaultTitle} onClose={() => setMerging(null)} onMerged={(id) => openNote(id)} />}
       </>) : (<>
         <p className="page-sub">Tick any 2 or more notes below to merge — browse, filter, or run multiple keyword searches while keeping your picks.</p>
         <div className="pick-merge-search-row">

@@ -147,6 +147,8 @@ fun DeepInsightsSection(
     /** When true, starts Deeper insights once (e.g. opened from the ✨ AI menu) and calls [onAutoRunConsumed]. */
     autoRun: Boolean = false,
     onAutoRunConsumed: () -> Unit = {},
+    /** Opens the "Add an AI key" screen when no AI key is configured on this phone yet. */
+    onSetupAiKey: (() -> Unit)? = null,
 ) {
     val keyState by keys.state.collectAsState()
     val context = LocalContext.current
@@ -156,7 +158,45 @@ fun DeepInsightsSection(
             AiDeepInsights.resetSeenHistory(context, details.note.id)
         }
     }
-    if (!keyState.configured || details.note.isPrivate) return
+    if (details.note.isPrivate) return
+    if (!keyState.configured) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .testTag("deep_insights_setup"),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(AiIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Deeper insights", style = MaterialTheme.typography.titleSmall)
+                }
+                Text(
+                    "Set up an AI key on this phone to research notes on the web. Keys stay encrypted on-device and are never synced.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onSetupAiKey != null) {
+                    FilledTonalButton(
+                        onClick = onSetupAiKey,
+                        modifier = Modifier.testTag("deep_insights_setup_btn"),
+                    ) {
+                        Text("Add an AI key")
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current

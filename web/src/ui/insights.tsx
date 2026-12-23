@@ -420,7 +420,7 @@ const ENTITY_LABELS: [keyof Entities, string][] = [
 ]
 
 /** Related notes (with "link it"), suggested tags and what the note mentions; ✨ Deeper insights with an AI key. */
-export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInsertQr, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
+export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInsertQr, onSetupAiKey, openRequest = 0, autoRun = false, onAutoRunConsumed }: {
   note: Note
   onInsertLink?: (title: string) => void
   /** Saves a change to the note through the editor, as one version; absent when the note can't be edited. */
@@ -429,6 +429,8 @@ export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInser
   onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>
   /** Inserts a freshly reconstructed crisp square QR PNG from a note photo. */
   onInsertQr?: (payload: string) => Promise<void>
+  /** Opens the "Add an AI key" screen safely (e.g. checking for unsaved note changes first). */
+  onSetupAiKey?: () => void
   /** Increment to expand the panel and scroll it into view (e.g. from the top-bar ✨ AI dialog). */
   openRequest?: number
   /** When true, runs Deeper insights once when open and notifies [onAutoRunConsumed]. */
@@ -457,7 +459,7 @@ export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInser
     <details ref={detailsRef} className="insights" data-testid="note-insights" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary><Icon name="hub" size={18} /><span>{ai.sealed ? 'Insights: related notes, tags & Deeper insights' : 'Insights: related notes, tags and mentions'}</span></summary>
       {open && <>
-        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} onAddImages={onAddImages} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
+        <DeepInsightsSection note={note} onInsertLink={onInsertLink} onPatch={onPatch} onAddImages={onAddImages} onSetupAiKey={onSetupAiKey} autoRun={autoRun} onAutoRunConsumed={onAutoRunConsumed} />
         <QrPhotoSection note={note} onInsertQr={onInsertQr} inInsights />
         <div className="insights-sec">
           <strong>Related notes</strong>
@@ -508,7 +510,7 @@ export function NoteInsights({ note, onInsertLink, onPatch, onAddImages, onInser
  * next-question chips. Persisted locally per note with an Expand modal for longer threads.
  * Same section on Android (DeepInsightsSection in AiDeepInsightsUi.kt).
  */
-function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
+function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, onSetupAiKey, autoRun = false, onAutoRunConsumed }: { note: Note; onInsertLink?: (title: string) => void; onPatch?: (patch: Partial<Note>, label: string) => Promise<void>; onAddImages?: (images: WebImageResult[]) => Promise<{ added: number; corsBlocked: number }>; onSetupAiKey?: () => void; autoRun?: boolean; onAutoRunConsumed?: () => void }) {
   const ai = vault.useAiState()
   const notes = store.useNotes()
   const tags = store.useStore((s) => s.tags)
@@ -671,7 +673,31 @@ function DeepInsightsSection({ note, onInsertLink, onPatch, onAddImages, autoRun
     }
   }, [autoRun]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!ai.sealed || isPrivate(note)) return null
+  if (isPrivate(note)) return null
+  if (!ai.sealed) {
+    return (
+      <div className="insights-sec deep-insights-setup" data-testid="deep-insights-setup">
+        <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="row" style={{ gap: 6, alignItems: 'flex-start', flexWrap: 'nowrap', flex: '1 1 180px' }}>
+            <span style={{ flex: 'none', marginTop: 2, display: 'inline-flex' }}><Icon name="sparkle" size={16} /></span>
+            <span><strong>Deeper insights</strong> — set up an AI key on this device to research notes on the web.</span>
+          </span>
+          <button
+            type="button"
+            className="btn tonal sm"
+            data-testid="deep-insights-setup-btn"
+            onClick={() => { if (onSetupAiKey) onSetupAiKey(); else go('ai') }}
+          >
+            <Icon name="key" size={16} />
+            Add an AI key
+          </button>
+        </div>
+        <p className="muted small" style={{ margin: '4px 0 0' }}>
+          Your AI key stays encrypted in this browser only and is never synced to Google Drive.
+        </p>
+      </div>
+    )
+  }
   const byId = new Map(notes.map((n) => [n.id, n]))
   const linkedKeys = linkedTitleKeys(note)
   const mark = (turnId: string, key: string) => {

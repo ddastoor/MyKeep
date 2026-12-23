@@ -102,6 +102,30 @@ function emit() {
   snapshot = { sealed: readSealed(), unlocked: apiKey != null, prefs: readPrefs(), hasBackup: readBackup() != null }
   listeners.forEach((l) => l())
 }
+
+/** Keeps open tabs in sync when the AI key, backup key, or AI prefs change in another tab. */
+function syncFromStorage(changedKey: string | null) {
+  if (changedKey !== null && changedKey !== STORE_KEY && changedKey !== BACKUP_KEY && changedKey !== PREFS_KEY) return
+  if (changedKey === null || changedKey === STORE_KEY) {
+    const prev = snapshot.sealed
+    const next = readSealed()
+    const keyChanged = !next || !prev || next.data !== prev.data || next.salt !== prev.salt || next.provider !== prev.provider
+    if (keyChanged) {
+      apiKey = null
+      backupKey = null
+      if (lockTimer) clearTimeout(lockTimer)
+      lockTimer = null
+    }
+  } else if (changedKey === BACKUP_KEY) {
+    backupKey = null
+  }
+  emit()
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e) => syncFromStorage(e.key))
+}
+
 export function subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } }
 export function getSnapshot(): Snapshot { return snapshot }
 export function useAiState(): Snapshot { return useSyncExternalStore(subscribe, getSnapshot) }

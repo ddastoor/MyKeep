@@ -2441,6 +2441,12 @@ private fun NoteDetailContent(
                         tags = insightTags,
                         autoRun = pendingDeepRun,
                         onAutoRunConsumed = { pendingDeepRun = false },
+                        onSetupAiKey = if (editable) {
+                            {
+                                commitEdits(recordVersion = false)
+                                onOpenAiAssistant()
+                            }
+                        } else null,
                     )
                 },
             )
