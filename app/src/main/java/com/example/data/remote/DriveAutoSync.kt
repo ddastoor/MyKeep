@@ -116,6 +116,16 @@ class DriveAutoSync(
         requests.tryEmit(waitMs)
     }
 
+    /** Marks that Google requires an interactive sign-in before sync can resume. */
+    fun markNeedsSignIn() {
+        _needsSignIn.value = true
+    }
+
+    /** Clears the interactive sign-in warning once a token or sync succeeds. */
+    fun clearNeedsSignIn() {
+        _needsSignIn.value = false
+    }
+
     /** The app came to the front: pull now, then every couple of minutes while it stays open. */
     fun onForeground() {
         inForeground = true
@@ -253,5 +263,55 @@ class DriveSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 WorkManager.getInstance(context).cancelUniqueWork(SOON)
             }
         }
+    }
+}
+
+sealed interface ManualSyncOutcome {
+    data class Synced(val uploadedNotes: Int, val downloadedNotes: Int) : ManualSyncOutcome
+    data object Offline : ManualSyncOutcome
+    data object SignedOut : ManualSyncOutcome
+    data object NeedsSignIn : ManualSyncOutcome
+    data class Error(val message: String) : ManualSyncOutcome
+}
+
+/**
+ * Pure coordinator for user-triggered Drive syncs (pull-to-sync or top-right cloud tap):
+ * checks connectivity, silently refreshes an expired/missing OAuth token via [restoreSession],
+ * retries once on an HTTP 401 expiry, and reports clear outcomes for UI toasts & actions.
+ */
+suspend fun runManualDriveSync(
+    online: Boolean,
+    signedInEmail: String?,
+    hasActiveSession: () -> Boolean,
+    restoreSession: suspend (String) -> String?,
+    syncOnce: suspend () -> DriveSyncStatus,
+    onNeedsSignIn: () -> Unit = {},
+    onSessionRestored: () -> Unit = {},
+): ManualSyncOutcome {
+    if (!online) return ManualSyncOutcome.Offline
+    if (!hasActiveSession()) {
+        if (signedInEmail.isNullOrBlank()) return ManualSyncOutcome.SignedOut
+        val restored = restoreSession(signedInEmail)
+        if (restored.isNullOrBlank()) {
+            onNeedsSignIn()
+            return ManualSyncOutcome.NeedsSignIn
+        }
+        onSessionRestored()
+    }
+    var status = syncOnce()
+    // If an expired cached token caused HTTP 401 (which clears the cached session), refresh and retry once.
+    if (status is DriveSyncStatus.Error && !hasActiveSession() && !signedInEmail.isNullOrBlank()) {
+        val refreshed = restoreSession(signedInEmail)
+        if (refreshed.isNullOrBlank()) {
+            onNeedsSignIn()
+            return ManualSyncOutcome.NeedsSignIn
+        }
+        onSessionRestored()
+        status = syncOnce()
+    }
+    return when (status) {
+        is DriveSyncStatus.Synced -> ManualSyncOutcome.Synced(status.uploadedNotes, status.downloadedNotes)
+        is DriveSyncStatus.Error -> ManualSyncOutcome.Error(status.message)
+        else -> ManualSyncOutcome.SignedOut
     }
 }

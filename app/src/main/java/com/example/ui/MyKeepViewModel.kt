@@ -39,6 +39,8 @@ import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.DriveSyncStatus
 import com.example.data.remote.DriveAutoSync
+import com.example.data.remote.ManualSyncOutcome
+import com.example.data.remote.runManualDriveSync
 import com.example.domain.AutoSync
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.ChecklistSnapshotItem
@@ -142,6 +144,8 @@ data class HomeUiState(
     val syncOverview: AutoSync.Overview = AutoSync.overview(
         connected = false, syncing = false, online = true, pending = 0, failed = false,
     ),
+    /** True while a manual sync (pull-to-sync or top-right tap) is refreshing the token or syncing. */
+    val isManualSyncing: Boolean = false,
 )
 
 sealed class TakeoutUiState {
@@ -315,6 +319,7 @@ class MyKeepViewModel(
      * retries after a failure, and in the background with WorkManager.
      */
     val autoSync = DriveAutoSync(viewModelScope, appContext, driveSyncManager, repository, preferencesRepository)
+    private val _isManualSyncing = MutableStateFlow(false)
 
     val homeUiState: StateFlow<HomeUiState> = combine(
         repository.allNotesFlow,
@@ -336,13 +341,14 @@ class MyKeepViewModel(
         state.copy(driveSyncStatus = syncStatus)
     }.combine(_vaultUnlocked) { state, unlocked ->
         state.copy(vaultSessionUnlocked = unlocked)
-    }.combine(combine(autoSync.online, autoSync.needsSignIn) { online, signIn -> online to signIn }) { state, (online, needsSignIn) ->
+    }.combine(combine(autoSync.online, autoSync.needsSignIn, _isManualSyncing) { online, signIn, manual -> Triple(online, signIn, manual) }) { state, (online, needsSignIn, manualSyncing) ->
         val status = state.driveSyncStatus
         state.copy(
+            isManualSyncing = manualSyncing,
             syncOverview = AutoSync.overview(
                 connected = state.preferences.signedInEmail != null ||
                     (status !is DriveSyncStatus.Disconnected && status !is DriveSyncStatus.SetupRequired),
-                syncing = status is DriveSyncStatus.Syncing,
+                syncing = status is DriveSyncStatus.Syncing || manualSyncing,
                 online = online,
                 pending = state.dirtyNotesCount,
                 failed = status is DriveSyncStatus.Error,
@@ -1682,13 +1688,43 @@ class MyKeepViewModel(
     /** MyKeep went to the background: unsynced changes are handed to a background sync. */
     fun onAppBackground() = autoSync.onBackground()
 
-    fun triggerDriveSyncNow() {
+    fun triggerDriveSyncNow(onOpenSyncScreen: (() -> Unit)? = null) {
+        if (_isManualSyncing.value) return
         viewModelScope.launch {
-            val status = driveSyncManager.syncWithGoogleDrive()
-            when (status) {
-                is DriveSyncStatus.Synced -> emitMessage("Synced ${status.uploadedNotes} notes (${status.downloadedNotes} pulled)")
-                is DriveSyncStatus.Error -> emitMessage(status.message)
-                else -> Unit
+            _isManualSyncing.value = true
+            try {
+                val email = preferencesRepository.preferencesFlow.first().signedInEmail
+                val outcome = runManualDriveSync(
+                    online = autoSync.online.value,
+                    signedInEmail = email,
+                    hasActiveSession = { driveSyncManager.hasActiveSession() },
+                    restoreSession = { acct -> driveSyncManager.restoreSession(appContext, acct) },
+                    syncOnce = { driveSyncManager.syncWithGoogleDrive() },
+                    onNeedsSignIn = { autoSync.markNeedsSignIn() },
+                    onSessionRestored = { autoSync.clearNeedsSignIn() },
+                )
+                when (outcome) {
+                    is ManualSyncOutcome.Synced -> emitMessage(
+                        "Synced ${outcome.uploadedNotes} notes (${outcome.downloadedNotes} pulled)",
+                    )
+                    is ManualSyncOutcome.Offline -> emitMessage(
+                        "You're offline. Changes will sync when back online.",
+                    )
+                    is ManualSyncOutcome.SignedOut -> emitMessage(
+                        "Sign in to Google Drive to sync",
+                        if (onOpenSyncScreen != null) "Sync" else null,
+                    ) { onOpenSyncScreen?.invoke() }
+                    is ManualSyncOutcome.NeedsSignIn -> emitMessage(
+                        "Google Drive session expired — sign in to sync",
+                        if (onOpenSyncScreen != null) "Sign in" else null,
+                    ) { onOpenSyncScreen?.invoke() }
+                    is ManualSyncOutcome.Error -> emitMessage(
+                        outcome.message,
+                        if (onOpenSyncScreen != null) "Sync" else null,
+                    ) { onOpenSyncScreen?.invoke() }
+                }
+            } finally {
+                _isManualSyncing.value = false
             }
         }
     }

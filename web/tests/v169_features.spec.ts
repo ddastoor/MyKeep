@@ -263,7 +263,11 @@ test('v1.69 Keyword-free merge selection (Pick notes tab + Home Select to merge)
   await newTextNote(page, 'Lisbon Food Spots', 'Pasteis de Belem and Time Out Market')
   await newTextNote(page, 'Dentist Appointment', 'Thursday at 4pm')
 
-  // 1. Touch pull-to-sync on Home when signed out shows helpful Drive sign-in toast with Sync action
+  // 1. Mobile browser overscroll-behavior-y is contained so pull-to-sync isn't hijacked by page reload
+  const overscrollBody = await page.evaluate(() => getComputedStyle(document.body).overscrollBehaviorY)
+  expect(overscrollBody).toBe('contain')
+
+  // Touch pull-to-sync on Home (from the notes grid AND from the top header bar) shows Drive sign-in toast when signed out
   await page.evaluate(() => {
     const target = document.querySelector('[data-testid="note-grid"]')?.parentElement
     if (!target) return
@@ -271,6 +275,18 @@ test('v1.69 Keyword-free merge selection (Pick notes tab + Home Select to merge)
     target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [makeTouch(100)], targetTouches: [makeTouch(100)], changedTouches: [makeTouch(100)] }))
     target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(260)], targetTouches: [makeTouch(260)], changedTouches: [makeTouch(260)] }))
     target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [makeTouch(260)] }))
+  })
+  await expect(page.locator('.toast')).toContainText('Sign in to Google Drive to sync')
+  await page.locator('.toast button[aria-label="Dismiss"]').first().click()
+
+  // Swiping down directly on the sticky .topbar header also triggers pull-to-sync cleanly!
+  await page.evaluate(() => {
+    const bar = document.querySelector('.topbar')
+    if (!bar) return
+    const makeTouch = (y: number) => new Touch({ identifier: 2, target: bar, clientX: 160, clientY: y, pageX: 160, pageY: y })
+    bar.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [makeTouch(20)], targetTouches: [makeTouch(20)], changedTouches: [makeTouch(20)] }))
+    bar.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(180)], targetTouches: [makeTouch(180)], changedTouches: [makeTouch(180)] }))
+    bar.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [makeTouch(180)] }))
   })
   await expect(page.locator('.toast')).toContainText('Sign in to Google Drive to sync')
 

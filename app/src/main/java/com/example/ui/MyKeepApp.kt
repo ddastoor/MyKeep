@@ -544,7 +544,7 @@ fun MyKeepApp(
             showSwitcher = true
         }
         override fun shortcuts() { showShortcuts = true }
-        override fun syncNow() = viewModel.triggerDriveSyncNow()
+        override fun syncNow() = viewModel.triggerDriveSyncNow(onOpenSyncScreen = { navController.navigate(Routes.SYNC) })
         override fun openUrl(url: String) = safeLaunchIntent(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
         override fun setSetting(name: String, value: String) = viewModel.applySetting(name, value)
         override fun askAi(prompt: String) {
@@ -711,7 +711,20 @@ fun MyKeepApp(
                                 appendTargetNote = appendTargetNote,
                                 onPickAppendTarget = { showPickAppendTarget = true },
                                 onClearAppendTarget = { appendTargetId = null },
-                                onOpenDriveSync = { navController.navigate(Routes.SYNC) },
+                                onOpenDriveSync = {
+                                    val signedIn = homeState.preferences.signedInEmail != null
+                                    val st = homeState.syncOverview.state
+                                    val canDirectSync = signedIn &&
+                                        st != com.example.domain.AutoSync.State.OFF &&
+                                        st != com.example.domain.AutoSync.State.SIGN_IN &&
+                                        st != com.example.domain.AutoSync.State.FAILED
+                                    if (canDirectSync) {
+                                        viewModel.triggerDriveSyncNow(onOpenSyncScreen = { navController.navigate(Routes.SYNC) })
+                                    } else {
+                                        navController.navigate(Routes.SYNC)
+                                    }
+                                },
+                                onOpenDriveSyncSettings = { navController.navigate(Routes.SYNC) },
                                 onOpenTakeoutImport = { navController.navigate(Routes.TAKEOUT) },
                                 onClearSelection = viewModel::clearSelection,
                                 onBulkPin = viewModel::bulkPinSelected,
@@ -752,13 +765,7 @@ fun MyKeepApp(
                                     runCommand(id)
                                 },
                                 onPullToSync = {
-                                    if (homeState.preferences.signedInEmail != null) {
-                                        viewModel.triggerDriveSyncNow()
-                                    } else {
-                                        viewModel.emitMessage("Sign in to Google Drive to sync", "Sync") {
-                                            navController.navigate(Routes.SYNC)
-                                        }
-                                    }
+                                    viewModel.triggerDriveSyncNow(onOpenSyncScreen = { navController.navigate(Routes.SYNC) })
                                 },
                                 onSelectAll = viewModel::selectAllVisible,
                                 onBulkReminder = viewModel::bulkSetReminder,

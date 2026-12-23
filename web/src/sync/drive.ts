@@ -416,6 +416,54 @@ export async function resumeSync(): Promise<void> {
 }
 
 /**
+ * User-triggered Google Drive sync (from pull-to-sync or top-right cloud icon):
+ * - Offline -> friendly toast without failing loudly.
+ * - Signed in with valid token -> runs syncNow() and toasts completion/errors.
+ * - Signed in with expired 1-hour token -> attempts resumeSync() (or prompts Sign in).
+ * - Signed out -> toasts "Sign in to Google Drive to sync" with 1-tap Sync shortcut.
+ */
+export async function triggerManualSync(
+  opts: { onOpenSync?: () => void } = {},
+): Promise<'synced' | 'offline' | 'signin' | 'error'> {
+  const openSync = opts.onOpenSync ?? (() => { location.hash = '#/sync' })
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    store.setConnection({ online: false })
+    store.toast("You're offline. Changes will sync when back online.")
+    return 'offline'
+  }
+  const s0 = store.getState()
+  if (!hasValidToken()) {
+    if (!s0.account.email) {
+      store.toast('Sign in to Google Drive to sync', { label: 'Sync', run: openSync })
+      return 'signin'
+    }
+    try {
+      await resumeSync()
+    } catch {
+      store.toast('Google Drive session expired — sign in to sync', { label: 'Sign in', run: openSync })
+      return 'signin'
+    }
+  } else {
+    await syncNow()
+  }
+  const s = store.getState()
+  if (s.sync.kind === 'synced') {
+    const pulled = s.sync.downloaded ? ` (${s.sync.downloaded} pulled)` : ''
+    store.toast(`Synced ${s.sync.uploaded} notes${pulled}`)
+    return 'synced'
+  }
+  if (s.needsSignIn) {
+    store.toast('Google Drive session expired — sign in to sync', { label: 'Sign in', run: openSync })
+    return 'signin'
+  }
+  if (s.sync.kind === 'error') {
+    store.toast(s.sync.message, { label: 'Sync', run: openSync })
+    return 'error'
+  }
+  return 'synced'
+}
+
+/**
  * Keeps notes in step with Drive on its own: a few seconds after each change, when the tab comes
  * back or the window gets focus, every 2 minutes while it's visible, as soon as the browser is back
  * online, and with growing waits after a failed sync. Same rules as Android's DriveAutoSync.

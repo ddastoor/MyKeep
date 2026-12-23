@@ -183,7 +183,9 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
   const PULL_THRESHOLD = 56
   const atScrollTop = () => {
     const main = document.querySelector<HTMLElement>('.main')
-    return (main ? main.scrollTop : 0) <= 1 && window.scrollY <= 1
+    const content = document.querySelector<HTMLElement>('.content')
+    const docScroll = document.scrollingElement?.scrollTop ?? 0
+    return (main ? main.scrollTop : 0) <= 1 && (content ? content.scrollTop : 0) <= 1 && docScroll <= 1 && window.scrollY <= 1
   }
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     if (!pullEnabled || e.touches.length !== 1 || !atScrollTop()) { pullStartY.current = null; return }
@@ -204,12 +206,47 @@ export function NotesView({ mode, tagId, query, dark, onQuery, initialColor }: {
     pullDistRef.current = 0
     setPullDist(0)
     if (!triggered) return
-    if (connected) {
-      void drive.syncNow()
-    } else {
-      store.toast('Sign in to Google Drive to sync', { label: 'Sync', run: () => { location.hash = '#/sync' } })
-    }
+    void drive.triggerManualSync({ onOpenSync: () => { location.hash = '#/sync' } })
   }
+
+  // Also allow starting a downward pull-to-sync gesture from the sticky top header/search bar.
+  useEffect(() => {
+    if (!pullEnabled) return
+    const bar = document.querySelector<HTMLElement>('.topbar')
+    if (!bar) return
+    const handleStart = (e: globalThis.TouchEvent) => {
+      if (e.touches.length !== 1 || !atScrollTop()) { pullStartY.current = null; return }
+      pullStartY.current = e.touches[0].clientY
+    }
+    const handleMove = (e: globalThis.TouchEvent) => {
+      if (pullStartY.current == null || e.touches.length !== 1) return
+      const dy = e.touches[0].clientY - pullStartY.current
+      if (dy <= 0 || !atScrollTop()) { pullDistRef.current = 0; setPullDist(0); return }
+      const dist = Math.min(76, Math.round(dy * 0.55))
+      pullDistRef.current = dist
+      setPullDist(dist)
+    }
+    const handleEnd = () => {
+      if (pullStartY.current == null) return
+      pullStartY.current = null
+      const triggered = pullDistRef.current >= PULL_THRESHOLD
+      pullDistRef.current = 0
+      setPullDist(0)
+      if (!triggered) return
+      void drive.triggerManualSync({ onOpenSync: () => { location.hash = '#/sync' } })
+    }
+    const handleCancel = () => { pullStartY.current = null; pullDistRef.current = 0; setPullDist(0) }
+    bar.addEventListener('touchstart', handleStart, { passive: true })
+    bar.addEventListener('touchmove', handleMove, { passive: true })
+    bar.addEventListener('touchend', handleEnd, { passive: true })
+    bar.addEventListener('touchcancel', handleCancel, { passive: true })
+    return () => {
+      bar.removeEventListener('touchstart', handleStart)
+      bar.removeEventListener('touchmove', handleMove)
+      bar.removeEventListener('touchend', handleEnd)
+      bar.removeEventListener('touchcancel', handleCancel)
+    }
+  }, [pullEnabled])
 
   return (
     <div

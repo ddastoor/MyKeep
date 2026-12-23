@@ -4,31 +4,26 @@ Written 2026-12-20 by Claude; updated 2026-12-21 on Gemini takeover for ongoing 
 continuity. Read this first, then `docs/BACKLOG.md`, `TESTING.md`, `web/README.md` and
 `docs/connected-apps.md`.
 
-State at latest update: **main is at v1.69.1** (3 targeted bug fixes across Android & Web with 1:1
-parity:
-(1) **Reliable web image search append to existing notes** (`WebImageSearch.kt`, `CaptureActions.kt`,
-`WebImageSearchDialog.kt`, `MyKeepApp.kt`, `NoteDetailScreen.kt` ↔ `webImages.ts`, `App.tsx`):
-fixed coroutine cancellation when dismissing `WebImageSearchDialog` before `saveWebImages` finished
-(`NonCancellable` DB persistence + dismiss-after-save), added strict magic-byte raster validation
-(`PNG`/`JPEG`/`GIF`/`WebP`/`BMP`) with automatic `thumbnailUrl` fallback for spoofed HTML/SVG/AVIF
-responses, fixed Deeper Insights double-toast & null-save guard, allowed toolbar web-image insert in
-unlocked private notes, and kept scroll at the top when appending image-only captures;
-(2) **Inline Android voice note playback & Web synced audio hardening** (`VoiceAttachmentPlayer.kt`,
-`NoteDetailScreen.kt`, `DrawingAndVoiceScreens.kt` ↔ `store.ts`, `common.tsx`, `NoteEditor.tsx`):
-built reusable Warm Editorial `VoiceAttachmentPlayer` (Play/Pause, seek bar, elapsed/total clock,
-`1×/1.5×/2×` speed, `VoicePlaybackCoordinator` single-active auto-pause, injectable `VoicePlayerEngine`
-for tests) in both `NoteDetailScreen` and `VoiceNoteScreen` preview, configured `44.1 kHz / 128 kbps`
-mono AAC-LC recording with 0-byte guards, and re-wrapped `application/octet-stream` Drive-synced
-audio blobs with `att.mimeType` on Web;
-(3) **Capture-bar "Today's daily note" append to pinned existing note** (`CaptureAppend.kt`,
-`CaptureActions.kt`, `HomeScreen.kt`, `MyKeepApp.kt` ↔ `captureAppend.ts`, `store.ts`, `App.tsx`):
-appends dated `Daily · <date>` heading + today's daily items (or unticked carry-over items, or
-clean starter) into Text & Checklist pinned targets (plus Web capture-bar Agenda & Journal) without
-mutating standalone daily notes, while drawer/top-bar/`Ctrl+T` keep opening standalone daily notes;
-zero Room DB / Google Drive sync schema changes; builds on v1.69.0 pull-to-sync, font sliders,
-in-note search, Deeper Insights web images & dedup, and keyword-free merge picker; full headless
-Android (510 tests) + Wear + Web Vitest (340 tests) + Playwright (384 passed across 6 viewports)
-verified on Ubuntu 26.04.1 LTS).
+State at latest update: **main is at v1.70.0** (full-screen pull-to-sync & top-right direct sync
+parity across Android & Web:
+- **Android** (`DriveAutoSync.kt`, `MyKeepViewModel.kt`, `HomeScreen.kt`, `MyKeepApp.kt`): added
+  `runManualDriveSync` with offline check, silent `restoreSession` for expired OAuth tokens, single
+  HTTP 401 retry, and `isManualSyncing` state keeping both `PullToRefreshBox` and the rotating
+  top-right cloud icon active for the full sync duration; replaced the `home_top_bar` Quick Switcher
+  downward drag with pull-to-sync so swiping down anywhere on Home triggers Drive sync (Quick
+  Switcher stays on `Ctrl+K` / `>` search); tapping the top-right cloud icon when signed in & healthy
+  now triggers immediate sync directly on Home (long-press, drawer, or signed-out/error/SIGN_IN
+  states open `Routes.SYNC`);
+- **Web** (`drive.ts`, `NotesView.tsx`, `App.tsx`, `styles.css`): added unified `triggerManualSync`
+  handling offline, valid-token sync + completion toast, expired-token `resumeSync`, and signed-out
+  prompt across both pull-to-sync (now including `.topbar` touches and all scroll containers) and
+  the top-right sync button, plus `overscroll-behavior-y: contain` so mobile Chrome/Safari don't
+  hijack downward swipes for page reload;
+zero Room DB / Google Drive sync schema changes; builds on v1.69.1 web image append fix, Android
+inline `VoiceAttachmentPlayer`, and capture-bar daily note append, plus v1.69.0 pull-to-sync, font
+sliders, in-note search, Deeper Insights web images & dedup, and keyword-free merge picker; full
+headless Android (517 tests) + Wear + Web Vitest (342 tests) + Playwright (384 passed across 6
+viewports) verified on Ubuntu 26.04.1 LTS).
 All backlog items are complete; remaining items are owner-only real-device and Google Cloud Console
 checks (see §9.5).
 

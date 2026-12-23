@@ -27,6 +27,12 @@ import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import com.example.ui.components.MergeNotesDialog
 import com.example.domain.Recurrence
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -150,6 +156,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -204,6 +211,7 @@ fun HomeScreen(
     onPickAppendTarget: (() -> Unit)? = null,
     onClearAppendTarget: (() -> Unit)? = null,
     onOpenDriveSync: () -> Unit,
+    onOpenDriveSyncSettings: (() -> Unit)? = null,
     onOpenTakeoutImport: () -> Unit,
     onClearSelection: () -> Unit,
     onBulkPin: () -> Unit,
@@ -262,15 +270,24 @@ fun HomeScreen(
     LaunchedEffect(uiState.filter.section) { selectToMergeMode = false }
     val inSelectionMode = uiState.selectedNoteIds.isNotEmpty() || selectToMergeMode
     var pullRequested by remember { mutableStateOf(false) }
-    val isDriveSyncing = uiState.driveSyncStatus is DriveSyncStatus.Syncing
+    val isDriveSyncing = uiState.driveSyncStatus is DriveSyncStatus.Syncing || uiState.isManualSyncing
     LaunchedEffect(pullRequested, isDriveSyncing) {
         if (pullRequested && !isDriveSyncing) {
-            kotlinx.coroutines.delay(250)
-            if (uiState.driveSyncStatus !is DriveSyncStatus.Syncing) pullRequested = false
+            kotlinx.coroutines.delay(1_200)
+            if (!isDriveSyncing) pullRequested = false
         }
     }
     val pullSyncEligible = !inSelectionMode &&
         uiState.filter.section in setOf(NavSection.NOTES, NavSection.REMINDERS, NavSection.ARCHIVE)
+
+    fun triggerHomePullSync() {
+        val action = onPullToSync ?: return
+        if (!pullSyncEligible) return
+        if (uiState.preferences.signedInEmail != null) {
+            pullRequested = true
+        }
+        action()
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
@@ -281,13 +298,13 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    // Swipe down on the search bar: jump to a note by typing a few letters.
-                    .pointerInput(inSelectionMode) {
-                        if (inSelectionMode) return@pointerInput
+                    // Swipe down anywhere on the top bar / filter chips also triggers Google Drive sync.
+                    .pointerInput(pullSyncEligible, onPullToSync) {
+                        if (!pullSyncEligible || onPullToSync == null) return@pointerInput
                         var dragged = 0f
                         detectVerticalDragGestures(
                             onDragStart = { dragged = 0f },
-                            onDragEnd = { if (dragged > swipeThresholdPx) onOpenSwitcher() },
+                            onDragEnd = { if (dragged > swipeThresholdPx) triggerHomePullSync() },
                             onVerticalDrag = { _, dy -> dragged += dy },
                         )
                     }
@@ -324,12 +341,14 @@ fun HomeScreen(
                         isGridLayout = uiState.preferences.isGridLayout,
                         syncStatus = uiState.driveSyncStatus,
                         syncOverview = uiState.syncOverview,
+                        isSyncing = isDriveSyncing,
                         showMenuButton = showMenuButton,
                         onOpenDrawer = onOpenDrawer,
                         onQueryChange = onSearchChange,
                         onToggleLayout = onToggleLayout,
                         onToggleColorFilter = { showColorFilterStrip = !showColorFilterStrip },
                         onOpenDriveSync = onOpenDriveSync,
+                        onLongPressDriveSync = onOpenDriveSyncSettings ?: onOpenDriveSync,
                         onFocusChange = { focused ->
                             if (!focused && uiState.filter.searchQuery.isNotBlank() && !com.example.ui.AppCommands.commandsOnly(uiState.filter.searchQuery)) onRememberSearch(uiState.filter.searchQuery)
                             searchFocused = focused
@@ -1002,12 +1021,7 @@ fun HomeScreen(
         if (pullSyncEligible && pullAction != null) {
             PullToRefreshBox(
                 isRefreshing = isDriveSyncing || pullRequested,
-                onRefresh = {
-                    if (uiState.preferences.signedInEmail != null) {
-                        pullRequested = true
-                    }
-                    pullAction()
-                },
+                onRefresh = { triggerHomePullSync() },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -1128,6 +1142,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EditorialSearchBar(
     query: String,
@@ -1135,12 +1150,14 @@ private fun EditorialSearchBar(
     isGridLayout: Boolean,
     syncStatus: DriveSyncStatus,
     syncOverview: AutoSync.Overview? = null,
+    isSyncing: Boolean = false,
     showMenuButton: Boolean,
     onOpenDrawer: () -> Unit,
     onQueryChange: (String) -> Unit,
     onToggleLayout: () -> Unit,
     onToggleColorFilter: () -> Unit,
     onOpenDriveSync: () -> Unit,
+    onLongPressDriveSync: () -> Unit = onOpenDriveSync,
     onFocusChange: (Boolean) -> Unit = {},
     onKey: (androidx.compose.ui.input.key.Key) -> Boolean = { false },
 ) {
@@ -1222,21 +1239,46 @@ private fun EditorialSearchBar(
                 )
             }
 
-            IconButton(
-                onClick = onOpenDriveSync,
-                modifier = Modifier.testTag("home_sync_status_button"),
+            val (syncIcon, syncTint) = if (syncOverview != null) {
+                syncOverview.icon() to syncOverview.tint()
+            } else when (syncStatus) {
+                is DriveSyncStatus.Synced -> Icons.Default.CloudDone to MaterialTheme.colorScheme.secondary
+                is DriveSyncStatus.Syncing -> Icons.Default.CloudSync to MaterialTheme.colorScheme.primary
+                else -> Icons.Default.CloudOff to MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val spinning = isSyncing || syncStatus is DriveSyncStatus.Syncing || syncOverview?.state == AutoSync.State.SYNCING
+            val spinAngle = if (spinning) {
+                val infiniteTransition = rememberInfiniteTransition(label = "homeSyncSpin")
+                infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1100, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                    label = "homeSyncAngle",
+                ).value
+            } else {
+                0f
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = onOpenDriveSync,
+                        onLongClick = onLongPressDriveSync,
+                        onClickLabel = "Sync with Google Drive",
+                        onLongClickLabel = "Open Google Drive sync settings",
+                    )
+                    .testTag("home_sync_status_button"),
             ) {
-                val (icon, tint) = if (syncOverview != null) {
-                    syncOverview.icon() to syncOverview.tint()
-                } else when (syncStatus) {
-                    is DriveSyncStatus.Synced -> Icons.Default.CloudDone to MaterialTheme.colorScheme.secondary
-                    is DriveSyncStatus.Syncing -> Icons.Default.CloudSync to MaterialTheme.colorScheme.primary
-                    else -> Icons.Default.CloudOff to MaterialTheme.colorScheme.onSurfaceVariant
-                }
                 Icon(
-                    icon,
+                    syncIcon,
                     contentDescription = "Google Drive sync status" + (syncOverview?.let { ": ${it.label}" } ?: ""),
-                    tint = tint,
+                    tint = syncTint,
+                    modifier = if (spinning) Modifier.rotate(spinAngle) else Modifier,
                 )
             }
         }

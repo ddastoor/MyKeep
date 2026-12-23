@@ -234,14 +234,14 @@ class TimeSaversUiTest {
     }
 
     @Test
-    fun swipeDownOnTheSearchBarOpensTheQuickSwitcher() {
+    fun quickSwitcherJumpsToANoteFromKeyboardShortcut() {
         runBlocking {
             repository.createNote(title = "Groceries")
             repository.createNote(title = "Packing list", body = "passport")
         }
         launchApp()
         waitForText("Packing list")
-        composeRule.onNodeWithTag("home_top_bar").performTouchInput { swipeDown(startY = top, endY = top + 400f) }
+        viewModel.keyboardCommand('k')
         waitForTag("switcher_input")
         composeRule.onNodeWithTag("switcher_input").performTextInput("pkl")
         composeRule.waitForIdle()

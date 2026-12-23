@@ -385,7 +385,9 @@ export function App() {
               onClick={() => store.updateSettings({ layout: layout === 'grid' ? 'list' : 'grid' })}><Icon name={layout === 'grid' ? 'list' : 'grid'} /></button>
             <button type="button" className={`icon-btn sync-state ${overview.state}${sync.kind === 'syncing' ? ' spin' : ''}${wide && (overview.state === 'signin' || overview.state === 'failed') ? ' with-label' : ''}`} aria-label={`Google Drive sync status: ${overview.label}`}
               title={sync.kind === 'error' ? `${overview.label}: ${sync.message}` : overview.label} data-testid="sync-button" data-state={overview.state}
-              onClick={() => (drive.hasValidToken() ? void drive.syncNow() : overview.state === 'signin' ? void drive.resumeSync().catch(() => go('sync')) : go('sync'))}><Icon name={syncIcon} />{wide && (overview.state === 'signin' || overview.state === 'failed') && <span className="sync-label">{overview.state === 'signin' ? 'Sign in to sync' : 'Sync failed'}</span>}</button>
+              onClick={() => (drive.hasValidToken() || overview.state === 'signin'
+                ? void drive.triggerManualSync({ onOpenSync: () => go('sync') })
+                : go('sync'))}><Icon name={syncIcon} />{wide && (overview.state === 'signin' || overview.state === 'failed') && <span className="sync-label">{overview.state === 'signin' ? 'Sign in to sync' : 'Sync failed'}</span>}</button>
           </div>
         </header>
         <main className="content" id="main">
